@@ -15,13 +15,16 @@ and put it through an adversarial review pass for simplicity and elegance.
 
 Before designing any API, gather facts from all four sources:
 
-1. **Repo scope & M3E spec:** Read the relevant section of `ROADMAP.md`
-   (including **Scope & `pkg/ui` Portability**) and the linked `m3.material.io`
-   overview, specs, and guidelines pages for exact dimensions, states, color
-   roles, shape tokens, motion tokens, touch targets, and accessibility rules.
-2. **Compose Material 3:** Inspect the corresponding API in
-   `androidx/compose/material3` (and `graphics-shapes` when shapes/morphing are
-   involved) for state hoisting, slots, defaults, and M3E parameters.
+1. **Material 3 Expressive guidelines & specs (`m3.material.io`):** Read the
+   relevant section of `ROADMAP.md` (including **Scope & `pkg/ui` Portability**)
+   and fetch/review the linked `m3.material.io` **overview, guidelines, and
+   specs** pages—anatomy, variants, sizing/density, touch targets, color roles,
+   elevation, shape/morph tokens, motion tokens, interaction states, and
+   accessibility rules.
+2. **Compose Material 3:** Inspect the corresponding API and reference behavior
+   in `androidx/compose/material3` (and `graphics-shapes` when shapes/morphing
+   are involved) for state hoisting, slots, defaults, M3E parameters, and
+   visual reference renders.
 3. **Flutter Material 3:** Inspect the corresponding widget/theme in
    `flutter/packages/flutter/lib/src/material` to cross-check ergonomics,
    edge cases, and defaults where Compose and Flutter diverge.
@@ -91,8 +94,11 @@ for Blood's ownership, effect, and TEA model:
 After checks, tests, and the Wasm build pass, run a **read-only adversarial
 review** with a single **Gemini Neon (High)** reviewer (in T3 Code: resolve via
 `orchestrator_capabilities`, then `delegate_task` with `role: "review"`;
-elsewhere use the harness's subagent tool). Give the reviewer the M3E spec
-links, the diff/files, and this explicit rubric:
+elsewhere use the harness's subagent tool). Give the reviewer the M3E
+guidelines/spec links, the diff/files, and—for any visual feature—rendered
+screenshots from the Wasm demo (covering variants, light/dark, and key
+interactive states) alongside M3E spec / real Compose Material 3 reference
+renders. Use this explicit rubric:
 
 1. **Epicycles:** Are there local workarounds fighting Blood's TEA/ownership
    model or `pkg/ui`'s 4-phase engine? Could changing the underlying data
@@ -101,8 +107,13 @@ links, the diff/files, and this explicit rubric:
    earning its keep, or is Compose/Flutter boilerplate leaking in?
 3. **Elegance & Blood idioms:** Does the API read naturally in Blood
    (`needs { material.Theme }`, borrowed params, trailing blocks, minimal
-   ceremony, zero warm-frame allocs) while staying faithful to M3E specs?
-4. **Correctness & portability:** Any subtle `pkg/ui` traps (stale `StyleId`,
+   ceremony, zero warm-frame allocs)?
+4. **M3E guideline & visual parity:** Verify tokens, anatomy, proportions,
+   states, touch targets, motion behavior, and accessibility against the
+   Material 3 Expressive guidelines and—when visual—against real Compose
+   Material 3 renders (flagging visual drift outside documented `pkg/ui`
+   portability limits).
+5. **Correctness & portability:** Any subtle `pkg/ui` traps (stale `StyleId`,
    missing keys, broken keyboard/a11y order, Web/native parity gaps)?
 
 Ask for a score out of 10 and concrete, prioritized findings (do not deduct for
