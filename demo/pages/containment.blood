@@ -1,0 +1,489 @@
+/// Containment & Chips page: M3 Cards, Badges, Dividers, 1/2/3-line Lists, and Assist/Filter/Input/Suggestion Chips.
+namespace material.demo
+
+pub fn draw_page_containment(
+    s: Model,
+    wc: material.layout.WidthClass,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let is_compact = wc is .Compact
+    let is_narrow = wc is .Compact | .Medium
+
+    let card_spec = material.surface.SurfaceSpec {
+        tonal: .Level0
+        shape: sh.extra_large
+        border_w: 1.0
+        border: .Some(c.outline_variant)
+    }
+    let card_pad = s.density.adjust_pad(ui.Insets.all(18.0))
+    let card_title_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(c.on_surface) }))
+    let card_sub_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+    let lbl_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+
+    let hdr_sub = if is_narrow {
+        "Cards, Badges, Dividers, Lists & Chips."
+    } else {
+        "Material 3 Cards, Badges, Dividers, 1–3 line Lists, and Assist/Filter/Input/Suggestion Chips."
+    }
+    draw_section_heading(mut v, "cont_hdr", "Containment & Chips", hdr_sub)
+
+    // 1. M3 Cards (Elevated, Filled, Outlined, Interactive, Disabled)
+    material.surface.surface(mut v, "cards_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("cc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Cards (3 Variants)" } else { "Cards (Elevated, Filled & Outlined)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_compact {
+                    "Two-layer shadows, ripples & focus."
+                } else if is_narrow {
+                    "Elevated, Filled, Outlined, interactive & disabled."
+                } else {
+                    "Elevated (two-layer Key + Ambient shadows), Filled, Outlined, interactive & disabled."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            let cols_n: u64 = if is_compact { 1u64 } else { 3u64 }
+            v.grid("cards_grid", ui.Box { w: .Fill, gap: 12.0 }, FR_TRACKS[0u64..cols_n]) { mut v =>
+                material.card(
+                    mut v, "c_elev", .Fill, .Hug,
+                    material.CardStyle { variant: .Elevated },
+                ) { mut v, move fg =>
+                    let t_st = v.style(ty.emphasized(.TitleSmall).apply(ui.Style { color: .Some(fg) }))
+                    let b_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+                    v.col("in", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        v.text_box("t", "Elevated Card", .Fill, .Hug, t_st)
+                        v.text_box("b", if is_narrow { "Level 1 shadow." } else { "Level 1 two-layer shadow." }, .Fill, .Hug, b_st)
+                    }
+                }
+                material.card(
+                    mut v, "c_fill", .Fill, .Hug,
+                    material.CardStyle { variant: .Filled },
+                ) { mut v, move fg =>
+                    let t_st = v.style(ty.emphasized(.TitleSmall).apply(ui.Style { color: .Some(fg) }))
+                    let b_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+                    v.col("in", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        v.text_box("t", "Filled Card", .Fill, .Hug, t_st)
+                        v.text_box("b", if is_narrow { "Container highest." } else { "surface_container_highest." }, .Fill, .Hug, b_st)
+                    }
+                }
+                material.card(
+                    mut v, "c_out", .Fill, .Hug,
+                    material.CardStyle { variant: .Outlined },
+                ) { mut v, move fg =>
+                    let t_st = v.style(ty.emphasized(.TitleSmall).apply(ui.Style { color: .Some(fg) }))
+                    let b_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+                    v.col("in", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        v.text_box("t", "Outlined Card", .Fill, .Hug, t_st)
+                        v.text_box("b", if is_narrow { "1 pt outline." } else { "1 pt outline_variant border." }, .Fill, .Hug, b_st)
+                    }
+                }
+            }
+
+            let int_cols: u64 = if is_compact { 1u64 } else { 2u64 }
+            v.grid("cards_int_grid", ui.Box { w: .Fill, gap: 12.0 }, FR_TRACKS[0u64..int_cols]) { mut v =>
+                material.press_card(
+                    mut v, "c_press", "Interactive card", .Fill, .Hug,
+                    material.CardStyle { variant: .Elevated },
+                    s.press, wrap_interact, .TapCard,
+                ) { mut v, move fg =>
+                    let t_st = v.style(ty.emphasized(.TitleSmall).apply(ui.Style { color: .Some(fg) }))
+                    let b_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+                    v.row("in", ui.Box { w: .Fill, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.col("txt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                            v.text_box("t", if is_compact { "Interactive Card" } else { "Interactive Elevated Card" }, .Fill, .Hug, t_st)
+                            v.text_box("b", "Card taps: ${s.card_taps}", .Fill, .Hug, b_st)
+                        }
+                        material.icon.draw(mut v, "ic", .Sparkles, 20.0, c.primary)
+                    }
+                }
+                material.press_card(
+                    mut v, "c_dis", "Disabled card", .Fill, .Hug,
+                    material.CardStyle { variant: .Outlined, disabled: true },
+                    s.press, wrap_interact, .TapCard,
+                ) { mut v, move fg =>
+                    let t_st = v.style(ty.emphasized(.TitleSmall).apply(ui.Style { color: .Some(fg) }))
+                    let b_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(fg) }))
+                    v.col("in", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        v.text_box("t", "Disabled Card", .Fill, .Hug, t_st)
+                        v.text_box("b", "Non-interactive 38% ink.", .Fill, .Hug, b_st)
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. M3 Badges & Dividers
+    material.surface.surface(mut v, "badges_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("bc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", "Badges & Dividers", .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow { "6 pt dot, 16 pt count (999+) & 1 pt rules." } else { "Dot (6 pt) & large count (16 pt, 999+ cap) badges anchored via badged_box + 1 pt dividers." },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            // BadgedBox showcase row (keep >= 34 pt symmetric gap around 24x24 anchor-only
+            // badged_box slots so wide "999+" overhang never touches adjacent vertical dividers
+            // at 320px, 717px, or 1280px in LTR or RTL).
+            v.row("badge_row", ui.Box { w: .Fill, gap: if is_compact { 34.0 } else { 40.0 }, align: .Center }) { mut v =>
+                material.badged_box(
+                    mut v, "bb_dot", .Some(.Dot),
+                    material.BadgeStyle {},
+                ) { mut v =>
+                    material.icon.draw(mut v, "ic", .Star, 24.0, c.on_surface)
+                }
+                material.vertical_divider(mut v, "vd_1", material.DividerStyle { inset_start: 4.0, inset_end: 4.0 })
+                material.badged_box(
+                    mut v, "bb_cnt",
+                    if s.badge_count > 0u64 { .Some(.Count(s.badge_count)) } else { .None },
+                    material.BadgeStyle {},
+                ) { mut v =>
+                    material.icon.draw(mut v, "ic", .Favorite, 24.0, c.on_surface)
+                }
+                material.vertical_divider(mut v, "vd_2", material.DividerStyle { inset_start: 4.0, inset_end: 4.0 })
+                material.badged_box(
+                    mut v, "bb_lbl", .Some(.Label("NEW")),
+                    material.BadgeStyle { bg: .Some(c.primary) },
+                ) { mut v =>
+                    material.icon.draw(mut v, "ic", .Sparkles, 24.0, c.on_surface)
+                }
+            }
+
+            let bctrl_n: u64 = if is_compact { 2u64 } else { 4u64 }
+            v.grid("badge_ctrls", ui.Box { w: .Fill, gap: 8.0 }, FR_TRACKS[0u64..bctrl_n]) { mut v =>
+                material.press_button(
+                    mut v, "b_inc1", "+1",
+                    material.ButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .AddBadge { delta: 1u64 },
+                )
+                material.press_button(
+                    mut v, "b_inc50", "+50",
+                    material.ButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .AddBadge { delta: 50u64 },
+                )
+                material.press_button(
+                    mut v, "b_cap", "999+",
+                    material.ButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetBadge { value: 1200u64 },
+                )
+                material.press_button(
+                    mut v, "b_clr", "Clear",
+                    material.ButtonStyle { variant: .Text, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetBadge { value: 0u64 },
+                )
+            }
+
+            v.col("div_demo", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                v.text_box("dl1", "Full-bleed horizontal divider (1 pt)", .Fill, .Hug, lbl_st)
+                material.horizontal_divider(mut v, "hd_full")
+                v.text_box("dl2", "Inset horizontal divider (16 pt start)", .Fill, .Hug, lbl_st)
+                material.horizontal_divider(mut v, "hd_inset", material.DividerStyle.inset(16.0))
+                v.text_box("dl3", if is_compact { "Middle-inset divider (24 pt)" } else { "Middle-inset divider (24 pt both ends)" }, .Fill, .Hug, lbl_st)
+                material.horizontal_divider(mut v, "hd_mid", material.DividerStyle.middle_inset(24.0))
+            }
+        }
+    }
+
+    // 3. M3 Lists (1-, 2-, 3-Line Items & Custom Slots)
+    material.surface.surface(mut v, "lists_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("lc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Lists (1–3 Lines)" } else { "Lists (1-, 2- & 3-Line Items)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow { "56/72/88 pt rows, slots & selection." } else { "56 / 72 / 88 pt heights, FastEffects selection cross-fade, embedded badges & switches." },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            material.card(
+                mut v, "list_box", .Fill, .Hug,
+                material.CardStyle { variant: .Outlined, pad: ui.Insets.all(4.0) },
+            ) { mut v, move _lfg =>
+                v.col("rows", ui.Box { w: .Fill }) { mut v =>
+                    material.press_list_item(
+                        mut v, "li_1",
+                        if is_compact { "One-line item" } else { "One-line selectable item" },
+                        material.ListItemSpec {
+                            leading_icon: .Some(.Palette)
+                            trailing_text: "56 pt"
+                            selectable: true
+                            selected: s.list_selected == 0u64
+                            divider: true
+                            divider_inset: 16.0
+                        },
+                        s.press, wrap_interact, .SelectListItem { index: 0u64 },
+                    )
+                    material.press_list_item_with(
+                        mut v, "li_2",
+                        if is_compact { "Inbox row" } else { "Two-line item with badge" },
+                        material.ListItemSpec {
+                            supporting: if is_compact { "Trailing badge" } else { "Supporting text with embedded trailing badge" }
+                            leading_icon: .Some(.Star)
+                            selectable: true
+                            selected: s.list_selected == 1u64
+                            divider: true
+                            divider_inset: 16.0
+                        },
+                        s.press, wrap_interact, .SelectListItem { index: 1u64 },
+                        { mut _v, move _fg => },
+                        { mut v, move _fg =>
+                            material.badge(
+                                mut v, "li_badge",
+                                if s.badge_count > 0u64 { .Count(s.badge_count) } else { .Dot },
+                                material.BadgeStyle { decorative: true },
+                            )
+                        },
+                    )
+                    material.list_item_with(
+                        mut v, "li_3",
+                        if is_compact { "Three-line toggle" } else { "Three-line item with Switch" },
+                        material.ListItemSpec {
+                            overline: "M3E CONTAINMENT"
+                            supporting: if is_compact { "Embedded Switch" } else { "Top-aligned 88 pt row embedding an interactive Switch" }
+                            three_line: true
+                            divider: true
+                            divider_inset: 16.0
+                        },
+                        { mut _v, move _fg => },
+                        { mut v, move _fg =>
+                            material.press_switch(
+                                mut v, "li_sw", "List toggle", s.list_switch,
+                                material.SwitchStyle { show_icons: true },
+                                s.press, wrap_interact, .ToggleListSwitch,
+                            )
+                        },
+                    )
+                    material.press_list_item(
+                        mut v, "li_dis",
+                        if is_compact { "Disabled row" } else { "Disabled list item" },
+                        material.ListItemSpec {
+                            supporting: if is_compact { "38% disabled ink" } else { "Non-interactive row at 38% ink opacity" }
+                            leading_icon: .Some(.Info)
+                            disabled: true
+                        },
+                        s.press, wrap_interact, .SelectListItem { index: 99u64 },
+                    )
+                }
+            }
+        }
+    }
+
+    // 4. M3 Chips (Assist, Filter, Input & Suggestion)
+    material.surface.surface(mut v, "chips_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        let any_dismissed = !s.input_visible[0] || !s.input_visible[1] || !s.input_visible[2]
+        v.col("chc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            if is_compact {
+                v.col("ch_hdr", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                    v.text_box("t", "Chips (4 Families)", .Fill, .Hug, card_title_st)
+                    draw_pill_badge(mut v, "chip_pill", "Taps: ${s.chip_taps}", c.tertiary_container, c.on_tertiary_container)
+                }
+            } else {
+                v.row("ch_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                    v.text_box("t", "Chips (Assist, Filter, Input & Suggestion)", .Fill, .Hug, card_title_st)
+                    draw_pill_badge(mut v, "chip_pill", "Chip taps: ${s.chip_taps}", c.tertiary_container, c.on_tertiary_container)
+                }
+            }
+            v.text_box(
+                "s",
+                if is_narrow { "32 pt pills, 48 pt targets & springs." } else { "32 pt visual pills in 48 pt touch targets, two-layer elevated shadows & animated filter checkmarks." },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            // Assist Chips
+            v.col("ch_assist", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                v.text_box("l", "Assist (Flat & Elevated)", .Fill, .Hug, lbl_st)
+                v.row("r", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    material.press_assist_chip(
+                        mut v, "ca_flat", "Spark",
+                        material.ChipStyle { icon: .Some(.Sparkles) },
+                        s.press, wrap_interact, .TapChip,
+                    )
+                    material.press_assist_chip(
+                        mut v, "ca_elev", "Theme",
+                        material.ChipStyle { elevated: true, icon: .Some(.Palette) },
+                        s.press, wrap_interact, .TapChip,
+                    )
+                }
+            }
+
+            // Filter Chips
+            v.col("ch_filter", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                v.text_box("l", "Filter (Animated Checkmark)", .Fill, .Hug, lbl_st)
+                if is_compact {
+                    v.col("fc_col", ui.Box { w: .Fill, gap: 4.0, align: .Start }) { mut v =>
+                        v.row("r1", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            material.press_filter_chip(
+                                mut v, "cf_0", "Wasm", s.filter_chips[0],
+                                material.FilterChipStyle {},
+                                s.press, wrap_interact, .ToggleFilterChip { index: 0u64 },
+                            )
+                            material.press_filter_chip(
+                                mut v, "cf_1", "M3E", s.filter_chips[1],
+                                material.FilterChipStyle {},
+                                s.press, wrap_interact, .ToggleFilterChip { index: 1u64 },
+                            )
+                        }
+                        material.press_filter_chip(
+                            mut v, "cf_2", "Elevated", s.filter_chips[2],
+                            material.FilterChipStyle { elevated: true },
+                            s.press, wrap_interact, .ToggleFilterChip { index: 2u64 },
+                        )
+                    }
+                } else {
+                    v.row("r", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        material.press_filter_chip(
+                            mut v, "cf_0", "Wasm", s.filter_chips[0],
+                            material.FilterChipStyle {},
+                            s.press, wrap_interact, .ToggleFilterChip { index: 0u64 },
+                        )
+                        material.press_filter_chip(
+                            mut v, "cf_1", "Expressive", s.filter_chips[1],
+                            material.FilterChipStyle {},
+                            s.press, wrap_interact, .ToggleFilterChip { index: 1u64 },
+                        )
+                        material.press_filter_chip(
+                            mut v, "cf_2", "Elevated", s.filter_chips[2],
+                            material.FilterChipStyle { elevated: true },
+                            s.press, wrap_interact, .ToggleFilterChip { index: 2u64 },
+                        )
+                    }
+                }
+            }
+
+            // Input Chips (Selectable + Dismissible)
+            v.col("ch_input", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                if is_compact {
+                    v.col("ih", ui.Box { w: .Fill, gap: 4.0, align: .Start }) { mut v =>
+                        v.text_box("l", "Input (Select & Close)", .Fill, .Hug, lbl_st)
+                        if any_dismissed {
+                            material.press_button(
+                                mut v, "ci_restore", "Restore",
+                                material.ButtonStyle { variant: .Text, size: .ExtraSmall, icon: .Some(.Refresh) },
+                                s.press, wrap_interact, .RestoreInputChips,
+                            )
+                        }
+                    }
+                } else {
+                    v.row("ih", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                        v.text_box("l", "Input (Independent Select & Dismiss)", .Fill, .Hug, lbl_st)
+                        if any_dismissed {
+                            material.press_button(
+                                mut v, "ci_restore", "Restore",
+                                material.ButtonStyle { variant: .Text, size: .ExtraSmall, icon: .Some(.Refresh) },
+                                s.press, wrap_interact, .RestoreInputChips,
+                            )
+                        }
+                    }
+                }
+                if is_compact {
+                    v.col("ic_col", ui.Box { w: .Fill, gap: 4.0, align: .Start }) { mut v =>
+                        if s.input_visible[0] {
+                            material.press_input_chip_with(
+                                mut v, "ci_0", "Blood",
+                                material.InputChipStyle { icon: .Some(.Shapes), selected: s.input_selected[0] },
+                                s.press, wrap_interact,
+                                .ToggleInputChip { index: 0u64 }, .DismissInputChip { index: 0u64 },
+                                "Remove Blood",
+                            )
+                        }
+                        if s.input_visible[1] {
+                            material.press_input_chip_with(
+                                mut v, "ci_1", "HCT",
+                                material.InputChipStyle { icon: .Some(.Palette), selected: s.input_selected[1] },
+                                s.press, wrap_interact,
+                                .ToggleInputChip { index: 1u64 }, .DismissInputChip { index: 1u64 },
+                                "Remove HCT",
+                            )
+                        }
+                        if s.input_visible[2] {
+                            material.press_input_chip_with(
+                                mut v, "ci_2", "Springs",
+                                material.InputChipStyle { icon: .Some(.Motion), selected: s.input_selected[2] },
+                                s.press, wrap_interact,
+                                .ToggleInputChip { index: 2u64 }, .DismissInputChip { index: 2u64 },
+                                "Remove Springs",
+                            )
+                        }
+                    }
+                } else {
+                    v.row("r", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        if s.input_visible[0] {
+                            material.press_input_chip_with(
+                                mut v, "ci_0", "Blood",
+                                material.InputChipStyle { icon: .Some(.Shapes), selected: s.input_selected[0] },
+                                s.press, wrap_interact,
+                                .ToggleInputChip { index: 0u64 }, .DismissInputChip { index: 0u64 },
+                                "Remove Blood",
+                            )
+                        }
+                        if s.input_visible[1] {
+                            material.press_input_chip_with(
+                                mut v, "ci_1", "HCT",
+                                material.InputChipStyle { icon: .Some(.Palette), selected: s.input_selected[1] },
+                                s.press, wrap_interact,
+                                .ToggleInputChip { index: 1u64 }, .DismissInputChip { index: 1u64 },
+                                "Remove HCT",
+                            )
+                        }
+                        if s.input_visible[2] {
+                            material.press_input_chip_with(
+                                mut v, "ci_2", "Springs",
+                                material.InputChipStyle { icon: .Some(.Motion), selected: s.input_selected[2] },
+                                s.press, wrap_interact,
+                                .ToggleInputChip { index: 2u64 }, .DismissInputChip { index: 2u64 },
+                                "Remove Springs",
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Suggestion Chips + Disabled
+            v.col("ch_sug", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                v.text_box("l", "Suggestion & Disabled", .Fill, .Hug, lbl_st)
+                if is_compact {
+                    v.col("sc_col", ui.Box { w: .Fill, gap: 4.0, align: .Start }) { mut v =>
+                        v.row("r1", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            material.press_suggestion_chip(
+                                mut v, "cs_flat", "Flat",
+                                material.ChipStyle {},
+                                s.press, wrap_interact, .TapChip,
+                            )
+                            material.press_suggestion_chip(
+                                mut v, "cs_elev", "Elevated",
+                                material.ChipStyle { elevated: true, icon: .Some(.Star) },
+                                s.press, wrap_interact, .TapChip,
+                            )
+                        }
+                        material.suggestion_chip(
+                            mut v, "cs_dis", "Disabled",
+                            material.ChipStyle { disabled: true },
+                            .Direct(.TapChip),
+                        )
+                    }
+                } else {
+                    v.row("r", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        material.press_suggestion_chip(
+                            mut v, "cs_flat", "Try Flat",
+                            material.ChipStyle {},
+                            s.press, wrap_interact, .TapChip,
+                        )
+                        material.press_suggestion_chip(
+                            mut v, "cs_elev", "Elevated",
+                            material.ChipStyle { elevated: true, icon: .Some(.Star) },
+                            s.press, wrap_interact, .TapChip,
+                        )
+                        material.suggestion_chip(
+                            mut v, "cs_dis", "Disabled",
+                            material.ChipStyle { disabled: true },
+                            .Direct(.TapChip),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

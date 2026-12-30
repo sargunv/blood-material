@@ -217,20 +217,103 @@ test "RoundedPolygon handles winding normalization, smoothing, cut limiting, and
 }
 
 // ---------------------------------------------------------------------------
-// 3. All 13 Curated M3E Material Shapes Verification
+// 3. All 35 Canonical M3E MaterialShapes Verification
 // ---------------------------------------------------------------------------
 
-test "all 13 M3E MaterialShapes presets are finite, closed, normalized to [0,1]^2, and tessellate cleanly" {
+priv fn assert_canvas_strokes_clean(w: ui.Scene<ShapeTestMsg>) needs { std.test.Asserts } {
+    let decl = w.slab.v.decl
+    assert decl.canvases.len() > 0u64
+    for rec in decl.canvases {
+        assert rec.dropped == 0u32
+        assert rec.to > rec.from
+    }
+    for st in decl.strokes {
+        let c = std.simd.f32x4.to_array(st.ctrl)
+        let e = std.simd.f32x4.to_array(st.end_w)
+        let m = std.simd.u32x4.to_array(st.meta)
+        for i in 0u64..4u64 {
+            assert std.f32.is_finite(c[i])
+            assert std.f32.is_finite(e[i])
+        }
+        assert e[2u64] > 0.0
+        if m[3u64] == ui.engine.STROKE_BEZIER {
+            assert !(c[0u64] == e[0u64] && c[1u64] == e[1u64] && (c[0u64] != c[2u64] || c[1u64] != c[3u64]))
+        }
+    }
+}
+
+priv fn segs_strictly_intersect(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
+    let o1 = Pt.cross(Pt.sub(b, a), Pt.sub(c, a))
+    let o2 = Pt.cross(Pt.sub(b, a), Pt.sub(d, a))
+    let o3 = Pt.cross(Pt.sub(d, c), Pt.sub(a, c))
+    let o4 = Pt.cross(Pt.sub(d, c), Pt.sub(b, c))
+    (o1 * o2 < -1.0e-9) && (o3 * o4 < -1.0e-9)
+}
+
+priv fn assert_non_self_intersecting(poly: RoundedPolygon) needs { std.test.Asserts } {
+    let ring = Vec.with_capacity<Pt>(256u64)
+    for i in 0u64..poly.cubics.len() {
+        let cb = poly.cubics[i]
+        let segs: u64 = 4u64
+        for s in 0u64..segs {
+            let p = cb.eval(s.to_f32() / segs.to_f32())
+            if ring.len() == 0u64 || Pt.dist(ring[ring.len() - 1u64], p) > 1.0e-4 {
+                ring.push(p)
+            }
+        }
+    }
+    while ring.len() > 1u64 && Pt.dist(ring[0u64], ring[ring.len() - 1u64]) <= 1.0e-4 {
+        let _ = ring.pop() catch { NotFound { .. } => Pt.zero() }
+    }
+    let n = ring.len()
+    assert n >= 3u64
+    for i in 0u64..n {
+        let a = ring[i]
+        let b = ring[(i + 1u64) % n]
+        for j in (i + 2u64)..n {
+            if i == 0u64 && j + 1u64 == n { continue }
+            let c = ring[j]
+            let d = ring[(j + 1u64) % n]
+            assert !segs_strictly_intersect(a, b, c, d)
+        }
+    }
+}
+
+test "all 35 canonical M3E MaterialShapes presets are unique, closed, simple, normalized, and zero-alloc" {
+    assert PRESETS.len == 35u64
+    let all_presets = Preset.all()
+    assert all_presets.len == 35u64
+    assert PRESETS[0u64] == Preset.Circle
+    assert PRESETS[4u64] == Preset.Fan
+    assert PRESETS[6u64] == Preset.SemiCircle
+    assert PRESETS[13u64] == Preset.Gem
+    assert PRESETS[15u64] == Preset.VerySunny
+    assert PRESETS[20u64] == Preset.Cookie12
+    assert PRESETS[27u64] == Preset.SoftBoom
+    assert PRESETS[29u64] == Preset.Puffy
+    assert PRESETS[32u64] == Preset.PixelTriangle
+    assert PRESETS[34u64] == Preset.Heart
+
+    // Verify all 35 Preset names are non-empty and pairwise unique.
+    for i in 0u64..PRESETS.len {
+        assert all_presets[i] == PRESETS[i]
+        let ni = PRESETS[i].name()
+        assert ni.len() > 0u64
+        for j in (i + 1u64)..PRESETS.len {
+            assert ni != PRESETS[j].name()
+        }
+    }
+
     let rect = ui.Rect.new(10.0, 20.0, 100.0, 100.0)
     let ink = ui.Color.from_rgb(0x6750a4u32, 1.0)
-    let tris = Vec.with_capacity<ui.engine.TriInst>(256u64)
+    let tris = Vec.with_capacity<ui.engine.TriInst>(2048u64)
 
     for i in 0u64..PRESETS.len {
         let preset = PRESETS[i]
-        assert preset.name().len() > 0u64
         let poly = preset.polygon()
         assert poly.is_finite()
         assert_closed_and_finite(poly.cubics.view_of())
+        assert_non_self_intersecting(poly)
 
         // Tightly normalized inside [0, 1] x [0, 1] with largest dimension == 1.0.
         let b = poly.bounds()
@@ -238,24 +321,21 @@ test "all 13 M3E MaterialShapes presets are finite, closed, normalized to [0,1]^
         assert b.x + b.w <= 1.001 && b.y + b.h <= 1.001
         assert approx(std.f32.max(b.w, b.h), 1.0, 2.0e-3)
 
-        // Tessellation yields positive area triangles inside `rect` with sharp interior spokes.
+        // Tessellation yields positive area triangles strictly inside `rect`.
         tris.clear()
         poly.tessellate_into(rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
         assert_tris_finite_in_rect(tris.view_of(), rect, 0.5)
         let area = tri_signed_area_sum(tris.view_of())
-        assert area > 2000.0 && area <= 10050.0
-        let first_flags = std.simd.u32x4.to_array(tris[0u64].meta)[1u64]
-        assert (first_flags & (ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)) == (ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+        assert area > 3000.0 && area <= 10050.0
     }
 
-    // Spot-check geometric area & silhouette properties of iconic shapes:
-    // Circle area inside 100x100 ~= pi * 50^2 ~= 7854.
+    // Spot-check geometric area, proportions & silhouettes of iconic MaterialShapes:
+    // 1. Circle area inside 100x100 ~= pi * 50^2 ~= 7854.
     tris.clear()
     circle().tessellate_into(rect, ink, 8u64, mut tris)
     assert approx(tri_signed_area_sum(tris.view_of()), 7853.98, 80.0)
 
-    // Oval (1.0 x 0.64 rotated -45 deg and normalized into [0,1]^2): square AABB, area ~= 7133,
-    // and longer along the -45 deg axis (x + y ~= 1) than along x == y.
+    // 2. Oval (1.0 x 0.64 rotated -45 deg and normalized into [0,1]^2): square AABB, area ~= 7133.
     let ov = oval()
     let ov_b = ov.bounds()
     assert approx(ov_b.w, 1.0, 2.0e-3) && approx(ov_b.h, 1.0, 2.0e-3)
@@ -263,7 +343,23 @@ test "all 13 M3E MaterialShapes presets are finite, closed, normalized to [0,1]^
     ov.tessellate_into(rect, ink, 8u64, mut tris)
     assert approx(tri_signed_area_sum(tris.view_of()), 7133.0, 120.0)
 
-    // Cookie4 must be genuinely non-convex (4 concave valleys between 4 rounded lobes).
+    // 3. SemiCircle is wider than tall (1.6 x 1.0 -> w == 1.0, h == 0.625).
+    let sc_b = semi_circle().bounds()
+    assert approx(sc_b.w, 1.0, 2.0e-3) && approx(sc_b.h, 0.625, 5.0e-3)
+
+    // 4. Diamond is taller than wide (h == 1.0, w < 0.9).
+    let dm_b = diamond().bounds()
+    assert approx(dm_b.h, 1.0, 2.0e-3) && dm_b.w < 0.9 && dm_b.w > 0.75
+
+    // 5. Heart is horizontally centered around x = 0.5 with area ~= 5315.
+    let ht = heart()
+    let ht_b = ht.bounds()
+    assert approx(ht_b.x + ht_b.w * 0.5, 0.5, 5.0e-3)
+    tris.clear()
+    ht.tessellate_into(rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+    assert approx(tri_signed_area_sum(tris.view_of()), 5315.0, 150.0)
+
+    // 6. Cookie4 has 4 convex lobes and 4 concave valleys.
     let c4 = cookie4()
     let c4_concave: u64 = 0u64
     let c4_convex: u64 = 0u64
@@ -275,7 +371,7 @@ test "all 13 M3E MaterialShapes presets are finite, closed, normalized to [0,1]^
     }
     assert c4_convex == 4u64 && c4_concave == 4u64
 
-    // SoftBurst has 10 convex tips and 10 concave valleys.
+    // 7. SoftBurst has 10 convex tips and 10 concave valleys.
     let sb = soft_burst()
     let sb_concave: u64 = 0u64
     let sb_convex: u64 = 0u64
@@ -287,42 +383,45 @@ test "all 13 M3E MaterialShapes presets are finite, closed, normalized to [0,1]^
     }
     assert sb_convex == 10u64 && sb_concave == 10u64
 
-    // Warm tessellation across all 13 presets allocates zero heap memory.
+    // 8. Non-star-shaped Puffy and PixelTriangle tessellate accurately via stack ear-clipping.
+    tris.clear()
+    puffy().tessellate_into(rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+    assert approx(tri_signed_area_sum(tris.view_of()), 5855.0, 180.0)
+    tris.clear()
+    pixel_triangle().tessellate_into(rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+    assert approx(tri_signed_area_sum(tris.view_of()), 4795.0, 120.0)
+
+    // 9. Warm tessellation AND warm stroking across ALL 35 presets allocate zero heap memory
+    //    and drop zero strokes even on high-vertex shapes (SoftBoom, Puffy, Flower, PixelTriangle).
+    let stroke_st = ui.canvas.StrokeStyle { ink, width: 3.0, caps: ui.CAP_ROUND }
+    let large_rect = ui.Rect.new(4.0, 4.0, 232.0, 232.0)
     for i in 0u64..PRESETS.len {
         let poly = PRESETS[i].polygon()
         tris.clear()
+        let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 240.0, 240.0), 0u64)
         let t0 = std.perf.heap_allocs()
         poly.tessellate_into(rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+        poly.stroke(mut ctx, large_rect, stroke_st)
         assert std.perf.heap_allocs() == t0
         assert tris.len() > 0u64
+        assert ctx.len() > 0u64 && ctx.dropped() == 0u64
     }
 }
 
 // ---------------------------------------------------------------------------
-// 4. Morph Endpoints, Closure, LoadingIndicator Cycle & Zero-Alloc Warm Tessellation
+// 4. Morph Endpoints, Closure, All-35 & LoadingIndicator Cycles, Zero-Alloc
 // ---------------------------------------------------------------------------
 
-test "Morph matches start at t=0, end at t=1, stays closed and NaN-free across mismatched vertex counts" {
-    // Full 7-shape M3E LoadingIndicator morph cycle + Circle/Arch/Clover4 cross-morphs.
-    let seq: [Preset; 10] = [
-        Preset.SoftBurst,
-        Preset.Cookie9,
-        Preset.Pentagon,
-        Preset.Pill,
-        Preset.Sunny,
-        Preset.Cookie4,
-        Preset.Oval,
-        Preset.Circle,
-        Preset.Arch,
-        Preset.Clover4,
-    ]
+test "Morph matches start at t=0, end at t=1, stays closed and NaN-free across all 35 shapes and LoadingIndicator cycle" {
     let rect = ui.Rect.new(0.0, 0.0, 80.0, 80.0)
     let ink = ui.Color.from_rgb(0xd0bcffu32, 1.0)
-    let tris = Vec.with_capacity<ui.engine.TriInst>(512u64)
+    let stroke_st = ui.canvas.StrokeStyle { ink, width: 2.5, caps: ui.CAP_ROUND }
+    let tris = Vec.with_capacity<ui.engine.TriInst>(2048u64)
 
-    for i in 0u64..seq.len {
-        let a = seq[i].polygon()
-        let b = seq[(i + 1u64) % seq.len].polygon()
+    // 1. Full 35-shape consecutive morph cycle: PRESETS[i] -> PRESETS[(i + 1) % 35].
+    for i in 0u64..PRESETS.len {
+        let a = PRESETS[i].polygon()
+        let b = PRESETS[(i + 1u64) % PRESETS.len].polygon()
         let m = Morph.new(a, b)
         assert m.is_finite()
 
@@ -336,7 +435,43 @@ test "Morph matches start at t=0, end at t=1, stays closed and NaN-free across m
         assert approx(m1.x, bb.x, 3.0e-3) && approx(m1.y, bb.y, 3.0e-3)
         assert approx(m1.w, bb.w, 3.0e-3) && approx(m1.h, bb.h, 3.0e-3)
 
-        // Closure & tessellation at intermediate steps + slight spring overshoot.
+        // Closure, tessellation, and zero-drop canvas stroke at start, mid, and end.
+        let ts: [f32; 3] = [0.0, 0.5, 1.0]
+        for ti in 0u64..ts.len {
+            let poly_t = m.to_polygon(ts[ti])
+            assert_closed_and_finite(poly_t.cubics.view_of())
+            tris.clear()
+            m.tessellate_into(ts[ti], rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+            assert_tris_finite_in_rect(tris.view_of(), rect, 1.0)
+            assert tri_signed_area_sum(tris.view_of()) > 1000.0
+
+            let ctx = ui.canvas.Ctx.new(rect, 0u64)
+            m.stroke(mut ctx, ts[ti], rect, stroke_st)
+            assert ctx.len() > 0u64 && ctx.dropped() == 0u64
+        }
+    }
+
+    // 2. Full 7-shape M3E LoadingIndicator morph cycle + extreme vertex-count/non-convex cross-morphs.
+    let seq: [Preset; 13] = [
+        Preset.SoftBurst,
+        Preset.Cookie9,
+        Preset.Pentagon,
+        Preset.Pill,
+        Preset.Sunny,
+        Preset.Cookie4,
+        Preset.Oval,
+        Preset.SoftBoom,
+        Preset.Puffy,
+        Preset.PixelTriangle,
+        Preset.Heart,
+        Preset.Boom,
+        Preset.PixelCircle,
+    ]
+    for i in 0u64..seq.len {
+        let a = seq[i].polygon()
+        let b = seq[(i + 1u64) % seq.len].polygon()
+        let m = Morph.new(a, b)
+        assert m.is_finite()
         let ts: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0]
         for ti in 0u64..ts.len {
             let poly_t = m.to_polygon(ts[ti])
@@ -371,24 +506,43 @@ test "Morph matches start at t=0, end at t=1, stays closed and NaN-free across m
     assert_closed_and_finite(m_tail_rev.to_polygon(1.0).cubics.view_of())
 }
 
-test "Morph.tessellate_into allocates zero heap memory on warm frames" {
-    let m = Morph.new(circle(), soft_burst())
-    let rect = ui.Rect.new(0.0, 0.0, 120.0, 120.0)
+test "Morph.tessellate_into and Morph.stroke allocate zero heap memory and drop zero strokes on worst-case pairs" {
+    let rect = ui.Rect.new(0.0, 0.0, 184.0, 184.0)
     let ink = ui.Color.from_rgb(0x6750a4u32, 1.0)
-    let tris = Vec.with_capacity<ui.engine.TriInst>(512u64)
+    let stroke_st = ui.canvas.StrokeStyle { ink, width: 6.0, caps: ui.CAP_ROUND }
+    let tris = Vec.with_capacity<ui.engine.TriInst>(2048u64)
 
-    // Warm pass.
-    m.tessellate_into(0.5, rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
-    assert tris.len() > 0u64
-
-    // Steady-state animated morph ticks allocate 0 heap blocks.
-    let a0 = std.perf.heap_allocs()
-    for step in 0u64..20u64 {
+    // Test both star-shaped high-vertex (SoftBoom -> Puffy) and non-star-shaped (Puffy -> PixelTriangle)
+    // plus classic Circle -> SoftBurst.
+    let morphs: [Morph; 3] = [
+        Morph.new(circle(), soft_burst()),
+        Morph.new(soft_boom(), puffy()),
+        Morph.new(puffy(), pixel_triangle()),
+    ]
+    for mi in 0u64..morphs.len {
+        let m = morphs[mi]
+        // Warm pass.
         tris.clear()
-        m.tessellate_into(step.to_f32() / 19.0, rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+        m.tessellate_into(0.5, rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
         assert tris.len() > 0u64
+
+        // Steady-state animated morph ticks allocate 0 heap blocks and drop 0 strokes
+        // even when another stroke (e.g. a core ring) already occupies a canvas slot.
+        let a0 = std.perf.heap_allocs()
+        for step in 0u64..10u64 {
+            let t = step.to_f32() / 9.0
+            tris.clear()
+            m.tessellate_into(t, rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+            assert tris.len() > 0u64
+
+            let ctx = ui.canvas.Ctx.new(rect, 0u64)
+            ctx.ring(ui.canvas.Pt.new(92.0, 92.0), 24.0, 0.0, 6.2831853, 1.0, stroke_st)
+            m.stroke(mut ctx, t, rect, stroke_st)
+            assert ctx.len() > 1u64 && ctx.len() <= ui.canvas.CTX_STROKES
+            assert ctx.dropped() == 0u64
+        }
+        assert std.perf.heap_allocs() == a0
     }
-    assert std.perf.heap_allocs() == a0
 }
 
 test "ear-clipping fallback triangulates non-star-shaped concave polygons with exact area" {
@@ -448,15 +602,15 @@ priv fn shape_test_draw(app: ShapeTestApp, mut v: ui.View<ShapeTestMsg>) {
             app.morph.emit(mut v, app.progress, ui.Rect.new(0.0, 0.0, 96.0, 96.0), fill)
         })
 
-        // 3. Stroked expressive polygon outline via ui.canvas.Ctx.
-        v.canvas("stroke", ui.Size.new(96.0, 96.0), |mut c, _| {
-            let st = ui.canvas.StrokeStyle { ink: outline, width: 2.0 }
+        // 3. Stroked expressive polygon outline via v.canvas_static (pure, zero dropped strokes).
+        v.canvas_static("stroke", ui.Size.new(96.0, 96.0), |mut c| {
+            let st = ui.canvas.StrokeStyle { ink: outline, width: 2.0, caps: ui.CAP_ROUND }
             app.morph.stroke(mut c, app.progress, ui.Rect.new(4.0, 4.0, 88.0, 88.0), st)
         })
     })
 }
 
-test "headless FakeShell emits morphed Shape quads, View.tris triangles, and canvas strokes" {
+test "headless FakeShell emits morphed Shape quads, View.tris triangles, and zero-drop canvas_static strokes" {
     let app = ShapeTestApp {
         progress: 0.5
         morph: Morph.new(cookie7(), sunny())
@@ -468,6 +622,7 @@ test "headless FakeShell emits morphed Shape quads, View.tris triangles, and can
     assert kind is ui.engine.FrameKind.Rebuild { cause: _ }
     assert shell.presented == 1u64
     assert w.slab.shown.tris.len() > 20u64
+    assert_canvas_strokes_clean(w)
 
     let fb = ui.engine.FrameBuffers.new()
     ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb)
@@ -479,10 +634,14 @@ test "headless FakeShell emits morphed Shape quads, View.tris triangles, and can
     assert_tris_finite_in_rect(fb.tris.view_of(), ui.Rect.new(16.0, 76.0, 96.0, 96.0), 1.0)
     assert tri_signed_area_sum(fb.tris.view_of()) > 3000.0
 
-    // Warm animated rebuild frames through Morph.emit allocate zero heap memory.
-    app.progress = 0.6
-    w.pending = .Rebuild(.Msg)
-    let _ = w.step_with(app, mut shell, ui.OutlineText {}, shape_test_draw)
+    // Warm Scene high-water marks across endpoints + midpoint, then verify warm animated rebuild
+    // frames through Morph.emit + Morph.stroke allocate zero heap memory.
+    let warm_ts: [f32; 3] = [0.0, 0.5, 1.0]
+    for wi in 0u64..warm_ts.len {
+        app.progress = warm_ts[wi]
+        w.pending = .Rebuild(.Msg)
+        let _ = w.step_with(app, mut shell, ui.OutlineText {}, shape_test_draw)
+    }
     let a0 = std.perf.heap_allocs()
     for step in 0u64..10u64 {
         app.progress = step.to_f32() * 0.1
@@ -490,4 +649,34 @@ test "headless FakeShell emits morphed Shape quads, View.tris triangles, and can
         let _ = w.step_with(app, mut shell, ui.OutlineText {}, shape_test_draw)
     }
     assert std.perf.heap_allocs() == a0
+
+    // Worst-case high-vertex + non-star-shaped morph (SoftBoom -> Puffy) through FakeShell:
+    // 0 dropped strokes, finite triangles inside bounds, and 0 warm-frame heap allocations.
+    let hard = ShapeTestApp {
+        progress: 0.5
+        morph: Morph.new(soft_boom(), puffy())
+    }
+    let w2 = ui.Scene.open<ShapeTestMsg>(64u64, 320.0, 320.0)
+    w2.prefer(.Instant)
+    let shell2 = ui.FakeShell {}
+    let _ = w2.step_with(hard, mut shell2, ui.OutlineText {}, shape_test_draw)
+    assert_canvas_strokes_clean(w2)
+    let fb2 = ui.engine.FrameBuffers.new()
+    ui.engine.encode_gpu(w2.slab.v.decl, w2.slab.shown, .Dark, mut fb2)
+    assert_tris_finite_in_rect(fb2.tris.view_of(), ui.Rect.new(16.0, 76.0, 96.0, 96.0), 1.0)
+    assert tri_signed_area_sum(fb2.tris.view_of()) > 3000.0
+
+    for wi in 0u64..warm_ts.len {
+        hard.progress = warm_ts[wi]
+        w2.pending = .Rebuild(.Msg)
+        let _ = w2.step_with(hard, mut shell2, ui.OutlineText {}, shape_test_draw)
+    }
+    let a1 = std.perf.heap_allocs()
+    for step in 0u64..5u64 {
+        hard.progress = step.to_f32() * 0.25
+        w2.pending = .Rebuild(.Msg)
+        let _ = w2.step_with(hard, mut shell2, ui.OutlineText {}, shape_test_draw)
+        assert_canvas_strokes_clean(w2)
+    }
+    assert std.perf.heap_allocs() == a1
 }

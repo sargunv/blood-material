@@ -1,0 +1,292 @@
+namespace material.divider_tests
+
+@derive(Copy, Eq)
+enum Msg {
+    Noop
+}
+
+@derive(Copy)
+struct Harness {
+    dark: bool = true
+    rtl: bool = false
+    inset_start: f32 = 16.0
+    inset_end: f32 = 8.0
+    thickness: f32 = material.DIVIDER_THICKNESS
+}
+
+priv fn approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.is_finite(a) && std.f32.is_finite(b) && std.f32.abs(a - b) <= eps
+}
+
+priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn style_of(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Style> {
+    match w.slab.shown.find(id) {
+        .Some(ix) => .Some(w.slab.shown.style[ix])
+        .None => .None
+    }
+}
+
+priv fn draw_suite_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        pad: ui.Insets.all(16.0)
+        direction: dir
+    })
+    let lbl_st = v.style(ui.Style {
+        font: material.Theme.typography().get(.BodyMedium).font()
+        color: .Some(c.on_surface)
+    })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        v.text("top_lbl", "Section A", lbl_st)
+        material.horizontal_divider(mut v, "h_full")
+        v.text("mid_lbl", "Section B", lbl_st)
+        material.horizontal_divider(mut v, "h_inset", material.DividerStyle {
+            thickness: s.thickness
+            inset_start: s.inset_start
+            inset_end: s.inset_end
+        })
+        material.horizontal_divider(mut v, "h_mid", material.DividerStyle.middle_inset(24.0))
+        material.horizontal_divider(mut v, "h_custom", material.DividerStyle {
+            thickness: 2.0
+            color: .Some(c.primary)
+        })
+        v.row("v_row", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, gap: 12.0, align: .Center }) { mut v =>
+            v.text("left_lbl", "Left", lbl_st)
+            material.vertical_divider(mut v, "v_full")
+            v.text("center_lbl", "Center", lbl_st)
+            material.vertical_divider(mut v, "v_inset", material.DividerStyle {
+                inset_start: 8.0
+                inset_end: 12.0
+            })
+            v.text("right_lbl", "Right", lbl_st)
+        }
+    }
+}
+
+priv fn draw_suite(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_suite_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_suite_themed(s, mut v) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Pure Token & Helper Verification (Zero Heap Allocs)
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn check_divider_helpers_zero_alloc(scheme: material.color.ColorScheme) -> (f32, f32, ui.Color) {
+    let t_def = material.resolve_divider_thickness(material.DIVIDER_THICKNESS)
+    let t_bad = material.resolve_divider_thickness(-3.0)
+    let col = material.resolve_divider_color(scheme, .None)
+    (t_def, t_bad, col)
+}
+
+test "divider tokens, sanitization, and style constructors work with zero heap allocations" {
+    assert material.DIVIDER_THICKNESS == 1.0
+    let dark = material.color.ColorScheme.baseline_dark()
+    let light = material.color.ColorScheme.baseline_light()
+
+    let (t_def, t_bad, col_d) = check_divider_helpers_zero_alloc(dark)
+    assert t_def == 1.0
+    assert t_bad == 1.0
+    assert col_d == dark.outline_variant
+    assert material.resolve_divider_thickness(0.0) == 1.0
+    assert material.resolve_divider_thickness(0.0 / 0.0) == 1.0
+    assert material.resolve_divider_thickness(2.5) == 2.5
+    assert material.resolve_divider_color(light, .None) == light.outline_variant
+    assert material.resolve_divider_color(light, .Some(light.primary)) == light.primary
+
+    let st_ins = material.DividerStyle.inset(16.0, 8.0)
+    assert st_ins.thickness == 1.0 && st_ins.inset_start == 16.0 && st_ins.inset_end == 8.0
+    let st_mid = material.DividerStyle.middle_inset(20.0).with_thickness(2.0).with_color(dark.error)
+    assert st_mid.inset_start == 20.0 && st_mid.inset_end == 20.0
+    assert st_mid.thickness == 2.0 && st_mid.color == .Some(dark.error)
+    let st_neg = material.DividerStyle.inset(-10.0, -5.0)
+    assert st_neg.inset_start == 0.0 && st_neg.inset_end == 0.0
+}
+
+// ---------------------------------------------------------------------------
+// 2. Dark & Light Strict Layout Lint
+// ---------------------------------------------------------------------------
+
+test "dividers pass strict ui.lint_layout and ui.lint_contrast with 0 findings on dark and light themes" {
+    let sh = ui.FakeShell {}
+
+    let w_dark = ui.Scene.open<Msg>(256, 360.0, 260.0)
+    let _ = w_dark.step_with(Harness { dark: true }, mut sh, ui.OutlineText {}, draw_suite)
+    let findings_d = ui.lint_layout(w_dark, ui.LayoutLintConfig.strict())
+    assert findings_d.len() == 0u64
+    let contrast_d: Vec<ui.LayoutFinding> = []
+    ui.lint_contrast(w_dark, ui.ContrastConfig {}, mut contrast_d)
+    assert contrast_d.len() == 0u64
+
+    let w_light = ui.Scene.open<Msg>(256, 360.0, 260.0)
+    let _ = w_light.step_with(Harness { dark: false }, mut sh, ui.OutlineText {}, draw_suite)
+    let findings_l = ui.lint_layout(w_light, ui.LayoutLintConfig.strict())
+    assert findings_l.len() == 0u64
+    let contrast_l: Vec<ui.LayoutFinding> = []
+    ui.lint_contrast(w_light, ui.ContrastConfig {}, mut contrast_l)
+    assert contrast_l.len() == 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 3. Exact 1 pt Thickness, Color, LTR/RTL Inset Reversal & Vertical Insets
+// ---------------------------------------------------------------------------
+
+test "horizontal_divider renders exact 1pt thickness, outline_variant color, and flips insets between LTR and RTL" {
+    let sh = ui.FakeShell {}
+    let dark = material.color.ColorScheme.baseline_dark()
+
+    // Viewport 360 pt with 16 pt root padding -> inner span is x in [16.0, 344.0], width 328.0.
+    let w_ltr = ui.Scene.open<Msg>(256, 360.0, 260.0)
+    let _ = w_ltr.step_with(Harness { dark: true, rtl: false, inset_start: 16.0, inset_end: 8.0 }, mut sh, ui.OutlineText {}, draw_suite)
+
+    let root = ui.key("root")
+    let h_full = root.child("h_full")
+    let h_full_line = h_full.child("line")
+    let h_inset = root.child("h_inset")
+    let h_inset_line = h_inset.child("line")
+    let h_custom = root.child("h_custom")
+    let h_custom_line = h_custom.child("line")
+
+    let .Some(rf) = rect_of(w_ltr.slab.shown, h_full_line) else { assert false; return }
+    assert approx(rf.x, 16.0, 0.01)
+    assert approx(rf.w, 328.0, 0.01)
+    assert approx(rf.h, 1.0, 0.01)
+
+    let .Some(sf) = style_of(w_ltr, h_full_line) else { assert false; return }
+    assert sf.bg == .Some(dark.outline_variant)
+    assert sf.corners == ui.CornerShape.Sharp
+    assert sf.transition == ui.Transition.Inherit
+
+    let .Some(sc) = style_of(w_ltr, h_custom_line) else { assert false; return }
+    assert sc.bg == .Some(dark.primary)
+    let .Some(rc) = rect_of(w_ltr.slab.shown, h_custom_line) else { assert false; return }
+    assert approx(rc.h, 2.0, 0.01)
+
+    // LTR inset: left = 16 + 16 = 32, right = 344 - 8 = 336, w = 304.
+    let .Some(ri_ltr) = rect_of(w_ltr.slab.shown, h_inset_line) else { assert false; return }
+    assert approx(ri_ltr.x, 32.0, 0.01)
+    assert approx(ri_ltr.right(), 336.0, 0.01)
+    assert approx(ri_ltr.w, 304.0, 0.01)
+    assert approx(ri_ltr.h, 1.0, 0.01)
+
+    // RTL inset: left = 16 + 8 = 24, right = 344 - 16 = 328, w = 304!
+    let w_rtl = ui.Scene.open<Msg>(256, 360.0, 260.0)
+    let _ = w_rtl.step_with(Harness { dark: true, rtl: true, inset_start: 16.0, inset_end: 8.0 }, mut sh, ui.OutlineText {}, draw_suite)
+    let .Some(ri_rtl) = rect_of(w_rtl.slab.shown, h_inset_line) else { assert false; return }
+    assert approx(ri_rtl.x, 24.0, 0.01)
+    assert approx(ri_rtl.right(), 328.0, 0.01)
+    assert approx(ri_rtl.w, 304.0, 0.01)
+    assert approx(ri_rtl.h, 1.0, 0.01)
+
+    // Strict lint passes in RTL as well.
+    let rtl_findings = ui.lint_layout(w_rtl, ui.LayoutLintConfig.strict())
+    assert rtl_findings.len() == 0u64
+}
+
+test "vertical_divider renders exact 1pt width, full row height, top/bottom insets, and is decorative" {
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(256, 360.0, 260.0)
+    let _ = w.step_with(Harness { dark: true }, mut sh, ui.OutlineText {}, draw_suite)
+
+    let v_row = ui.key("root").child("v_row")
+    let v_full = v_row.child("v_full")
+    let v_full_line = v_full.child("line")
+    let v_inset = v_row.child("v_inset")
+    let v_inset_line = v_inset.child("line")
+
+    let .Some(row_r) = rect_of(w.slab.shown, v_row) else { assert false; return }
+    let .Some(vf_r) = rect_of(w.slab.shown, v_full_line) else { assert false; return }
+    let .Some(vi_r) = rect_of(w.slab.shown, v_inset_line) else { assert false; return }
+
+    assert approx(vf_r.w, 1.0, 0.01)
+    assert approx(vf_r.h, 48.0, 0.01)
+    assert approx(vf_r.y, row_r.y, 0.01)
+
+    // Vertical insets: top = 8.0, bottom = 12.0 -> h = 48 - 20 = 28.0.
+    assert approx(vi_r.w, 1.0, 0.01)
+    assert approx(vi_r.y, row_r.y + 8.0, 0.01)
+    assert approx(vi_r.bottom(), row_r.bottom() - 12.0, 0.01)
+    assert approx(vi_r.h, 28.0, 0.01)
+
+    // Dividers are decorative and omitted from accessibility tree.
+    assert w.a11y.node(ui.key("root").child("h_full")) is .None
+    assert w.a11y.node(ui.key("root").child("h_full").child("line")) is .None
+    assert w.a11y.node(v_full) is .None
+    assert w.a11y.node(v_full_line) is .None
+
+    // Style.transition stays .Inherit on wrappers and lines.
+    let .Some(sw) = style_of(w, v_inset) else { assert false; return }
+    let .Some(sl) = style_of(w, v_inset_line) else { assert false; return }
+    assert sw.transition == ui.Transition.Inherit
+    assert sl.transition == ui.Transition.Inherit
+}
+
+priv fn draw_clamped_inset(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface) })
+        v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            material.horizontal_divider(mut v, "over_inset", material.DividerStyle {
+                inset_start: s.inset_start
+                inset_end: s.inset_end
+            })
+        }
+    }
+}
+
+test "horizontal_divider clamps cleanly to 0 width when insets exceed container width and emits 1 sharp quad" {
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(64, 100.0, 40.0)
+    let _ = w.step_with(Harness { inset_start: 80.0, inset_end: 80.0 }, mut sh, ui.OutlineText {}, draw_clamped_inset)
+    let line_id = ui.key("root").child("over_inset").child("line")
+    let .Some(r) = rect_of(w.slab.shown, line_id) else { assert false; return }
+    assert approx(r.w, 0.0, 0.01) && approx(r.h, 1.0, 0.01)
+    assert ui.lint_layout(w, ui.LayoutLintConfig.strict()).len() == 0u64
+
+    // Normal 100pt wide divider emits one sharp 1pt quad with exact outline_variant color.
+    let w2 = ui.Scene.open<Msg>(64, 100.0, 40.0)
+    let _ = w2.step_with(Harness { inset_start: 16.0, inset_end: 4.0 }, mut sh, ui.OutlineText {}, draw_clamped_inset)
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w2.slab.v.decl, w2.slab.shown)
+    ui.engine.encode_gpu(w2.slab.v.decl, w2.slab.shown, .Dark, mut fb)
+    // Quad 0 is root surface; Quad 1 is the divider line (wrapper has bg: .None so emits 0 quads).
+    assert fb.quads.len() == 2u64
+    let q = std.simd.f32x4.to_array(fb.quads[1u64].rect)
+    assert approx(q[0u64], 16.0, 0.01) && approx(q[2u64], 80.0, 0.01) && approx(q[3u64], 1.0, 0.01)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Warm-Frame Zero Heap Allocation Test
+// ---------------------------------------------------------------------------
+
+test "warm-frame draw of horizontal and vertical dividers allocates zero heap memory" {
+    let s = Harness { dark: true, rtl: false, inset_start: 16.0, inset_end: 8.0 }
+    let w = ui.Scene.open<Msg>(256, 360.0, 260.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_suite)
+    s.rtl = true
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_suite)
+
+    let before = std.perf.heap_allocs()
+    for i in 0u64..12u64 {
+        s.rtl = (i & 1u64) == 0u64
+        s.inset_start = 8.0 + (i.to_f32() * 2.0)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_suite)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}

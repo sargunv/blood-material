@@ -1,0 +1,463 @@
+/// Material 3 Cards (Elevated, Filled, Outlined) matching
+/// `androidx.compose.material3:material3:1.4.0` (`Card.kt`, `ElevatedCardTokens.kt`,
+/// `FilledCardTokens.kt`, `OutlinedCardTokens.kt`).
+///
+/// Built directly on `material.Theme`, `material.surface`, and `material.shape` with
+/// two-layer Key + Ambient shadows (`material.surface.Shadow.pair_for_level`), ambient
+/// `material.surface.ContentColor`, single-state-layer clipped press ripples, keyboard
+/// `focus_for`, `Role.Button` + `ui.DISABLED` accessibility semantics, `Style.transition:
+/// .Inherit`, and zero warm-frame heap allocations.
+namespace material
+
+/// Canonical Material 3 Outlined Card border width (`1.0` pt).
+pub const CARD_OUTLINE_W: f32 = 1.0
+/// Default inner padding for Material 3 Card content (`16.0` pt).
+pub const CARD_DEFAULT_PAD: f32 = 16.0
+/// M3 disabled container blend opacity for Elevated and Filled cards (`0.38`).
+pub const CARD_DISABLED_CONTAINER_ALPHA: f32 = 0.38
+/// M3 disabled outline opacity for Outlined cards (`0.12`).
+pub const CARD_DISABLED_OUTLINE_ALPHA: f32 = 0.12
+
+/// Visual emphasis variant for Material 3 Cards (`Elevated`, `Filled`, `Outlined`).
+@derive(Copy, Eq, Hash, Show)
+pub enum CardVariant {
+    /// `surface_container_low` with two-layer `Level1` elevation (`Level4` dragged).
+    Elevated
+    /// `surface_container_highest` with `Level0` elevation (`Level3` dragged).
+    Filled
+    /// `surface` with `1.0` pt `outline_variant` border and `Level0` elevation (`Level3` dragged).
+    Outlined
+}
+
+/// Configuration for `material.card` and `material.press_card`.
+@derive(Copy, Eq)
+pub struct CardStyle {
+    pub variant: CardVariant = .Filled
+    /// Optional shape token override; `.None` resolves `ShapeToken.Medium` (`12.0` pt)
+    /// via `Theme.shapes()`.
+    pub shape: Option<material.shape.ShapeToken> = .None
+    /// Inner content padding applied inside the card body column (default: `16.0` pt all sides;
+    /// set `ui.Insets.zero()` for full-bleed media headers clipped to the card's corners).
+    pub pad: ui.Insets = ui.Insets.all(16.0)
+    pub disabled: bool = false
+    pub dragged: bool = false
+}
+
+/// Resolved container fill, content ink, state-layer tint, border, shape, and elevation
+/// tokens for a `CardStyle` under a concrete `ColorScheme` and `Shapes` scale.
+@derive(Eq)
+pub struct ResolvedCard {
+    pub bg: ui.Color
+    pub fg: ui.Color
+    pub state_layer: ui.Color
+    pub border: Option<ui.Color>
+    pub border_w: f32
+    pub shape: material.shape.Shape
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+}
+
+/// Resolves `spec` against `scheme` and `shapes` into exact M3 1.4.0 card tokens
+/// with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn CardStyle.resolve(
+    spec: CardStyle,
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+) -> ResolvedCard {
+    let shape = shapes.get(spec.shape ?? .Medium)
+    let dark = scheme.is_dark()
+    if spec.disabled {
+        let dis_fg = material.surface.disabled_content(scheme)
+        return match spec.variant {
+            .Elevated => ResolvedCard {
+                // `ElevatedCardTokens` / `Card.kt`: DisabledContainerColor (`surface`),
+                // DisabledContainerElevation (`Level1` two-layer shadows retained when disabled).
+                bg: scheme.surface
+                fg: dis_fg
+                state_layer: ui.Color.clear()
+                border: .None
+                border_w: 0.0
+                shape
+                elevation: .Level1
+                shadows: material.surface.Shadow.pair_for_level(.Level1, dark)
+            }
+            .Filled => ResolvedCard {
+                // `FilledCardTokens` / `Card.kt`: `surface_variant` @ 0.38 over
+                // `surface_container_highest`, Level0 shadow.
+                bg: ui.Color.over_srgb(
+                    scheme.surface_container_highest,
+                    scheme.surface_variant,
+                    CARD_DISABLED_CONTAINER_ALPHA,
+                )
+                fg: dis_fg
+                state_layer: ui.Color.clear()
+                border: .None
+                border_w: 0.0
+                shape
+                elevation: .Level0
+                shadows: material.surface.ShadowPair.none()
+            }
+            .Outlined => ResolvedCard {
+                // `OutlinedCardTokens` / `Card.kt`: `surface` container + `1.0` pt `outline` @ 0.12
+                // composited over `surface_container_low` (`ElevatedCardTokens.ContainerColor`).
+                bg: scheme.surface
+                fg: dis_fg
+                state_layer: ui.Color.clear()
+                border: .Some(ui.Color.over_srgb(
+                    scheme.surface_container_low,
+                    scheme.outline,
+                    CARD_DISABLED_OUTLINE_ALPHA,
+                ))
+                border_w: CARD_OUTLINE_W
+                shape
+                elevation: .Level0
+                shadows: material.surface.ShadowPair.none()
+            }
+        }
+    }
+
+    match spec.variant {
+        .Elevated => {
+            let bg = scheme.surface_container_low
+            let fg = material.surface.content_color_for(scheme, bg)
+            let elev: material.surface.Elevation = if spec.dragged { .Level4 } else { .Level1 }
+            ResolvedCard {
+                bg
+                fg
+                state_layer: fg
+                border: .None
+                border_w: 0.0
+                shape
+                elevation: elev
+                shadows: material.surface.Shadow.pair_for_level(elev, dark)
+            }
+        }
+        .Filled => {
+            let bg = scheme.surface_container_highest
+            let fg = material.surface.content_color_for(scheme, bg)
+            let elev: material.surface.Elevation = if spec.dragged { .Level3 } else { .Level0 }
+            ResolvedCard {
+                bg
+                fg
+                state_layer: fg
+                border: .None
+                border_w: 0.0
+                shape
+                elevation: elev
+                shadows: material.surface.Shadow.pair_for_level(elev, dark)
+            }
+        }
+        .Outlined => {
+            let bg = scheme.surface
+            let fg = material.surface.content_color_for(scheme, bg)
+            let elev: material.surface.Elevation = if spec.dragged { .Level3 } else { .Level0 }
+            ResolvedCard {
+                bg
+                fg
+                state_layer: fg
+                border: .Some(scheme.outline_variant)
+                border_w: CARD_OUTLINE_W
+                shape
+                elevation: elev
+                shadows: material.surface.Shadow.pair_for_level(elev, dark)
+            }
+        }
+    }
+}
+
+priv fn emit_card_body<Msg>(
+    mut v: ui.View<Msg>,
+    w: ui.Sizing,
+    h: ui.Sizing,
+    pad: ui.Insets,
+    fg: ui.Color,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) {
+    let inner_w: ui.Sizing = if w is .Hug { .Hug } else { .Fill }
+    let inner_h: ui.Sizing = if h is .Hug { .Hug } else { .Fill }
+    let cg: ui.Group = v.open_col("body", ui.Box {
+        w: inner_w
+        h: inner_h
+        pad
+    })
+    defer v.end(move cg)
+    body(mut v, move fg)
+}
+
+/// Emits a static Material 3 Card (`Elevated`, `Filled`, or `Outlined`) with rounded corner
+/// clipping, two-layer Key + Ambient shadows when elevated or dragged, `Style.transition:
+/// .Inherit`, and a padded vertical body column.
+///
+/// Passes the resolved foreground ink `fg: ui.Color` directly to `body(mut v, move fg)`
+/// (callers may re-provide it via `provide { material.surface.ContentColor.Of(fg) } { ... }`
+/// for deeper helpers that `needs { ContentColor }`).
+pub fn card<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: ui.Sizing,
+    h: ui.Sizing,
+    spec: CardStyle,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { Theme } {
+    let rc = spec.resolve(Theme.colors(), Theme.shapes())
+    let fill_bg = if spec.dragged && !spec.disabled {
+        material.surface.state_layer(rc.bg, rc.state_layer, material.surface.DRAGGED_ALPHA)
+    } else {
+        rc.bg
+    }
+
+    if rc.shadows.ambient.alpha > 0.0 {
+        let amb_st = rc.shape.apply(rc.shadows.ambient.apply(ui.Style {
+            bg: .None
+            pad: ui.Insets.zero()
+            clip_children: false
+            transition: .Inherit
+        }))
+        let face_st = rc.shape.apply(rc.shadows.key.apply(ui.Style {
+            bg: .Some(fill_bg)
+            color: .Some(rc.fg)
+            border_w: rc.border_w
+            border: rc.border
+            pad: ui.Insets.zero()
+            clip_children: true
+            transition: .Inherit
+        }))
+        let amb_id = v.style(amb_st)
+        let face_id = v.style(face_st)
+        let inner_w: ui.Sizing = if w is .Hug { .Hug } else { .Fill }
+        let inner_h: ui.Sizing = if h is .Hug { .Hug } else { .Fill }
+        let og: ui.Group = v.open_stack(key, ui.Box { w, h, style: amb_id })
+        defer v.end(move og)
+        let ig: ui.Group = v.open_stack("face", ui.Box { w: inner_w, h: inner_h, style: face_id })
+        defer v.end(move ig)
+        emit_card_body(mut v, w, h, spec.pad, rc.fg, body)
+        return
+    }
+
+    let face_st = rc.shape.apply(ui.Style {
+        bg: .Some(fill_bg)
+        color: .Some(rc.fg)
+        border_w: rc.border_w
+        border: rc.border
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    })
+    let st_id = v.style(face_st)
+    let g: ui.Group = v.open_stack(key, ui.Box { w, h, style: st_id })
+    defer v.end(move g)
+    emit_card_body(mut v, w, h, spec.pad, rc.fg, body)
+}
+
+/// Emits an interactive clickable Material 3 Card with two-layer Key + Ambient elevation
+/// shadows, single-state-layer clipped circular press ripple (`material.surface.sample_ripple`
+/// / `paint_ripple`), keyboard `focus_for: id`, `Role.Button` + `ui.DISABLED` semantics,
+/// `Style.transition: .Inherit`, and zero warm-frame heap allocations.
+///
+/// Route `material.surface.PressAction<A>` through `s.press.route(move act)` in `on`:
+/// activation automatically clears the active press while preserving ripple fade-out.
+pub fn press_card<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    w: ui.Sizing,
+    h: ui.Sizing,
+    spec: CardStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { Theme } {
+    let rc = spec.resolve(Theme.colors(), Theme.shapes())
+    let id = v.scope_id().child(key)
+    let eff_press = if spec.disabled || spec.dragged {
+        material.surface.Press { seq: press.seq }
+    } else {
+        press
+    }
+    let ripple = material.surface.sample_ripple(mut v, key, eff_press)
+
+    if spec.disabled {
+        if rc.shadows.ambient.alpha > 0.0 {
+            let amb_st = rc.shape.apply(rc.shadows.ambient.apply(ui.Style {
+                bg: .None
+                hover_bg: .None
+                pressed_bg: .None
+                pad: ui.Insets.zero()
+                clip_children: false
+                transition: .Inherit
+            }))
+            let face_st = rc.shape.apply(rc.shadows.key.apply(ui.Style {
+                bg: .Some(rc.bg)
+                hover_bg: .None
+                pressed_bg: .None
+                color: .Some(rc.fg)
+                border_w: rc.border_w
+                border: rc.border
+                pad: ui.Insets.zero()
+                clip_children: true
+                transition: .Inherit
+            }))
+            let amb_id = v.style(amb_st)
+            let face_id = v.style(face_st)
+            let inner_w: ui.Sizing = if w is .Hug { .Hug } else { .Fill }
+            let inner_h: ui.Sizing = if h is .Hug { .Hug } else { .Fill }
+            {
+                let og: ui.Group = v.open_stack(key, ui.Box { w, h, style: amb_id })
+                defer v.end(move og)
+                let ig: ui.Group = v.open_stack("face", ui.Box { w: inner_w, h: inner_h, style: face_id })
+                defer v.end(move ig)
+                emit_card_body(mut v, w, h, spec.pad, rc.fg, body)
+            }
+            v.on_click(on_action(.Activate(move action)))
+            v.describe_label(label)
+            v.describe(ui.DISABLED, "")
+            return
+        }
+        let dis_st = rc.shape.apply(ui.Style {
+            bg: .Some(rc.bg)
+            hover_bg: .None
+            pressed_bg: .None
+            color: .Some(rc.fg)
+            border_w: rc.border_w
+            border: rc.border
+            shadow_blur: 0.0
+            shadow_dy: 0.0
+            shadow_alpha: 0.0
+            pad: ui.Insets.zero()
+            clip_children: true
+            transition: .Inherit
+        })
+        let st_id = v.style(dis_st)
+        {
+            let g: ui.Group = v.open_stack(key, ui.Box { w, h, style: st_id })
+            defer v.end(move g)
+            emit_card_body(mut v, w, h, spec.pad, rc.fg, body)
+        }
+        v.on_click(on_action(.Activate(move action)))
+        v.describe_label(label)
+        v.describe(ui.DISABLED, "")
+        return
+    }
+
+    let (fill_bg, hover_bg, pressed_bg): (ui.Color, Option<ui.Color>, Option<ui.Color>) = if spec.dragged {
+        (
+            material.surface.state_layer(rc.bg, rc.state_layer, material.surface.DRAGGED_ALPHA),
+            .None,
+            .None,
+        )
+    } else if ripple.active {
+        (
+            rc.bg,
+            .Some(rc.bg),
+            .Some(rc.bg),
+        )
+    } else {
+        (
+            rc.bg,
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.FOCUS_ALPHA)),
+        )
+    }
+
+    if rc.shadows.ambient.alpha > 0.0 {
+        let amb_st = rc.shape.apply(rc.shadows.ambient.apply(ui.Style {
+            bg: .None
+            hover_bg: .None
+            pressed_bg: .None
+            pad: ui.Insets.zero()
+            clip_children: false
+            transition: .Inherit
+            focus_for: id
+        }))
+        let face_st = rc.shape.apply(rc.shadows.key.apply(ui.Style {
+            bg: .Some(fill_bg)
+            hover_bg
+            pressed_bg
+            color: .Some(rc.fg)
+            border_w: rc.border_w
+            border: rc.border
+            pad: ui.Insets.zero()
+            clip_children: true
+            inherit_hover: true
+            transition: .Inherit
+        }))
+        let amb_id = v.style(amb_st)
+        let face_id = v.style(face_st)
+        let inner_w: ui.Sizing = if w is .Hug { .Hug } else { .Fill }
+        let inner_h: ui.Sizing = if h is .Hug { .Hug } else { .Fill }
+        {
+            let og: ui.Group = v.open_stack(key, ui.Box { w, h, style: amb_id })
+            defer v.end(move og)
+            let ig: ui.Group = v.open_stack("face", ui.Box { w: inner_w, h: inner_h, style: face_id })
+            defer v.end(move ig)
+            if !spec.dragged {
+                material.surface.paint_ripple(mut v, id, press, ripple, rc.state_layer)
+            }
+            emit_card_body(mut v, w, h, spec.pad, rc.fg, body)
+        }
+        v.on_click(on_action(.Activate(action.clone())))
+        v.describe_label(label)
+        material.surface.attach_press(mut v, id, on_action, move action)
+        return
+    }
+
+    let face_st = rc.shape.apply(ui.Style {
+        bg: .Some(fill_bg)
+        hover_bg
+        pressed_bg
+        color: .Some(rc.fg)
+        border_w: rc.border_w
+        border: rc.border
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+        focus_for: id
+    })
+    let st_id = v.style(face_st)
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box { w, h, style: st_id })
+        defer v.end(move g)
+        if !spec.dragged {
+            material.surface.paint_ripple(mut v, id, press, ripple, rc.state_layer)
+        }
+        emit_card_body(mut v, w, h, spec.pad, rc.fg, body)
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    v.describe_label(label)
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+/// Convenience shorthand for a static Elevated Card (`CardStyle { variant: .Elevated }`).
+pub fn elevated_card<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: ui.Sizing,
+    h: ui.Sizing,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { Theme } {
+    card(mut v, key, w, h, CardStyle { variant: .Elevated }, body)
+}
+
+/// Convenience shorthand for a static Filled Card (`CardStyle { variant: .Filled }`).
+pub fn filled_card<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: ui.Sizing,
+    h: ui.Sizing,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { Theme } {
+    card(mut v, key, w, h, CardStyle { variant: .Filled }, body)
+}
+
+/// Convenience shorthand for a static Outlined Card (`CardStyle { variant: .Outlined }`).
+pub fn outlined_card<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: ui.Sizing,
+    h: ui.Sizing,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { Theme } {
+    card(mut v, key, w, h, CardStyle { variant: .Outlined }, body)
+}

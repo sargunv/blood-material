@@ -1,0 +1,969 @@
+/// Material 3 Segmented Buttons (Single-Select & Multi-Select) built on `material.Theme`,
+/// `material.typography`, `material.surface`, `material.icon`, `material.motion`, and
+/// `material.shape`, matching `androidx.compose.material3:material3:1.4.0` (`SegmentedButton.kt`
+/// and `OutlinedSegmentedButtonTokens.kt`).
+///
+/// Renders a unified `40` pt capsule strip (`48` pt vertical touch target when
+/// `min_touch_target: true`) with `Full` (`20` pt) outer end-caps, `0` pt inner seams,
+/// per-segment `1` pt borders (`outline` when enabled, `outline` @ `0.12` when disabled)
+/// paired with crisp `1` pt vertical separators between adjacent segments (never double-thick
+/// `2` pt seams), `secondary_container` / `on_secondary_container` selected tokens,
+/// transparent / `on_surface` unselected tokens, Compose 1.4.0 disabled tokens
+/// (`secondary_container` when selected, transparent when unselected, `on_surface` @ `0.38`
+/// ink, `outline` @ `0.12` border), smooth `FastEffects` RGB-fringe-safe color cross-fades,
+/// smooth `FastSpatial` progressive `18` pt checkmark reveal/morph animations, clipped
+/// circular ripples upholding M3's single-state-layer invariant, inset `focus_for` keyboard
+/// focus rings immune to sibling occlusion, RTL-safe end-cap and content mirroring,
+/// `Role.Button` + `aria-pressed` + `DISABLED` accessibility, and zero warm-frame heap
+/// allocations.
+namespace material
+
+/// Material 3 Segmented Button visual container height (`OutlinedSegmentedButtonTokens.ContainerHeight`).
+pub const SEGMENTED_HEIGHT: f32 = 40.0
+
+/// Material 3 Segmented Button outline and vertical separator width (`OutlinedSegmentedButtonTokens.OutlineWidth`).
+pub const SEGMENTED_BORDER_W: f32 = 1.0
+
+/// Material 3 Segmented Button leading icon / checkmark optical size (`OutlinedSegmentedButtonTokens.IconSize`).
+pub const SEGMENTED_ICON_SIZE: f32 = material.icon.SIZE_COMPACT
+
+/// Material 3 Segmented Button spacing between leading icon/checkmark and label (`IconSpacing`).
+pub const SEGMENTED_ICON_GAP: f32 = 8.0
+
+/// Material 3 Segmented Button horizontal content padding (`ButtonDefaults.TextButtonContentPadding`).
+pub const SEGMENTED_PAD_X: f32 = 12.0
+
+/// Minimum width per segment in points (meeting M3's `48 × 48` pt minimum touch target).
+pub const SEGMENTED_MIN_WIDTH: f32 = MIN_TOUCH_TARGET
+
+/// Inset in points applied to each segment's decorative `focus_for` anchor so `pkg/ui`'s
+/// `+3.5` pt outset keyboard focus ring stays strictly inside the segment's `40` pt bounds
+/// and is never clipped or occluded by an adjacent opaque selected segment.
+priv const SEGMENTED_FOCUS_INSET: f32 = 4.0
+
+/// Wide virtual extent for clipped `ui.PaintRect` per-segment borders so inner seam edges
+/// always clip outside the segment regardless of `.Fill` or hugged width.
+priv const SEGMENTED_BORDER_EXTENT: f32 = 4096.0
+
+/// One selectable segment inside `segmented_button_row` or `press_segmented_button_row`.
+@derive(Eq)
+pub struct SegmentedButtonItem {
+    pub label: str
+    /// Optional leading Material Symbol icon (`18` pt). When `show_checkmark: true`,
+    /// smoothly cross-fades / morphs into `Icon.Check` while `selected` is `true`.
+    pub icon: Option<material.icon.Icon> = .None
+    pub selected: bool = false
+    pub disabled: bool = false
+}
+
+/// Configuration for `material.segmented_button_row` and `material.press_segmented_button_row`.
+@derive(Copy, Eq)
+pub struct SegmentedButtonStyle {
+    /// Enforces M3's `48` pt minimum vertical touch target via a transparent centered hit
+    /// wrapper around the `40` pt visual strip (`true` by default).
+    pub min_touch_target: bool = true
+    /// Animates a leading `18` pt `Icon.Check` smoothly in/out on selected segments (`true` by default).
+    pub show_checkmark: bool = true
+    /// When `true`, segments divide the enclosing horizontal width equally; when `false`,
+    /// all segments share a uniform width sized to the widest item (never shifting on selection).
+    pub fill: bool = false
+}
+
+/// Zero-allocation deterministic child key for segment `index`.
+@budget(max_heap_allocs: 0)
+priv fn segmented_item_key(index: u64) -> str {
+    match index {
+        0u64 => "0"
+        1u64 => "1"
+        2u64 => "2"
+        3u64 => "3"
+        4u64 => "4"
+        5u64 => "5"
+        6u64 => "6"
+        7u64 => "7"
+        8u64 => "8"
+        9u64 => "9"
+        10u64 => "10"
+        11u64 => "11"
+        12u64 => "12"
+        13u64 => "13"
+        14u64 => "14"
+        15u64 => "15"
+        _ => "$index"
+    }
+}
+
+/// Zero-allocation deterministic child key for the `1` pt vertical separator after segment `index`.
+@budget(max_heap_allocs: 0)
+priv fn segmented_sep_key(index: u64) -> str {
+    match index {
+        0u64 => "sep_0"
+        1u64 => "sep_1"
+        2u64 => "sep_2"
+        3u64 => "sep_3"
+        4u64 => "sep_4"
+        5u64 => "sep_5"
+        6u64 => "sep_6"
+        7u64 => "sep_7"
+        8u64 => "sep_8"
+        9u64 => "sep_9"
+        10u64 => "sep_10"
+        11u64 => "sep_11"
+        12u64 => "sep_12"
+        13u64 => "sep_13"
+        14u64 => "sep_14"
+        15u64 => "sep_15"
+        _ => "sep_$index"
+    }
+}
+
+/// Returns the deterministic `ui.Id` of segment `index` inside a segmented button row whose
+/// container ID is `group_id`.
+@budget(max_heap_allocs: 0)
+pub fn segmented_button_item_id(group_id: ui.Id, index: u64) -> ui.Id {
+    group_id.child(segmented_item_key(index))
+}
+
+/// Resolves the logical LTR `Shape` for segment `index` of `count` against `shapes`,
+/// matching Compose `SegmentedButtonDefaults.itemShape`:
+/// - `count <= 1`: full capsule on all 4 corners (`Full` = `20` pt at `40` pt height)
+/// - `index == 0`: capsule leading end-caps (`Full`), `0` pt inner seam corners
+/// - `index == count - 1`: `0` pt inner seam corners, capsule trailing end-caps (`Full`)
+/// - middle segments: `0` pt on all 4 corners (`Shape.none()`)
+///
+/// Call `.mirrored()` under RTL (`v.rtl()`).
+@budget(max_heap_allocs: 0)
+pub fn segmented_item_shape(
+    index: u64,
+    count: u64,
+    shapes: material.shape.Shapes = material.shape.Shapes.baseline(),
+) -> material.shape.Shape {
+    let base = shapes.get(.Full)
+    let zero = material.shape.CornerSize.zero()
+    if count <= 1u64 {
+        return base
+    }
+    if index == 0u64 {
+        return material.shape.Shape.corners(base.tl, zero, zero, base.bl)
+    }
+    if index + 1u64 >= count {
+        return material.shape.Shape.corners(zero, base.tr, base.br, zero)
+    }
+    material.shape.Shape.none()
+}
+
+@derive(Copy)
+priv struct SegmentedColors {
+    bg: ui.Color
+    fg: ui.Color
+    state_layer: ui.Color
+    border: ui.Color
+}
+
+/// Transparent-RGB-fringe-safe sRGB blend preserving bit-exact endpoints (`0` and `1`).
+@budget(max_heap_allocs: 0)
+priv fn mix_segmented_color(off: ui.Color, on: ui.Color, t: f32) -> ui.Color {
+    let u = std.num.clamp<f32>(t, 0.0, 1.0)
+    if u <= 0.001 { return off }
+    if u >= 0.999 { return on }
+    if off.a <= 0.0 && on.a > 0.0 {
+        return ui.Color.mix_srgb(on.with_alpha(0.0), on, u)
+    }
+    if on.a <= 0.0 && off.a > 0.0 {
+        return ui.Color.mix_srgb(off, off.with_alpha(0.0), u)
+    }
+    ui.Color.mix_srgb(off, on, u)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_segmented_colors(
+    c: material.color.ColorScheme,
+    selected: bool,
+    disabled: bool,
+    fx_t: f32,
+) -> SegmentedColors {
+    if disabled {
+        let dis_fg = material.surface.disabled_content(c)
+        let dis_bg = if selected {
+            c.secondary_container
+        } else {
+            ui.Color.clear()
+        }
+        return SegmentedColors {
+            bg: dis_bg
+            fg: dis_fg
+            state_layer: ui.Color.clear()
+            border: c.outline.with_alpha(material.surface.DISABLED_CONTAINER_ALPHA)
+        }
+    }
+    let u = std.num.clamp<f32>(fx_t, 0.0, 1.0)
+    let bg = mix_segmented_color(ui.Color.clear(), c.secondary_container, u)
+    let fg = mix_segmented_color(c.on_surface, c.on_secondary_container, u)
+    SegmentedColors { bg, fg, state_layer: fg, border: c.outline }
+}
+
+/// Compose `SegmentedButton.kt:460-478, 835-840` z-index
+/// (`interactionCount + if selected then 5 else 0`, where press and focus each add `+1`).
+@budget(max_heap_allocs: 0)
+priv fn segment_z_index(selected: bool, pressed: bool, focused: bool) -> u8 {
+    let interactions: u8 = (if pressed { 1u8 } else { 0u8 }) + (if focused { 1u8 } else { 0u8 })
+    interactions + (if selected { 5u8 } else { 0u8 })
+}
+
+/// Exact Porter-Duff `SrcOver` compositing in encoded sRGB (`out_a = a_s + a_d * (1 - a_s)`),
+/// matching Compose Foundation's overlapping `spacedBy(-1.dp)` seam accumulation (for example
+/// two disabled unselected `0.12` borders accumulate to `0.2256` alpha, while `0.12` over
+/// opaque `secondary_container` resolves to `over_srgb(secondary_container, outline, 0.12)`).
+@budget(max_heap_allocs: 0)
+priv fn over_seam_color(under: ui.Color, over: ui.Color) -> ui.Color {
+    let a_s = std.num.clamp<f32>(over.a, 0.0, 1.0)
+    let a_d = std.num.clamp<f32>(under.a, 0.0, 1.0)
+    if !(a_s > 0.0) { return under }
+    if a_s >= 1.0 || !(a_d > 0.0) { return over }
+    let out_a = a_s + a_d * (1.0 - a_s)
+    if !(out_a > 0.0) { return ui.Color.clear() }
+    ui.Color.over_srgb(under, over, a_s / out_a).with_alpha(out_a)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn composite_segment_edge(under: ui.Color, rc: SegmentedColors) -> ui.Color {
+    over_seam_color(over_seam_color(under, rc.bg), rc.border)
+}
+
+/// Resolves the exact Compose 1.4.0 composited `1` pt shared seam color between segment `i`
+/// (`a_rc`, `a_z`) and segment `i + 1` (`b_rc`, `b_z`), matching `Surface.kt:473-474`
+/// (background then border) and `SegmentedButton.kt:339, 831-840` (`spacedBy(-1.dp)`,
+/// higher z-index on top, later child `i + 1` on top on equal z-index).
+@budget(max_heap_allocs: 0)
+priv fn resolve_seam_color(
+    a_rc: SegmentedColors,
+    a_z: u8,
+    b_rc: SegmentedColors,
+    b_z: u8,
+) -> ui.Color {
+    if a_z > b_z {
+        composite_segment_edge(composite_segment_edge(ui.Color.clear(), b_rc), a_rc)
+    } else {
+        composite_segment_edge(composite_segment_edge(ui.Color.clear(), a_rc), b_rc)
+    }
+}
+
+/// Accessibility flags for a segmented button (`Role.Button` + `aria-pressed` via
+/// `ui.SELECTABLE`/`ui.SELECTED`, plus `ui.DISABLED` when disabled).
+@budget(max_heap_allocs: 0)
+priv fn segmented_a11y_flags(selected: bool, disabled: bool) -> u8 {
+    let dis: u8 = if disabled { ui.DISABLED } else { 0u8 }
+    let sel: u8 = if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    dis | sel
+}
+
+@derive(Copy)
+priv struct SegmentedMeasure {
+    natural_w: f32
+    text_w: f32
+    lead_pad: f32
+    icon_gap: f32
+}
+
+/// Measures one segment with Canvas 2D label width headroom (`1.16 * raw_w + pad`) and
+/// reserves leading icon/checkmark space when `show_checkmark` or `icon` is active so
+/// toggling selection never causes horizontal width jitter.
+priv fn measure_segment<Msg>(
+    mut v: ui.View<Msg>,
+    item: SegmentedButtonItem,
+    font: ui.Font,
+    show_checkmark: bool,
+) -> SegmentedMeasure {
+    let has_label = !item.label.is_empty()
+    let has_leading_slot = show_checkmark || item.icon is .Some(_)
+    if !has_label {
+        let natural_w = std.f32.ceil(std.num.max<f32>(
+            SEGMENTED_ICON_SIZE + 2.0 * SEGMENTED_PAD_X,
+            SEGMENTED_MIN_WIDTH,
+        ))
+        return SegmentedMeasure { natural_w, text_w: 0.0, lead_pad: 0.0, icon_gap: 0.0 }
+    }
+    let raw_w = v.measure_text(item.label, font)
+    let text_w = std.f32.ceil(raw_w * 1.16 + 4.0)
+    let lead_pad = std.num.max<f32>((text_w - raw_w * 0.94) * 0.5, 0.0)
+    let icon_gap = std.num.max<f32>(SEGMENTED_ICON_GAP - lead_pad, 2.0)
+    let inner_w = if has_leading_slot {
+        lead_pad + SEGMENTED_ICON_SIZE + icon_gap + text_w
+    } else {
+        raw_w * 1.16
+    }
+    let natural_w = std.f32.ceil(std.num.max<f32>(
+        inner_w + 2.0 * SEGMENTED_PAD_X,
+        SEGMENTED_MIN_WIDTH,
+    ))
+    SegmentedMeasure { natural_w, text_w, lead_pad, icon_gap }
+}
+
+/// Paints `material.icon.Icon.Check` progressively along its exact 24×24 optical-grid
+/// polyline (`(4.5, 12.5) -> (9.5, 17.5) -> (19.5, 7.0)`) trimmed to `progress` in `[0, 1]`.
+@budget(max_heap_allocs: 0)
+priv fn paint_progressive_check(
+    mut c: ui.canvas.Ctx,
+    origin: ui.canvas.Pt,
+    size_pt: f32,
+    progress: f32,
+    ink: ui.Color,
+) {
+    if !std.f32.is_finite(ink.a) || !(ink.a > 0.002) { return }
+    if !std.f32.is_finite(size_pt) || !(size_pt > 0.5) { return }
+    let m = std.num.clamp<f32>(progress, 0.0, 1.0)
+    if !(m > 0.01) { return }
+    let s = size_pt / material.icon.GRID
+    let w = material.icon.resolve_stroke_w(size_pt, 0.0)
+    if !(w > 0.0) { return }
+
+    let x0 = origin.x + 4.5 * s
+    let y0 = origin.y + 12.5 * s
+    let x1 = origin.x + 9.5 * s
+    let y1 = origin.y + 17.5 * s
+    let x2 = origin.x + 19.5 * s
+    let y2 = origin.y + 7.0 * s
+
+    let dx1 = x1 - x0
+    let dy1 = y1 - y0
+    let len1 = std.f32.sqrt(dx1 * dx1 + dy1 * dy1)
+    let dx2 = x2 - x1
+    let dy2 = y2 - y1
+    let len2 = std.f32.sqrt(dx2 * dx2 + dy2 * dy2)
+    let total = len1 + len2
+    if !(total > 0.001) { return }
+
+    let draw_len = total * m
+    if !(draw_len > 0.05) { return }
+    let st = ui.canvas.StrokeStyle { width: w, ink, caps: ui.CAP_ROUND }
+    let p0 = ui.canvas.Pt.new(x0, y0)
+    if draw_len <= len1 {
+        let u = std.num.clamp<f32>(draw_len / len1, 0.0, 1.0)
+        c.line(p0, ui.canvas.Pt.new(x0 + dx1 * u, y0 + dy1 * u), st)
+        return
+    }
+    let p1 = ui.canvas.Pt.new(x1, y1)
+    c.line(p0, p1, st)
+    let rem = draw_len - len1
+    if rem > 0.05 && len2 > 0.001 {
+        let u = std.num.clamp<f32>(rem / len2, 0.0, 1.0)
+        c.line(p1, ui.canvas.Pt.new(x1 + dx2 * u, y1 + dy2 * u), st)
+    }
+}
+
+/// Renders one segment's interior content:
+/// - Custom icon + `show_checkmark`: smooth in-place morph/cross-fade between `icon` and `Icon.Check`.
+/// - Label-only + `show_checkmark`: smooth `FastSpatial` leading `18` pt `Icon.Check` slot
+///   expansion/retraction with progressive path-draw and gentle label glide.
+/// - `show_checkmark: false`: static custom icon (if any) + centered label.
+priv fn draw_segment_content<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    icon: Option<material.icon.Icon>,
+    show_checkmark: bool,
+    font: ui.Font,
+    meas: SegmentedMeasure,
+    check_t: f32,
+    fx_t: f32,
+    rtl: bool,
+) needs { material.surface.ContentColor } {
+    let fg = material.surface.ContentColor.color()
+    let has_label = !label.is_empty()
+    let label_st = if has_label {
+        v.style(ui.Style { font, color: .Some(fg) })
+    } else {
+        ui.StyleId.none()
+    }
+    let slot_t = std.num.clamp<f32>(check_t, 0.0, 1.0)
+    let fade_t = std.num.clamp<f32>(fx_t, 0.0, 1.0)
+
+    match icon {
+        .Some(ic) => {
+            let mirror = ic.mirrors_in_rtl() && rtl
+            let pad_left = if has_label { meas.lead_pad } else { 0.0 }
+            let row_st = v.style(ui.Style {
+                pad: ui.Insets { left: pad_left, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+            })
+            let row_gap = if has_label { meas.icon_gap } else { 0.0 }
+            v.row("content", ui.Box {
+                w: .Fill
+                h: .Fill
+                style: row_st
+                gap: row_gap
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                v.decorative()
+                if show_checkmark {
+                    v.canvas_static("icon", ui.Size { w: SEGMENTED_ICON_SIZE, h: SEGMENTED_ICON_SIZE }) { mut c =>
+                        let icon_alpha = 1.0 - fade_t
+                        if icon_alpha > 0.01 {
+                            material.icon.paint_into(
+                                mut c, ic, SEGMENTED_ICON_SIZE,
+                                fg.with_alpha(fg.a * icon_alpha), 0.0, mirror,
+                            )
+                        }
+                        let chk_alpha = std.num.max<f32>(fade_t, slot_t * 0.5)
+                        if slot_t > 0.01 && chk_alpha > 0.01 {
+                            paint_progressive_check(
+                                mut c, ui.canvas.Pt.new(0.0, 0.0), SEGMENTED_ICON_SIZE,
+                                slot_t, fg.with_alpha(fg.a * chk_alpha),
+                            )
+                        }
+                    }
+                    v.decorative()
+                } else {
+                    material.icon.draw(mut v, "icon", ic, SEGMENTED_ICON_SIZE, fg)
+                }
+                if has_label {
+                    v.text_box("label", label, .Fixed { pt: meas.text_w }, .Hug, label_st)
+                    v.decorative()
+                }
+            }
+        }
+        .None => {
+            if !show_checkmark {
+                if has_label {
+                    v.text_box("label", label, .Fill, .Fill, label_st)
+                    v.decorative()
+                }
+                return
+            }
+            let full_slot_w = if has_label {
+                SEGMENTED_ICON_SIZE + meas.icon_gap
+            } else {
+                SEGMENTED_ICON_SIZE
+            }
+            let slot_w = slot_t * full_slot_w
+            let pad_left = if has_label { meas.lead_pad * slot_t } else { 0.0 }
+            let row_st = v.style(ui.Style {
+                pad: ui.Insets { left: pad_left, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+            })
+            v.row("content", ui.Box {
+                w: .Fill
+                h: .Fill
+                style: row_st
+                gap: 0.0
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                v.decorative()
+                if slot_w > 0.5 {
+                    let icon_w = std.num.min<f32>(slot_w, SEGMENTED_ICON_SIZE)
+                    let oy = (SEGMENTED_ICON_SIZE - icon_w) * 0.5
+                    let chk_ink = fg.with_alpha(fg.a * slot_t)
+                    v.row("check_slot", ui.Box {
+                        w: .Fixed { pt: slot_w }
+                        h: .Fixed { pt: SEGMENTED_ICON_SIZE }
+                        align: .Center
+                        justify: .Start
+                    }) { mut v =>
+                        v.decorative()
+                        v.canvas_static("check", ui.Size { w: icon_w, h: SEGMENTED_ICON_SIZE }) { mut c =>
+                            paint_progressive_check(
+                                mut c, ui.canvas.Pt.new(0.0, oy), icon_w, slot_t, chk_ink,
+                            )
+                        }
+                        v.decorative()
+                    }
+                }
+                if has_label {
+                    v.text_box("label", label, .Fixed { pt: meas.text_w }, .Hug, label_st)
+                    v.decorative()
+                }
+            }
+        }
+    }
+}
+
+/// Emits this segment's own `1` pt perimeter border clipped cleanly to its physical shape,
+/// omitting inner seam edges (which are painted by the single `1 × 40` pt vertical separator
+/// between adjacent segments) so adjacent seams never double to `2` pt while mixed
+/// enabled/disabled rows paint each segment's exact Compose 1.4.0 border color independently.
+priv fn emit_segment_border<Msg>(
+    mut v: ui.View<Msg>,
+    phys_shape: material.shape.Shape,
+    shape_w: f32,
+    border_color: ui.Color,
+    end_radius: f32,
+    phys_left: bool,
+    phys_right: bool,
+) {
+    if phys_left && phys_right {
+        let solo_st = v.style(phys_shape.apply_for(
+            ui.Style {
+                bg: .None
+                border_w: SEGMENTED_BORDER_W
+                border: .Some(border_color)
+                pad: ui.Insets.zero()
+                transition: .Inherit
+            },
+            shape_w,
+            SEGMENTED_HEIGHT,
+        ))
+        v.rect("border", ui.Box { w: .Fill, h: .Fill, style: solo_st })
+        v.decorative()
+        return
+    }
+    let clip_st = v.style(phys_shape.apply_for(
+        ui.Style {
+            bg: .None
+            clip_children: true
+            pad: ui.Insets.zero()
+            transition: .Inherit
+        },
+        shape_w,
+        SEGMENTED_HEIGHT,
+    ))
+    let (pin_x, radius): (ui.Pin, f32) = if phys_left {
+        (.Start, end_radius)
+    } else if phys_right {
+        (.End, end_radius)
+    } else {
+        (.Center, 0.0)
+    }
+    let bg: ui.Group = v.open_stack("border", ui.Box { w: .Fill, h: .Fill, style: clip_st })
+    defer v.end(move bg)
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(0.0, 0.0, SEGMENTED_BORDER_EXTENT, SEGMENTED_HEIGHT)
+        fill: ui.Color.clear()
+        radius
+        pin_x
+        pin_y: .Start
+        border_w: SEGMENTED_BORDER_W
+        border_color
+    })
+    v.decorative()
+}
+
+/// Emits a decorative `4` pt inset `focus_for: owner` anchor as the last child of a segment's
+/// `40` pt pill so `pkg/ui`'s `+3.5` pt outset focus ring stays strictly inside `[px + 0.5,
+/// px + pw - 0.5] × [py + 0.5, py + 39.5]` with concentric outer capsule corners, making
+/// clipping or occlusion by adjacent opaque selected segments impossible.
+priv fn emit_segment_focus_anchor<Msg>(
+    mut v: ui.View<Msg>,
+    owner: ui.Id,
+    phys_shape: material.shape.Shape,
+    shape_w: f32,
+) {
+    let r = phys_shape.resolve(shape_w, SEGMENTED_HEIGHT)
+    let inset_shape = material.shape.Shape.corners(
+        material.shape.CornerSize.pt(std.num.max<f32>(r.tl - SEGMENTED_FOCUS_INSET, 0.0)),
+        material.shape.CornerSize.pt(std.num.max<f32>(r.tr - SEGMENTED_FOCUS_INSET, 0.0)),
+        material.shape.CornerSize.pt(std.num.max<f32>(r.br - SEGMENTED_FOCUS_INSET, 0.0)),
+        material.shape.CornerSize.pt(std.num.max<f32>(r.bl - SEGMENTED_FOCUS_INSET, 0.0)),
+    )
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets.all(SEGMENTED_FOCUS_INSET)
+        transition: .Inherit
+    })
+    let anchor_st = v.style(inset_shape.apply_for(
+        ui.Style {
+            bg: .None
+            transition: .Inherit
+            focus_for: owner
+        },
+        std.num.max<f32>(shape_w - 2.0 * SEGMENTED_FOCUS_INSET, 1.0),
+        SEGMENTED_HEIGHT - 2.0 * SEGMENTED_FOCUS_INSET,
+    ))
+    v.stack("focus_wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.rect("focus_anchor", ui.Box { w: .Fill, h: .Fill, style: anchor_st })
+        v.decorative()
+    }
+}
+
+priv struct SegmentedItemSpec {
+    font: ui.Font
+    meas: SegmentedMeasure
+    seg_w: ui.Sizing
+    shape_w: f32
+    end_radius: f32
+    phys_left: bool
+    phys_right: bool
+    hit_h: f32
+    needs_wrap: bool
+    fill: bool
+    show_checkmark: bool
+    rtl: bool
+    phys_shape: material.shape.Shape
+    rc: SegmentedColors
+    check_t: f32
+    fx_t: f32
+    icon: Option<material.icon.Icon>
+    selected: bool
+    disabled: bool
+}
+
+priv fn emit_segment_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    sp: SegmentedItemSpec,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let flags = segmented_a11y_flags(sp.selected, sp.disabled)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if sp.disabled {
+        (.None, .None)
+    } else {
+        (
+            .Some(material.surface.state_layer(sp.rc.bg, sp.rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(sp.rc.bg, sp.rc.state_layer, material.surface.PRESSED_ALPHA)),
+        )
+    }
+    let base_st = ui.Style {
+        bg: .Some(sp.rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(sp.rc.fg)
+        pad: ui.Insets.zero()
+        inherit_hover: sp.needs_wrap && !sp.disabled
+    }
+    let pill_st = v.style(sp.phys_shape.apply_for(base_st, sp.shape_w, SEGMENTED_HEIGHT))
+    let vis_h: ui.Sizing = .Fixed { pt: SEGMENTED_HEIGHT }
+    if sp.needs_wrap {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: sp.seg_w
+            h: .Fixed { pt: sp.hit_h }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box { w: .Fill, h: vis_h, style: pill_st })
+        defer v.end(move pg)
+        v.decorative()
+        provide { material.surface.ContentColor.Of(sp.rc.fg) } {
+            draw_segment_content(
+                mut v, label, sp.icon, sp.show_checkmark, sp.font, sp.meas,
+                sp.check_t, sp.fx_t, sp.rtl,
+            )
+        }
+        emit_segment_border(
+            mut v, sp.phys_shape, sp.shape_w, sp.rc.border, sp.end_radius, sp.phys_left, sp.phys_right,
+        )
+        if !sp.disabled {
+            emit_segment_focus_anchor(mut v, id, sp.phys_shape, sp.shape_w)
+        }
+    } else {
+        let g: ui.Group = v.open_stack(key, ui.Box { w: sp.seg_w, h: vis_h, style: pill_st })
+        defer v.end(move g)
+        provide { material.surface.ContentColor.Of(sp.rc.fg) } {
+            draw_segment_content(
+                mut v, label, sp.icon, sp.show_checkmark, sp.font, sp.meas,
+                sp.check_t, sp.fx_t, sp.rtl,
+            )
+        }
+        emit_segment_border(
+            mut v, sp.phys_shape, sp.shape_w, sp.rc.border, sp.end_radius, sp.phys_left, sp.phys_right,
+        )
+        if !sp.disabled {
+            emit_segment_focus_anchor(mut v, id, sp.phys_shape, sp.shape_w)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    v.describe(flags, "")
+}
+
+priv fn emit_segment_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    sp: SegmentedItemSpec,
+    press: material.surface.Press,
+    ripple: material.surface.RippleState,
+    on_action: fn(move material.surface.PressAction<u64>) -> Msg,
+    index: u64,
+) {
+    if sp.disabled {
+        emit_segment_stateless(mut v, key, label, sp, on_action(.Activate(index)))
+        return
+    }
+    let id = v.scope_id().child(key)
+    let flags = segmented_a11y_flags(sp.selected, false)
+    // Uphold M3's single-state-layer invariant: keep hover_bg/pressed_bg at base bg while
+    // pressed and throughout post-release ripple fade-out.
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(sp.rc.bg), .Some(sp.rc.bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(sp.rc.bg, sp.rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(sp.rc.bg, sp.rc.state_layer, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let base_st = ui.Style {
+        bg: .Some(sp.rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(sp.rc.fg)
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: sp.needs_wrap
+    }
+    let pill_st = v.style(sp.phys_shape.apply_for(base_st, sp.shape_w, SEGMENTED_HEIGHT))
+    let vis_h: ui.Sizing = .Fixed { pt: SEGMENTED_HEIGHT }
+    if sp.needs_wrap {
+        let pw = if sp.fill { press.w } else { sp.shape_w }
+        let dy = std.num.max<f32>((press.h - SEGMENTED_HEIGHT) * 0.5, 0.0)
+        let local_press = material.surface.Press {
+            x: std.num.clamp<f32>(press.x, 0.0, pw)
+            y: std.num.clamp<f32>(press.y - dy, 0.0, SEGMENTED_HEIGHT)
+            w: pw
+            h: SEGMENTED_HEIGHT
+            ..press
+        }
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: sp.seg_w
+            h: .Fixed { pt: sp.hit_h }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box { w: .Fill, h: vis_h, style: pill_st })
+        defer v.end(move pg)
+        v.decorative()
+        material.surface.paint_ripple(mut v, id, local_press, ripple, sp.rc.state_layer)
+        provide { material.surface.ContentColor.Of(sp.rc.fg) } {
+            draw_segment_content(
+                mut v, label, sp.icon, sp.show_checkmark, sp.font, sp.meas,
+                sp.check_t, sp.fx_t, sp.rtl,
+            )
+        }
+        emit_segment_border(
+            mut v, sp.phys_shape, sp.shape_w, sp.rc.border, sp.end_radius, sp.phys_left, sp.phys_right,
+        )
+        emit_segment_focus_anchor(mut v, id, sp.phys_shape, sp.shape_w)
+    } else {
+        let g: ui.Group = v.open_stack(key, ui.Box { w: sp.seg_w, h: vis_h, style: pill_st })
+        defer v.end(move g)
+        material.surface.paint_ripple(mut v, id, press, ripple, sp.rc.state_layer)
+        provide { material.surface.ContentColor.Of(sp.rc.fg) } {
+            draw_segment_content(
+                mut v, label, sp.icon, sp.show_checkmark, sp.font, sp.meas,
+                sp.check_t, sp.fx_t, sp.rtl,
+            )
+        }
+        emit_segment_border(
+            mut v, sp.phys_shape, sp.shape_w, sp.rc.border, sp.end_radius, sp.phys_left, sp.phys_right,
+        )
+        emit_segment_focus_anchor(mut v, id, sp.phys_shape, sp.shape_w)
+    }
+    v.on_click(on_action(.Activate(index)))
+    v.describe_label(label)
+    v.describe(flags, "")
+    material.surface.attach_press(mut v, id, on_action, index)
+}
+
+/// Computes the uniform segment width in a single zero-allocation stack pass.
+priv fn scan_uniform_width<Msg>(
+    mut v: ui.View<Msg>,
+    items: [SegmentedButtonItem],
+    font: ui.Font,
+    spec: SegmentedButtonStyle,
+) -> f32 {
+    let max_w: f32 = SEGMENTED_MIN_WIDTH
+    if spec.fill { return max_w }
+    for i in 0u64..items.len {
+        let m = measure_segment(mut v, items[i], font, spec.show_checkmark)
+        if m.natural_w > max_w { max_w = m.natural_w }
+    }
+    max_w
+}
+
+/// Emits a stateless Material 3 Segmented Button Row supporting both single-select and
+/// multi-select workflows via `SegmentedButtonItem.selected`.
+///
+/// Renders a unified `40` pt capsule (`48` pt touch target by default) with per-segment
+/// `1` pt borders (`outline` when enabled, `outline` @ `0.12` when disabled) and crisp
+/// `1` pt vertical separators between adjacent segments, smooth `FastEffects`
+/// container/content color cross-fades, smooth `FastSpatial` progressive `18` pt checkmark
+/// reveal/morph animations, inset `focus_for` rings immune to sibling occlusion, RTL-safe
+/// end-cap and content mirroring, and `Role.Button` + `aria-pressed` semantics.
+///
+/// Note on seam z-ordering: because Blood's `ui.View` (`pkg/ui/view.blood`) exposes only
+/// `View.hovered` during `draw` (not `View.is_pressed` or `View.is_focused`), stateless
+/// `segmented_button_row` resolves static selected/disabled seam z-ordering (`+5` selected,
+/// later-child tiebreak, and exact Porter-Duff `SrcOver`). Callers that also want live
+/// pointer-press and keyboard-focus seam z-lift (`+1` each) should use
+/// `press_segmented_button_row`, which tracks `Press` via `on_input_masked`.
+pub fn segmented_button_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [SegmentedButtonItem],
+    spec: SegmentedButtonStyle,
+    on_select: (u64) -> Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let font = ty.get(.LabelLarge).font_aligned(.Center)
+    let rtl = v.rtl()
+    let n = items.len
+    let hit_h = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SEGMENTED_HEIGHT }
+    let needs_wrap = spec.min_touch_target && SEGMENTED_HEIGHT < MIN_TOUCH_TARGET
+    let row_w: ui.Sizing = if spec.fill { .Fill } else { .Hug }
+
+    if n == 0u64 {
+        let g: ui.Group = v.open_row(key, ui.Box { w: row_w, h: .Hug })
+        defer v.end(move g)
+        return
+    }
+
+    let uniform_w = scan_uniform_width(mut v, items, font, spec)
+    let end_radius = sh.get(.Full).resolve(SEGMENTED_HEIGHT, SEGMENTED_HEIGHT).tl
+
+    let rg: ui.Group = v.open_row(key, ui.Box {
+        w: row_w
+        h: .Fixed { pt: hit_h }
+        gap: 0.0
+        align: .Center
+    })
+    defer v.end(move rg)
+
+    for i in 0u64..n {
+        let item = items[i]
+        let ik = segmented_item_key(i)
+        let meas = measure_segment(mut v, item, font, spec.show_checkmark)
+        let target: f32 = if item.selected { 1.0 } else { 0.0 }
+        let fx_t: f32 = target
+        let check_t: f32 = target
+        v.scope(ik, |move msg: Msg| -> Msg { move msg }) { mut sv =>
+            fx_t = sv.spring("seg_fx", target, mo.token(.FastEffects))
+            check_t = sv.spring("chk_s", target, mo.token(.FastSpatial))
+        }
+        let eff_fx = if item.disabled { target } else { fx_t }
+        let eff_chk = if item.disabled { target } else { check_t }
+        let logical = segmented_item_shape(i, n, sh)
+        let phys_shape = if rtl { logical.mirrored() } else { logical }
+        let phys_left = (!rtl && i == 0u64) || (rtl && i + 1u64 >= n)
+        let phys_right = (!rtl && i + 1u64 >= n) || (rtl && i == 0u64)
+        let rc = resolve_segmented_colors(c, item.selected, item.disabled, eff_fx)
+        let seg_w: ui.Sizing = if spec.fill { .Fill } else { .Fixed { pt: uniform_w } }
+        let sp = SegmentedItemSpec {
+            font, meas, seg_w, shape_w: uniform_w, end_radius, phys_left, phys_right,
+            hit_h, needs_wrap, fill: spec.fill, show_checkmark: spec.show_checkmark, rtl,
+            phys_shape, rc, check_t: eff_chk, fx_t: eff_fx,
+            icon: item.icon, selected: item.selected, disabled: item.disabled,
+        }
+        emit_segment_stateless(mut v, ik, item.label, sp, on_select(i))
+
+        if i + 1u64 < n {
+            let next = items[i + 1u64]
+            let next_t: f32 = if next.selected { 1.0 } else { 0.0 }
+            let next_rc = resolve_segmented_colors(c, next.selected, next.disabled, next_t)
+            let seam_col = resolve_seam_color(
+                rc,
+                segment_z_index(item.selected, false, false),
+                next_rc,
+                segment_z_index(next.selected, false, false),
+            )
+            let sep_st = v.style(ui.Style { bg: .Some(seam_col) })
+            v.rect(segmented_sep_key(i), ui.Box {
+                w: .Fixed { pt: SEGMENTED_BORDER_W }
+                h: .Fixed { pt: SEGMENTED_HEIGHT }
+                style: sep_st
+            })
+            v.decorative()
+        }
+    }
+}
+
+/// Emits an expressive pressable Material 3 Segmented Button Row with clipped circular
+/// press ripples (`material.surface.sample_ripple` / `paint_ripple`) upholding M3's
+/// single-state-layer invariant, per-segment `1` pt borders, smooth `FastEffects` color
+/// cross-fades, smooth `FastSpatial` progressive `18` pt checkmark reveal/morph animations,
+/// inset `focus_for` rings immune to sibling occlusion, and automatic press release via
+/// `Press.route`.
+pub fn press_segmented_button_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [SegmentedButtonItem],
+    spec: SegmentedButtonStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<u64>) -> Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let font = ty.get(.LabelLarge).font_aligned(.Center)
+    let rtl = v.rtl()
+    let n = items.len
+    let hit_h = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SEGMENTED_HEIGHT }
+    let needs_wrap = spec.min_touch_target && SEGMENTED_HEIGHT < MIN_TOUCH_TARGET
+    let row_w: ui.Sizing = if spec.fill { .Fill } else { .Hug }
+
+    if n == 0u64 {
+        let g: ui.Group = v.open_row(key, ui.Box { w: row_w, h: .Hug })
+        defer v.end(move g)
+        return
+    }
+
+    let uniform_w = scan_uniform_width(mut v, items, font, spec)
+    let end_radius = sh.get(.Full).resolve(SEGMENTED_HEIGHT, SEGMENTED_HEIGHT).tl
+
+    let rg: ui.Group = v.open_row(key, ui.Box {
+        w: row_w
+        h: .Fixed { pt: hit_h }
+        gap: 0.0
+        align: .Center
+    })
+    defer v.end(move rg)
+
+    for i in 0u64..n {
+        let item = items[i]
+        let ik = segmented_item_key(i)
+        let id = v.scope_id().child(ik)
+        let eff_press = if item.disabled { material.surface.Press {} } else { press }
+        let pressed = !item.disabled && eff_press.is_pressed(id)
+        let focused = !item.disabled && eff_press.is_focused(id)
+        let ripple = material.surface.sample_ripple(mut v, ik, eff_press)
+        let meas = measure_segment(mut v, item, font, spec.show_checkmark)
+        let target: f32 = if item.selected { 1.0 } else { 0.0 }
+        let fx_t: f32 = target
+        let check_t: f32 = target
+        v.scope(ik, |move msg: Msg| -> Msg { move msg }) { mut sv =>
+            fx_t = sv.spring("seg_fx", target, mo.token(.FastEffects))
+            check_t = sv.spring("chk_s", target, mo.token(.FastSpatial))
+        }
+        let eff_fx = if item.disabled { target } else { fx_t }
+        let eff_chk = if item.disabled { target } else { check_t }
+        let logical = segmented_item_shape(i, n, sh)
+        let phys_shape = if rtl { logical.mirrored() } else { logical }
+        let phys_left = (!rtl && i == 0u64) || (rtl && i + 1u64 >= n)
+        let phys_right = (!rtl && i + 1u64 >= n) || (rtl && i == 0u64)
+        let rc = resolve_segmented_colors(c, item.selected, item.disabled, eff_fx)
+        let seg_w: ui.Sizing = if spec.fill { .Fill } else { .Fixed { pt: uniform_w } }
+        let sp = SegmentedItemSpec {
+            font, meas, seg_w, shape_w: uniform_w, end_radius, phys_left, phys_right,
+            hit_h, needs_wrap, fill: spec.fill, show_checkmark: spec.show_checkmark, rtl,
+            phys_shape, rc, check_t: eff_chk, fx_t: eff_fx,
+            icon: item.icon, selected: item.selected, disabled: item.disabled,
+        }
+        emit_segment_pressable(mut v, ik, item.label, sp, eff_press, ripple, on_action, i)
+
+        if i + 1u64 < n {
+            let next = items[i + 1u64]
+            let next_id = v.scope_id().child(segmented_item_key(i + 1u64))
+            let next_pressed = !next.disabled && press.is_pressed(next_id)
+            let next_focused = !next.disabled && press.is_focused(next_id)
+            let next_t: f32 = if next.selected { 1.0 } else { 0.0 }
+            let next_rc = resolve_segmented_colors(c, next.selected, next.disabled, next_t)
+            let seam_col = resolve_seam_color(
+                rc,
+                segment_z_index(item.selected, pressed, focused),
+                next_rc,
+                segment_z_index(next.selected, next_pressed, next_focused),
+            )
+            let sep_st = v.style(ui.Style { bg: .Some(seam_col) })
+            v.rect(segmented_sep_key(i), ui.Box {
+                w: .Fixed { pt: SEGMENTED_BORDER_W }
+                h: .Fixed { pt: SEGMENTED_HEIGHT }
+                style: sep_st
+            })
+            v.decorative()
+        }
+    }
+}

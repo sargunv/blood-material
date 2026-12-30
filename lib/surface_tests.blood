@@ -574,7 +574,6 @@ test "interactive_surface enforces single-layer opacity, corner-clamped ripples,
     assert s.disabled_hits == 0
 }
 
-@derive(Copy)
 struct DirectModel {
     press: material.surface.Press = material.surface.Press {}
     clicks: u64 = 0
@@ -1201,7 +1200,6 @@ test "quick tap settles cleanly across a single large +1.5 s frame hitch and und
     assert wr.slab.shown.style[ir_up].pressed_bg == .Some(material.surface.state_layer(base_bg, fg, 0.10))
 }
 
-@derive(Copy)
 struct ShadowProbeModel {
     level: material.surface.Elevation = .Level0
     dark: bool = true
@@ -1452,4 +1450,45 @@ test "SurfaceSpec.transition forwards explicit opt-in transition while defaultin
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_explicit_transition)
     let .Some(ix) = w.slab.shown.find(ui.key("root").child("opt_in")) else { assert false; return }
     assert w.slab.shown.style[ix].transition is .Curve(_)
+}
+
+test "Press tracks keyboard Focus/Blur cleanly within 64-byte Copy budget without disturbing ripple state" {
+    assert std.mem.size_of<material.surface.Press>() <= 64u64
+
+    let a = ui.key("a")
+    let b = ui.key("b")
+    let p = material.surface.Press {}
+    assert !p.is_focused(a) && !p.is_focused(ui.NO_KEY)
+
+    // Focus/Blur leave active, ripple, seq, down_ns, and release_ns untouched.
+    p.apply(.Down { id: a, x: 10.0, y: 12.0, w: 80.0, h: 40.0, time_ns: 1_000_000u64 })
+    p.apply(.Focus { id: a })
+    assert p.is_focused(a) && !p.is_focused(b)
+    assert p.is_pressed(a) && p.has_ripple(a) && p.seq == 1u64 && p.down_ns == 1_000_000u64
+
+    // Stale Blur for another id does not clear current focus.
+    p.apply(.Blur { id: b })
+    assert p.is_focused(a)
+
+    // Focus moving to `b` updates focus; matching Blur clears it while keeping ripple state intact.
+    p.apply(.Focus { id: b })
+    assert !p.is_focused(a) && p.is_focused(b)
+    p.apply(.Blur { id: b })
+    assert !p.is_focused(b) && p.focused == ui.NO_KEY
+    assert p.is_pressed(a) && p.has_ripple(a) && p.seq == 1u64 && p.down_ns == 1_000_000u64
+
+    // Live Scene focus/blur delivery through attach_press -> Press.route.
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 600.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let inter = ui.key("root").child("interactive")
+    let card_id = inter.child("card")
+    let pad_id = inter.child("padded_card")
+
+    w.input_with(mut s, .Focus { id: card_id }, draw_harness, on_harness)
+    assert s.press.is_focused(card_id) && !s.press.is_focused(pad_id)
+    w.input_with(mut s, .Focus { id: pad_id }, draw_harness, on_harness)
+    assert !s.press.is_focused(card_id) && s.press.is_focused(pad_id)
 }

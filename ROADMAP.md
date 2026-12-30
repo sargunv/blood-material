@@ -28,7 +28,7 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 - [x] **Dynamic Color Schemes (TonalSpot, Expressive, Vibrant, Fidelity, Neutral)** — [Dynamic color](https://m3.material.io/styles/color/dynamic/choosing-a-source) · [Choosing a scheme](https://m3.material.io/styles/color/choosing-a-scheme)
 - [x] **Typography Scale & Editorial Treatments** — [Typography overview](https://m3.material.io/styles/typography/overview) · [Type scale tokens](https://m3.material.io/styles/typography/type-scale-tokens) · [Editorial treatments](https://m3.material.io/styles/typography/editorial-treatments)
 - [x] **Shape Scale & Corner Radius Tokens** — [Shape overview](https://m3.material.io/styles/shape/overview-principles) · [Corner radius scale](https://m3.material.io/styles/shape/corner-radius-scale)
-- [ ] **Expressive Shape Library & Morphing (`RoundedPolygon`, `Morph`, 35 Material Shapes)** *(core `RoundedPolygon`, `Morph`, portable tessellator & 13/35 curated presets implemented)* — [Shape morph](https://m3.material.io/styles/shape/shape-morph)
+- [x] **Expressive Shape Library & Morphing (`RoundedPolygon`, `Morph`, 35 Material Shapes)** — [Shape morph](https://m3.material.io/styles/shape/shape-morph)
 - [x] **Motion Physics (`MotionScheme` Expressive & Standard Spatial/Effects Springs)** — [Motion overview](https://m3.material.io/styles/motion/overview/how-it-works) · [Motion specs](https://m3.material.io/styles/motion/overview/specs) · [Transition patterns](https://m3.material.io/styles/motion/transitions/transition-patterns)
 - [x] **Elevation & Tonal Surfaces** — [Elevation overview](https://m3.material.io/styles/elevation/overview) · [Elevation tokens](https://m3.material.io/styles/elevation/tokens)
 - [x] **Interaction States, State Layers & Ripples** — [States overview](https://m3.material.io/foundations/interaction/states/overview) · [State layers](https://m3.material.io/foundations/interaction/states/state-layers)
@@ -45,7 +45,7 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 - [x] **Icon Buttons (Standard, Filled, Tonal, Outlined, Toggle & Widths)** — [Overview](https://m3.material.io/components/icon-buttons/overview) · [Specs](https://m3.material.io/components/icon-buttons/specs) · [Guidelines](https://m3.material.io/components/icon-buttons/guidelines)
 - [x] **Split Button** — [Overview](https://m3.material.io/components/split-button/overview) · [Specs](https://m3.material.io/components/split-button/specs) · [Guidelines](https://m3.material.io/components/split-button/guidelines)
 - [x] **Button Groups (Standard & Connected)** — [Overview](https://m3.material.io/components/button-groups/overview) · [Specs](https://m3.material.io/components/button-groups/specs) · [Guidelines](https://m3.material.io/components/button-groups/guidelines)
-- [ ] **Segmented Buttons** — [Overview](https://m3.material.io/components/segmented-buttons/overview) · [Specs](https://m3.material.io/components/segmented-buttons/specs) · [Guidelines](https://m3.material.io/components/segmented-buttons/guidelines)
+- [x] **Segmented Buttons** — [Overview](https://m3.material.io/components/segmented-buttons/overview) · [Specs](https://m3.material.io/components/segmented-buttons/specs) · [Guidelines](https://m3.material.io/components/segmented-buttons/guidelines)
 - [x] **Floating Action Button (Small, Standard, Medium, Large)** — [Overview](https://m3.material.io/components/floating-action-button/overview) · [Specs](https://m3.material.io/components/floating-action-button/specs) · [Guidelines](https://m3.material.io/components/floating-action-button/guidelines)
 - [x] **Extended FAB** — [Overview](https://m3.material.io/components/extended-fab/overview) · [Specs](https://m3.material.io/components/extended-fab/specs) · [Guidelines](https://m3.material.io/components/extended-fab/guidelines)
 - [x] **FAB Menu** — [Overview](https://m3.material.io/components/fab-menu/overview) · [Specs](https://m3.material.io/components/fab-menu/specs) · [Guidelines](https://m3.material.io/components/fab-menu/guidelines)
@@ -54,17 +54,17 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 
 - [x] **Loading Indicator (Morphing Polygon & Contained)** — [Overview](https://m3.material.io/components/loading-indicator/overview) · [Specs](https://m3.material.io/components/loading-indicator/specs) · [Guidelines](https://m3.material.io/components/loading-indicator/guidelines)
 - [x] **Progress Indicators (Linear, Circular, Wavy Expressive)** — [Overview](https://m3.material.io/components/progress-indicators/overview) · [Specs](https://m3.material.io/components/progress-indicators/specs) · [Guidelines](https://m3.material.io/components/progress-indicators/guidelines)
-- [ ] **Badges** — [Overview](https://m3.material.io/components/badges/overview) · [Specs](https://m3.material.io/components/badges/specs) · [Guidelines](https://m3.material.io/components/badges/guidelines)
+- [x] **Badges** — [Overview](https://m3.material.io/components/badges/overview) · [Specs](https://m3.material.io/components/badges/specs) · [Guidelines](https://m3.material.io/components/badges/guidelines)
 - [ ] **Snackbar** — [Overview](https://m3.material.io/components/snackbar/overview) · [Specs](https://m3.material.io/components/snackbar/specs) · [Guidelines](https://m3.material.io/components/snackbar/guidelines)
 - [ ] **Tooltips (Plain & Rich)** — [Overview](https://m3.material.io/components/tooltips/overview) · [Specs](https://m3.material.io/components/tooltips/specs) · [Guidelines](https://m3.material.io/components/tooltips/guidelines)
 
 ### Containment
 
-- [ ] **Cards (Elevated, Filled, Outlined)** — [Overview](https://m3.material.io/components/cards/overview) · [Specs](https://m3.material.io/components/cards/specs) · [Guidelines](https://m3.material.io/components/cards/guidelines)
+- [x] **Cards (Elevated, Filled, Outlined)** — [Overview](https://m3.material.io/components/cards/overview) · [Specs](https://m3.material.io/components/cards/specs) · [Guidelines](https://m3.material.io/components/cards/guidelines)
 - [ ] **Carousel (Multi-browse, Uncontained, Hero)** — [Overview](https://m3.material.io/components/carousel/overview) · [Specs](https://m3.material.io/components/carousel/specs) · [Guidelines](https://m3.material.io/components/carousel/guidelines)
 - [ ] **Dialogs (Basic & Full-screen)** — [Overview](https://m3.material.io/components/dialogs/overview) · [Specs](https://m3.material.io/components/dialogs/specs) · [Guidelines](https://m3.material.io/components/dialogs/guidelines)
-- [ ] **Divider (Horizontal, Vertical, Inset)** — [Overview](https://m3.material.io/components/divider/overview) · [Specs](https://m3.material.io/components/divider/specs) · [Guidelines](https://m3.material.io/components/divider/guidelines)
-- [ ] **Lists** — [Overview](https://m3.material.io/components/lists/overview) · [Specs](https://m3.material.io/components/lists/specs) · [Guidelines](https://m3.material.io/components/lists/guidelines)
+- [x] **Divider (Horizontal, Vertical, Inset)** — [Overview](https://m3.material.io/components/divider/overview) · [Specs](https://m3.material.io/components/divider/specs) · [Guidelines](https://m3.material.io/components/divider/guidelines)
+- [x] **Lists** — [Overview](https://m3.material.io/components/lists/overview) · [Specs](https://m3.material.io/components/lists/specs) · [Guidelines](https://m3.material.io/components/lists/guidelines)
 - [ ] **Bottom Sheets (Standard & Modal)** — [Overview](https://m3.material.io/components/bottom-sheets/overview) · [Specs](https://m3.material.io/components/bottom-sheets/specs) · [Guidelines](https://m3.material.io/components/bottom-sheets/guidelines)
 - [ ] **Side Sheets (Standard & Modal)** — [Overview](https://m3.material.io/components/side-sheets/overview) · [Specs](https://m3.material.io/components/side-sheets/specs) · [Guidelines](https://m3.material.io/components/side-sheets/guidelines)
 
@@ -81,7 +81,7 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 ### Selection & Text Inputs
 
 - [x] **Checkbox (Checked, Unchecked, Indeterminate)** — [Overview](https://m3.material.io/components/checkbox/overview) · [Specs](https://m3.material.io/components/checkbox/specs) · [Guidelines](https://m3.material.io/components/checkbox/guidelines)
-- [ ] **Chips (Assist, Filter, Input, Suggestion)** — [Overview](https://m3.material.io/components/chips/overview) · [Specs](https://m3.material.io/components/chips/specs) · [Guidelines](https://m3.material.io/components/chips/guidelines)
+- [x] **Chips (Assist, Filter, Input, Suggestion)** — [Overview](https://m3.material.io/components/chips/overview) · [Specs](https://m3.material.io/components/chips/specs) · [Guidelines](https://m3.material.io/components/chips/guidelines)
 - [ ] **Date Pickers (Docked, Modal, Input)** — [Overview](https://m3.material.io/components/date-pickers/overview) · [Specs](https://m3.material.io/components/date-pickers/specs) · [Guidelines](https://m3.material.io/components/date-pickers/guidelines)
 - [ ] **Menus (Standard & Vibrant/Expressive)** — [Overview](https://m3.material.io/components/menus/overview) · [Specs](https://m3.material.io/components/menus/specs) · [Guidelines](https://m3.material.io/components/menus/guidelines)
 - [x] **Radio Button** — [Overview](https://m3.material.io/components/radio-button/overview) · [Specs](https://m3.material.io/components/radio-button/specs) · [Guidelines](https://m3.material.io/components/radio-button/guidelines)

@@ -29,6 +29,20 @@ priv fn wrap_fab_menu(move pa: material.surface.PressAction<material.FabMenuEven
     }
 }
 
+priv fn wrap_seg_single(move pa: material.surface.PressAction<u64>) -> Msg {
+    match pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(index) => .Interact(.Activate(.SelectSegSingle { index }))
+    }
+}
+
+priv fn wrap_seg_multi(move pa: material.surface.PressAction<u64>) -> Msg {
+    match pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(index) => .Interact(.Activate(.ToggleSegMulti { index }))
+    }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn fab_tone_at(index: u64) -> material.FabTone {
     match index % 7u64 {
@@ -64,6 +78,7 @@ pub fn draw_page_actions(
     let sh = material.Theme.shapes()
     let ty = material.Theme.typography()
     let is_compact = wc is .Compact
+    let is_narrow = wc is .Compact | .Medium
     let tone = fab_tone_at(s.fab_tone_index)
 
     let card_spec = material.surface.SurfaceSpec {
@@ -79,6 +94,8 @@ pub fn draw_page_actions(
     // Header + interaction counter
     let hdr_sub = if is_compact {
         "Split buttons, groups & FABs."
+    } else if is_narrow {
+        "Split buttons, groups, segmented & FABs."
     } else {
         "Split buttons, Connected & Standard groups, FABs, Extended FAB, and M3E FAB Menu."
     }
@@ -100,6 +117,8 @@ pub fn draw_page_actions(
             v.text_box("t", if is_compact { "Split Button" } else { "Split Button (4 M3E Variants)" }, .Fill, .Hug, card_title_st)
             let sp_sub = if is_compact {
                 "2 pt gap · 180° rotating chevron."
+            } else if is_narrow {
+                "Leading action + 2 pt gap + rotating chevron trigger."
             } else {
                 "Leading action + 2 pt gap + trailing trigger with 180° rotating chevron and corner morphing."
             }
@@ -153,6 +172,8 @@ pub fn draw_page_actions(
             v.text_box("t", if is_compact { "Button Groups" } else { "Button Groups (Connected & Standard)" }, .Fill, .Hug, card_title_st)
             let bg_sub = if is_compact {
                 "Pill morph & +15% sibling spring."
+            } else if is_narrow {
+                "Connected pill morphing & +15% Standard sibling spring."
             } else {
                 "Connected groups morph checked items to Full pills; Standard groups expand pressed items +15%."
             }
@@ -205,6 +226,47 @@ pub fn draw_page_actions(
         }
     }
 
+    // 2b. Segmented Buttons (Single-Select & Multi-Select)
+    material.surface.surface(mut v, "seg_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        let lbl_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+        v.col("sgc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Segmented Buttons" } else { "Segmented Buttons (Single & Multi-Select)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow { "40 pt capsule, 1 pt seams & checkmarks." } else { "40 pt shared-outline capsule (48 pt touch target), 1 pt seams, animated checkmarks & color springs." },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            v.col("seg_single_sec", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                v.text_box("l", "Single-Select", .Fill, .Hug, lbl_st)
+                let seg_single_items: [material.SegmentedButtonItem; 3] = [
+                    material.SegmentedButtonItem { label: if is_compact { "Day" } else { "Daily" }, selected: s.seg_single == 0u64 },
+                    material.SegmentedButtonItem { label: if is_compact { "Wk" } else { "Weekly" }, selected: s.seg_single == 1u64 },
+                    material.SegmentedButtonItem { label: if is_compact { "Mo" } else { "Monthly" }, selected: s.seg_single == 2u64 },
+                ]
+                material.press_segmented_button_row(
+                    mut v, "seg_single", seg_single_items,
+                    material.SegmentedButtonStyle { fill: is_compact },
+                    s.press, wrap_seg_single,
+                )
+            }
+
+            v.col("seg_multi_sec", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                v.text_box("l", "Multi-Select", .Fill, .Hug, lbl_st)
+                let seg_multi_items: [material.SegmentedButtonItem; 3] = [
+                    material.SegmentedButtonItem { label: if is_compact { "Star" } else { "Songs" }, icon: if is_compact { .None } else { .Some(.Star) }, selected: s.seg_multi[0] },
+                    material.SegmentedButtonItem { label: if is_compact { "Art" } else { "Albums" }, icon: if is_compact { .None } else { .Some(.Palette) }, selected: s.seg_multi[1] },
+                    material.SegmentedButtonItem { label: if is_compact { "Pod" } else { "Podcasts" }, icon: if is_compact { .None } else { .Some(.Sparkles) }, selected: s.seg_multi[2] },
+                ]
+                material.press_segmented_button_row(
+                    mut v, "seg_multi", seg_multi_items,
+                    material.SegmentedButtonStyle { fill: is_compact },
+                    s.press, wrap_seg_multi,
+                )
+            }
+        }
+    }
+
     // 3. Floating Action Button (FAB) & Extended FAB
     material.surface.surface(mut v, "fab_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         let lbl_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
@@ -212,6 +274,8 @@ pub fn draw_page_actions(
             v.text_box("t", if is_compact { "FAB & Extended FAB" } else { "Floating Action Button & Extended FAB" }, .Fill, .Hug, card_title_st)
             let fab_sub = if is_compact {
                 "4 sizes, 7 tones & Extended FAB."
+            } else if is_narrow {
+                "4 sizes, 7 tones, lowered & Extended FAB."
             } else {
                 "Small (40), Standard (56), M3E Medium (80), Large (96 pt), 7 tones, lowered elevation & collapsible Extended FAB."
             }
@@ -349,6 +413,8 @@ pub fn draw_page_actions(
             v.text_box("t", "Expressive FAB Menu", .Fill, .Hug, card_title_st)
             let fm_sub = if is_compact {
                 "Tap + to open; Escape closes."
+            } else if is_narrow {
+                "FAB morphs into 56 pt Close below vibrant pill items."
             } else {
                 "Toggle FAB morphs into a circular 56 pt Close button below vibrant pill items (Escape dismisses)."
             }

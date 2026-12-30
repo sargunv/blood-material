@@ -394,10 +394,10 @@ pub fn Shapes.get(s: Shapes, token: ShapeToken) -> Shape {
 // ---------------------------------------------------------------------------
 
 priv const GEOM_EPS: f32 = 1.0e-4
-priv const STACK_RING_CAP: u64 = 512u64
+priv const STACK_RING_CAP: u64 = 2048u64
 
 /// Default number of line segments sampled per curved cubic Bézier during tessellation.
-pub const DEFAULT_SUBDIVISIONS: u64 = 6u64
+pub const DEFAULT_SUBDIVISIONS: u64 = 8u64
 
 /// 2D point / vector in shape coordinates.
 @derive(Copy, Eq, Show)
@@ -767,6 +767,14 @@ pub fn RoundedPolygon.from_vertices_per_corner(
     verts: [Pt],
     roundings: [CornerRounding],
 ) -> RoundedPolygon {
+    from_vertices_per_corner_centered(verts, roundings, .None)
+}
+
+priv fn from_vertices_per_corner_centered(
+    verts: [Pt],
+    roundings: [CornerRounding],
+    explicit_center: Option<Pt>,
+) -> RoundedPolygon {
     let clean_v = Vec.with_capacity<Pt>(verts.len)
     let clean_r = Vec.with_capacity<CornerRounding>(verts.len)
     for i in 0u64..verts.len {
@@ -809,13 +817,18 @@ pub fn RoundedPolygon.from_vertices_per_corner(
         }
     }
 
-    let cx: f32 = 0.0
-    let cy: f32 = 0.0
-    for i in 0u64..n {
-        cx += clean_v[i].x
-        cy += clean_v[i].y
+    let center = match explicit_center {
+        .Some(c) if c.is_finite() => c
+        _ => {
+            let cx: f32 = 0.0
+            let cy: f32 = 0.0
+            for i in 0u64..n {
+                cx += clean_v[i].x
+                cy += clean_v[i].y
+            }
+            Pt.new(cx / n.to_f32(), cy / n.to_f32())
+        }
     }
-    let center = Pt.new(cx / n.to_f32(), cy / n.to_f32())
 
     let corners = Vec.with_capacity<CornerGeom>(n)
     for i in 0u64..n {
@@ -932,6 +945,63 @@ pub fn RoundedPolygon.regular(
         verts.push(Pt.new(c * r, s * r))
     }
     RoundedPolygon.from_vertices(verts.view_of(), rounding)
+}
+
+/// Constructs a regular `num_vertices`-gon with per-vertex `CornerRounding`, centered at `(0, 0)`.
+priv fn regular_per_corner(
+    num_vertices: u64,
+    radius: f32,
+    roundings: [CornerRounding],
+) -> RoundedPolygon {
+    let n = if num_vertices < 3u64 { 3u64 } else { num_vertices }
+    let r = if std.f32.is_finite(radius) && radius > 0.0 { radius } else { 1.0 }
+    let verts = Vec.with_capacity<Pt>(n)
+    let step = std.f32.TAU / n.to_f32()
+    for i in 0u64..n {
+        let a = i.to_f32() * step
+        let (s, c) = std.f32.sin_cos(a)
+        verts.push(Pt.new(c * r, s * r))
+    }
+    from_vertices_per_corner_centered(verts.view_of(), roundings, .Some(Pt.zero()))
+}
+
+/// Constructs a circular `RoundedPolygon` of `radius` approximated by `num_vertices` arcs,
+/// matching `androidx.graphics.shapes.RoundedPolygon.circle`.
+pub fn RoundedPolygon.circle(num_vertices: u64, radius: f32) -> RoundedPolygon {
+    let n = if num_vertices < 3u64 { 3u64 } else { num_vertices }
+    let r = if std.f32.is_finite(radius) && radius > 0.0 { radius } else { 1.0 }
+    let theta = std.f32.PI / n.to_f32()
+    let polygon_radius = r / std.f32.cos(theta)
+    RoundedPolygon.regular(n, polygon_radius, CornerRounding.new(r, 0.0))
+}
+
+/// Constructs a rectangular `RoundedPolygon` centered at `(0, 0)` with uniform `rounding`,
+/// matching `androidx.graphics.shapes.RoundedPolygon.rectangle`.
+pub fn RoundedPolygon.rectangle(width: f32, height: f32, rounding: CornerRounding) -> RoundedPolygon {
+    let rs: [CornerRounding; 4] = [rounding, rounding, rounding, rounding]
+    rectangle_per_corner(width, height, rs)
+}
+
+/// Vertex order matches `androidx.graphics.shapes.RoundedPolygon.rectangle`:
+/// `(right, bottom), (left, bottom), (left, top), (right, top)`.
+priv fn rectangle_per_corner(
+    width: f32,
+    height: f32,
+    roundings: [CornerRounding],
+) -> RoundedPolygon {
+    let w = if std.f32.is_finite(width) && width > 0.0 { width } else { 2.0 }
+    let h = if std.f32.is_finite(height) && height > 0.0 { height } else { 2.0 }
+    let left = -w * 0.5
+    let top = -h * 0.5
+    let right = w * 0.5
+    let bottom = h * 0.5
+    let verts: [Pt; 4] = [
+        Pt.new(right, bottom),
+        Pt.new(left, bottom),
+        Pt.new(left, top),
+        Pt.new(right, top),
+    ]
+    from_vertices_per_corner_centered(verts, roundings, .Some(Pt.zero()))
 }
 
 /// Constructs a symmetric star polygon with alternating `radius` and `inner_radius` vertices.
@@ -1456,43 +1526,94 @@ pub fn Morph.bounds_at(m: Morph, t: f32) -> ui.Rect {
 }
 
 // ---------------------------------------------------------------------------
-// Curated Expressive M3E Material Shapes (Normalized to [0, 1] x [0, 1])
+// Canonical 35 Expressive M3E MaterialShapes (Normalized to [0, 1] x [0, 1])
+// Ported verbatim from `androidx.compose.material3` (`MaterialShapes.kt`).
 // ---------------------------------------------------------------------------
 
-/// Curated set of 13 iconic M3E Material Shapes, including the full 7-shape `LoadingIndicator` cycle.
+/// All 35 canonical Material 3 Expressive `MaterialShapes` presets in spec order,
+/// including the 7-shape `LoadingIndicator` cycle (`SoftBurst`, `Cookie9`, `Pentagon`,
+/// `Pill`, `Sunny`, `Cookie4`, `Oval`).
 @derive(Copy, Eq, Hash, Show)
 pub enum Preset {
     Circle
     Square
     Slanted
     Arch
-    Pill
+    Fan
+    Arrow
+    SemiCircle
     Oval
+    Pill
+    Triangle
+    Diamond
+    ClamShell
     Pentagon
-    Clover4
+    Gem
+    Sunny
+    VerySunny
     Cookie4
+    Cookie6
     Cookie7
     Cookie9
-    Sunny
+    Cookie12
+    Ghostish
+    Clover4
+    Clover8
+    Burst
     SoftBurst
+    Boom
+    SoftBoom
+    Flower
+    Puffy
+    PuffyDiamond
+    PixelCircle
+    PixelTriangle
+    Bun
+    Heart
 }
 
-/// All 13 curated presets in gallery order.
-pub const PRESETS: [Preset; 13] = [
+/// All 35 canonical Material 3 Expressive `MaterialShapes` presets in canonical order.
+pub const PRESETS: [Preset; 35] = [
     Preset.Circle,
     Preset.Square,
     Preset.Slanted,
     Preset.Arch,
-    Preset.Pill,
+    Preset.Fan,
+    Preset.Arrow,
+    Preset.SemiCircle,
     Preset.Oval,
+    Preset.Pill,
+    Preset.Triangle,
+    Preset.Diamond,
+    Preset.ClamShell,
     Preset.Pentagon,
-    Preset.Clover4,
+    Preset.Gem,
+    Preset.Sunny,
+    Preset.VerySunny,
     Preset.Cookie4,
+    Preset.Cookie6,
     Preset.Cookie7,
     Preset.Cookie9,
-    Preset.Sunny,
+    Preset.Cookie12,
+    Preset.Ghostish,
+    Preset.Clover4,
+    Preset.Clover8,
+    Preset.Burst,
     Preset.SoftBurst,
+    Preset.Boom,
+    Preset.SoftBoom,
+    Preset.Flower,
+    Preset.Puffy,
+    Preset.PuffyDiamond,
+    Preset.PixelCircle,
+    Preset.PixelTriangle,
+    Preset.Bun,
+    Preset.Heart,
 ]
+
+/// Returns all 35 canonical `MaterialShapes` presets in canonical order.
+@budget(max_heap_allocs: 0)
+pub fn Preset.all() -> [Preset; 35] { PRESETS }
 
 /// Human-readable display label for a `Preset`.
 @budget(max_heap_allocs: 0)
@@ -1502,15 +1623,37 @@ pub fn Preset.name(p: Preset) -> str {
         .Square => "Square"
         .Slanted => "Slanted"
         .Arch => "Arch"
-        .Pill => "Pill"
+        .Fan => "Fan"
+        .Arrow => "Arrow"
+        .SemiCircle => "Semi-Circle"
         .Oval => "Oval"
+        .Pill => "Pill"
+        .Triangle => "Triangle"
+        .Diamond => "Diamond"
+        .ClamShell => "Clam Shell"
         .Pentagon => "Pentagon"
-        .Clover4 => "Clover 4"
+        .Gem => "Gem"
+        .Sunny => "Sunny"
+        .VerySunny => "Very Sunny"
         .Cookie4 => "Cookie 4"
+        .Cookie6 => "Cookie 6"
         .Cookie7 => "Cookie 7"
         .Cookie9 => "Cookie 9"
-        .Sunny => "Sunny"
+        .Cookie12 => "Cookie 12"
+        .Ghostish => "Ghostish"
+        .Clover4 => "Clover 4"
+        .Clover8 => "Clover 8"
+        .Burst => "Burst"
         .SoftBurst => "Soft Burst"
+        .Boom => "Boom"
+        .SoftBoom => "Soft Boom"
+        .Flower => "Flower"
+        .Puffy => "Puffy"
+        .PuffyDiamond => "Puffy Diamond"
+        .PixelCircle => "Pixel Circle"
+        .PixelTriangle => "Pixel Triangle"
+        .Bun => "Bun"
+        .Heart => "Heart"
     }
 }
 
@@ -1521,152 +1664,453 @@ pub fn Preset.polygon(p: Preset) -> RoundedPolygon {
         .Square => square()
         .Slanted => slanted()
         .Arch => arch()
-        .Pill => pill()
+        .Fan => fan()
+        .Arrow => arrow()
+        .SemiCircle => semi_circle()
         .Oval => oval()
+        .Pill => pill()
+        .Triangle => triangle()
+        .Diamond => diamond()
+        .ClamShell => clam_shell()
         .Pentagon => pentagon()
-        .Clover4 => clover4()
+        .Gem => gem()
+        .Sunny => sunny()
+        .VerySunny => very_sunny()
         .Cookie4 => cookie4()
+        .Cookie6 => cookie6()
         .Cookie7 => cookie7()
         .Cookie9 => cookie9()
-        .Sunny => sunny()
+        .Cookie12 => cookie12()
+        .Ghostish => ghostish()
+        .Clover4 => clover4()
+        .Clover8 => clover8()
+        .Burst => burst()
         .SoftBurst => soft_burst()
+        .Boom => boom()
+        .SoftBoom => soft_boom()
+        .Flower => flower()
+        .Puffy => puffy()
+        .PuffyDiamond => puffy_diamond()
+        .PixelCircle => pixel_circle()
+        .PixelTriangle => pixel_triangle()
+        .Bun => bun()
+        .Heart => heart()
     }
 }
 
-/// M3E `Circle`: smooth circle normalized to `[0, 1] x [0, 1]`.
+@derive(Copy)
+priv struct PointNRound {
+    o: Pt
+    r: CornerRounding = CornerRounding.unrounded()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pnr(x: f32, y: f32) -> PointNRound {
+    PointNRound { o: Pt.new(x, y), r: CornerRounding.unrounded() }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pnr_r(x: f32, y: f32, radius: f32) -> PointNRound {
+    PointNRound { o: Pt.new(x, y), r: CornerRounding.new(radius, 0.0) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pnr_rs(x: f32, y: f32, radius: f32, smoothing: f32) -> PointNRound {
+    PointNRound { o: Pt.new(x, y), r: CornerRounding.new(radius, smoothing) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn deg_to_rad(deg: f32) -> f32 {
+    deg * (std.f32.TAU / 360.0)
+}
+
+/// Verbatim port of `MaterialShapes.doRepeat` and `MaterialShapes.customPolygon`.
+priv fn custom_polygon(points: [PointNRound], reps: u64, mirroring: bool) -> RoundedPolygon {
+    let center = Pt.new(0.5, 0.5)
+    let np = points.len
+    let verts = Vec.with_capacity<Pt>(np * reps * 2u64)
+    let roundings = Vec.with_capacity<CornerRounding>(np * reps * 2u64)
+    if mirroring {
+        let angles = Vec.with_capacity<f32>(np)
+        let dists = Vec.with_capacity<f32>(np)
+        let rad_to_deg = 180.0 / std.f32.PI
+        for i in 0u64..np {
+            let d = Pt.sub(points[i].o, center)
+            angles.push(std.f32.atan2(d.y, d.x) * rad_to_deg)
+            dists.push(d.len())
+        }
+        let actual_reps = reps * 2u64
+        let section_angle = 360.0 / actual_reps.to_f32()
+        for rep in 0u64..actual_reps {
+            let even = (rep % 2u64) == 0u64
+            for index in 0u64..np {
+                let i = if even { index } else { np - 1u64 - index }
+                if i > 0u64 || even {
+                    let a_deg = section_angle * rep.to_f32() + (if even {
+                        angles[i]
+                    } else {
+                        section_angle - angles[i] + 2.0 * angles[0u64]
+                    })
+                    let (sa, ca) = std.f32.sin_cos(deg_to_rad(a_deg))
+                    let dist = dists[i]
+                    verts.push(Pt.new(center.x + ca * dist, center.y + sa * dist))
+                    roundings.push(points[i].r)
+                }
+            }
+        }
+    } else {
+        let total = np * reps
+        for it in 0u64..total {
+            let idx = it % np
+            let rot_deg = (it / np).to_f32() * (360.0 / reps.to_f32())
+            verts.push(points[idx].o.rotate(center, deg_to_rad(rot_deg)))
+            roundings.push(points[idx].r)
+        }
+    }
+    from_vertices_per_corner_centered(verts.view_of(), roundings.view_of(), .Some(center))
+}
+
+/// 1. M3E `Circle`: smooth circle normalized to `[0, 1] x [0, 1]`.
 pub fn circle() -> RoundedPolygon {
-    RoundedPolygon.regular(8u64, 1.0, CornerRounding.new(1.0, 0.0)).normalized()
+    RoundedPolygon.circle(10u64, 1.0).normalized()
 }
 
-/// M3E `Square`: softly rounded square normalized to `[0, 1] x [0, 1]`.
+/// 2. M3E `Square`: softly rounded square normalized to `[0, 1] x [0, 1]`.
 pub fn square() -> RoundedPolygon {
-    let verts: [Pt; 4] = [
-        Pt.new(0.0, 0.0),
-        Pt.new(1.0, 0.0),
-        Pt.new(1.0, 1.0),
-        Pt.new(0.0, 1.0),
-    ]
-    RoundedPolygon.from_vertices(verts, CornerRounding.new(0.3, 0.0)).normalized()
+    RoundedPolygon.rectangle(1.0, 1.0, CornerRounding.new(0.3, 0.0)).normalized()
 }
 
-/// M3E `Slanted`: rounded parallelogram slanted ~14 deg, normalized to `[0, 1] x [0, 1]`.
+/// 3. M3E `Slanted`: slanted rounded square normalized to `[0, 1] x [0, 1]`.
 pub fn slanted() -> RoundedPolygon {
-    let verts: [Pt; 4] = [
-        Pt.new(0.18, 0.0),
-        Pt.new(1.0, 0.0),
-        Pt.new(0.82, 1.0),
-        Pt.new(0.0, 1.0),
+    let pts: [PointNRound; 2] = [
+        pnr_rs(0.926, 0.970, 0.189, 0.811),
+        pnr_rs(-0.021, 0.967, 0.187, 0.057),
     ]
-    RoundedPolygon.from_vertices(verts, CornerRounding.new(0.19, 0.5)).normalized()
+    custom_polygon(pts, 2u64, false).normalized()
 }
 
-/// M3E `Arch`: semicircular top arch with softly rounded flat base, normalized to `[0, 1] x [0, 1]`.
+/// 4. M3E `Arch`: semicircular top arch with softly rounded flat base, normalized to `[0, 1] x [0, 1]`.
 pub fn arch() -> RoundedPolygon {
-    let verts: [Pt; 4] = [
-        Pt.new(0.0, 0.0),
-        Pt.new(1.0, 0.0),
-        Pt.new(1.0, 1.0),
-        Pt.new(0.0, 1.0),
-    ]
-    let rs: [CornerRounding; 4] = [
-        CornerRounding.new(0.5, 0.0),
-        CornerRounding.new(0.5, 0.0),
-        CornerRounding.new(0.16, 0.2),
-        CornerRounding.new(0.16, 0.2),
-    ]
-    RoundedPolygon.from_vertices_per_corner(verts, rs).normalized()
+    let r100 = CornerRounding.new(1.0, 0.0)
+    let r20 = CornerRounding.new(0.2, 0.0)
+    let rs: [CornerRounding; 4] = [r100, r100, r20, r20]
+    regular_per_corner(4u64, 1.0, rs).rotated(deg_to_rad(-135.0)).normalized()
 }
 
-/// M3E `Pill`: horizontal stadium/capsule centered inside `[0, 1] x [0, 1]`.
-pub fn pill() -> RoundedPolygon {
-    let verts: [Pt; 4] = [
-        Pt.new(0.0, 0.0),
-        Pt.new(1.36, 0.0),
-        Pt.new(1.36, 0.88),
-        Pt.new(0.0, 0.88),
+/// 5. M3E `Fan`: quarter-round fan shape normalized to `[0, 1] x [0, 1]`.
+pub fn fan() -> RoundedPolygon {
+    let pts: [PointNRound; 4] = [
+        pnr_rs(1.004, 1.000, 0.148, 0.417),
+        pnr_r(0.000, 1.000, 0.151),
+        pnr_r(0.000, -0.003, 0.148),
+        pnr_r(0.978, 0.020, 0.803),
     ]
-    RoundedPolygon.from_vertices(verts, CornerRounding.new(0.44, 0.0)).normalized()
+    custom_polygon(pts, 1u64, false).normalized()
 }
 
-/// M3E `Oval`: tilted (−45°) ellipse normalized to `[0, 1] x [0, 1]`, matching `MaterialShapes.Oval`.
+/// 6. M3E `Arrow`: rounded upward arrow normalized to `[0, 1] x [0, 1]`.
+pub fn arrow() -> RoundedPolygon {
+    let pts: [PointNRound; 4] = [
+        pnr_r(0.500, 0.892, 0.313),
+        pnr_r(-0.216, 1.050, 0.207),
+        pnr_rs(0.499, -0.160, 0.215, 1.000),
+        pnr_r(1.225, 1.060, 0.211),
+    ]
+    custom_polygon(pts, 1u64, false).normalized()
+}
+
+/// 7. M3E `SemiCircle`: semicircular dome normalized to `[0, 1] x [0, 1]`.
+pub fn semi_circle() -> RoundedPolygon {
+    let r20 = CornerRounding.new(0.2, 0.0)
+    let r100 = CornerRounding.new(1.0, 0.0)
+    let rs: [CornerRounding; 4] = [r20, r20, r100, r100]
+    rectangle_per_corner(1.6, 1.0, rs).normalized()
+}
+
+/// 8. M3E `Oval`: tilted (−45°) ellipse normalized to `[0, 1] x [0, 1]`, matching `MaterialShapes.Oval`.
 pub fn oval() -> RoundedPolygon {
-    circle()
+    RoundedPolygon.circle(8u64, 1.0)
         .transformed(1.0, 0.64, 0.0, 0.0)
-        .rotated(-std.f32.PI * 0.25)
+        .rotated(deg_to_rad(-45.0))
         .normalized()
 }
 
-/// M3E `Pentagon`: upright soft rounded pentagon normalized to `[0, 1] x [0, 1]`.
-pub fn pentagon() -> RoundedPolygon {
-    RoundedPolygon.regular(5u64, 1.0, CornerRounding.new(0.3, 0.5))
+/// 9. M3E `Pill`: expressive diagonal capsule normalized to `[0, 1] x [0, 1]`, matching `MaterialShapes.Pill`.
+pub fn pill() -> RoundedPolygon {
+    let pts: [PointNRound; 3] = [
+        pnr_r(0.961, 0.039, 0.426),
+        pnr(1.001, 0.428),
+        pnr_r(1.000, 0.609, 1.000),
+    ]
+    custom_polygon(pts, 2u64, true).normalized()
+}
+
+/// 10. M3E `Triangle`: upright rounded equilateral triangle normalized to `[0, 1] x [0, 1]`.
+pub fn triangle() -> RoundedPolygon {
+    RoundedPolygon.regular(3u64, 1.0, CornerRounding.new(0.2, 0.0))
         .rotated(-std.f32.HALF_PI)
         .normalized()
 }
 
-/// M3E `Clover4Leaf`: symmetric 4-leaf clover normalized to `[0, 1] x [0, 1]`.
-pub fn clover4() -> RoundedPolygon {
-    RoundedPolygon.star(
-        4u64,
-        1.0,
-        0.352,
-        CornerRounding.new(0.32, 0.0),
-        CornerRounding.unrounded(),
-    ).rotated(std.f32.PI * 0.25).normalized()
+/// 11. M3E `Diamond`: vertical rounded diamond normalized to `[0, 1] x [0, 1]`.
+pub fn diamond() -> RoundedPolygon {
+    let pts: [PointNRound; 2] = [
+        pnr_rs(0.500, 1.096, 0.151, 0.524),
+        pnr_r(0.040, 0.500, 0.159),
+    ]
+    custom_polygon(pts, 2u64, false).normalized()
 }
 
-/// M3E `Cookie4Sided`: 4-lobed scalloped cookie with concave valleys normalized to `[0, 1] x [0, 1]`.
-pub fn cookie4() -> RoundedPolygon {
-    RoundedPolygon.star(
-        4u64,
-        1.0,
-        0.50,
-        CornerRounding.new(0.32, 0.0),
-        CornerRounding.new(0.32, 0.0),
-    ).rotated(std.f32.PI * 0.25).normalized()
+/// 12. M3E `ClamShell`: wide hexagon clam-shell normalized to `[0, 1] x [0, 1]`.
+pub fn clam_shell() -> RoundedPolygon {
+    let pts: [PointNRound; 3] = [
+        pnr_r(0.171, 0.841, 0.159),
+        pnr_r(-0.020, 0.500, 0.140),
+        pnr_r(0.170, 0.159, 0.159),
+    ]
+    custom_polygon(pts, 2u64, false).normalized()
 }
 
-/// M3E `Cookie7Sided`: 7-lobed scalloped cookie normalized to `[0, 1] x [0, 1]`.
-pub fn cookie7() -> RoundedPolygon {
-    RoundedPolygon.star(
-        7u64,
-        1.0,
-        0.75,
-        CornerRounding.new(0.5, 0.0),
-        CornerRounding.new(0.5, 0.0),
-    ).rotated(-std.f32.HALF_PI).normalized()
+/// 13. M3E `Pentagon`: upright soft rounded pentagon normalized to `[0, 1] x [0, 1]`.
+pub fn pentagon() -> RoundedPolygon {
+    let pts: [PointNRound; 3] = [
+        pnr_r(0.500, -0.009, 0.172),
+        pnr_r(1.030, 0.365, 0.164),
+        pnr_r(0.828, 0.970, 0.169),
+    ]
+    custom_polygon(pts, 1u64, true).normalized()
 }
 
-/// M3E `Cookie9Sided`: 9-lobed scalloped cookie normalized to `[0, 1] x [0, 1]`.
-pub fn cookie9() -> RoundedPolygon {
-    RoundedPolygon.star(
-        9u64,
-        1.0,
-        0.8,
-        CornerRounding.new(0.5, 0.0),
-        CornerRounding.new(0.5, 0.0),
-    ).rotated(-std.f32.HALF_PI).normalized()
+/// 14. M3E `Gem`: faceted rounded gem normalized to `[0, 1] x [0, 1]`.
+pub fn gem() -> RoundedPolygon {
+    let pts: [PointNRound; 4] = [
+        pnr_rs(0.499, 1.023, 0.241, 0.778),
+        pnr_r(-0.005, 0.792, 0.208),
+        pnr_r(0.073, 0.258, 0.228),
+        pnr_r(0.433, 0.000, 0.491),
+    ]
+    custom_polygon(pts, 1u64, true).normalized()
 }
 
-/// M3E `Sunny`: 8-pointed radiant sun normalized to `[0, 1] x [0, 1]`.
+/// 15. M3E `Sunny`: 8-pointed radiant sun normalized to `[0, 1] x [0, 1]`.
 pub fn sunny() -> RoundedPolygon {
-    RoundedPolygon.star(
-        8u64,
-        1.0,
-        0.8,
-        CornerRounding.new(0.15, 0.0),
-        CornerRounding.new(0.15, 0.0),
-    ).rotated(-std.f32.HALF_PI).normalized()
+    let r15 = CornerRounding.new(0.15, 0.0)
+    RoundedPolygon.star(8u64, 1.0, 0.8, r15, r15).normalized()
 }
 
-/// M3E `SoftBurst`: 10-pointed soft starburst normalized to `[0, 1] x [0, 1]`, matching `MaterialShapes.SoftBurst`.
+/// 16. M3E `VerySunny`: sharper 8-pointed sun normalized to `[0, 1] x [0, 1]`.
+pub fn very_sunny() -> RoundedPolygon {
+    let pts: [PointNRound; 2] = [
+        pnr_r(0.500, 1.080, 0.085),
+        pnr_r(0.358, 0.843, 0.085),
+    ]
+    custom_polygon(pts, 8u64, false).normalized()
+}
+
+/// 17. M3E `Cookie4Sided`: 4-lobed scalloped cookie normalized to `[0, 1] x [0, 1]`.
+pub fn cookie4() -> RoundedPolygon {
+    let pts: [PointNRound; 2] = [
+        pnr_r(1.237, 1.236, 0.258),
+        pnr_r(0.500, 0.918, 0.233),
+    ]
+    custom_polygon(pts, 4u64, false).normalized()
+}
+
+/// 18. M3E `Cookie6Sided`: 6-lobed scalloped cookie normalized to `[0, 1] x [0, 1]`.
+pub fn cookie6() -> RoundedPolygon {
+    let pts: [PointNRound; 2] = [
+        pnr_r(0.723, 0.884, 0.394),
+        pnr_r(0.500, 1.099, 0.398),
+    ]
+    custom_polygon(pts, 6u64, false).normalized()
+}
+
+/// 19. M3E `Cookie7Sided`: 7-lobed scalloped cookie normalized to `[0, 1] x [0, 1]`.
+pub fn cookie7() -> RoundedPolygon {
+    let r50 = CornerRounding.new(0.5, 0.0)
+    RoundedPolygon.star(7u64, 1.0, 0.75, r50, r50)
+        .rotated(-std.f32.HALF_PI)
+        .normalized()
+}
+
+/// 20. M3E `Cookie9Sided`: 9-lobed scalloped cookie normalized to `[0, 1] x [0, 1]`.
+pub fn cookie9() -> RoundedPolygon {
+    let r50 = CornerRounding.new(0.5, 0.0)
+    RoundedPolygon.star(9u64, 1.0, 0.8, r50, r50)
+        .rotated(-std.f32.HALF_PI)
+        .normalized()
+}
+
+/// 21. M3E `Cookie12Sided`: 12-lobed scalloped cookie normalized to `[0, 1] x [0, 1]`.
+pub fn cookie12() -> RoundedPolygon {
+    let r50 = CornerRounding.new(0.5, 0.0)
+    RoundedPolygon.star(12u64, 1.0, 0.8, r50, r50)
+        .rotated(-std.f32.HALF_PI)
+        .normalized()
+}
+
+/// 22. M3E `Ghostish`: arched ghost silhouette normalized to `[0, 1] x [0, 1]`.
+pub fn ghostish() -> RoundedPolygon {
+    let pts: [PointNRound; 4] = [
+        pnr_r(0.500, 0.000, 1.000),
+        pnr_r(1.000, 0.000, 1.000),
+        pnr_rs(1.000, 1.140, 0.254, 0.106),
+        pnr_r(0.575, 0.906, 0.253),
+    ]
+    custom_polygon(pts, 1u64, true).normalized()
+}
+
+/// 23. M3E `Clover4Leaf`: symmetric 4-leaf clover normalized to `[0, 1] x [0, 1]`.
+pub fn clover4() -> RoundedPolygon {
+    let pts: [PointNRound; 2] = [
+        pnr(0.500, 0.074),
+        pnr_r(0.725, -0.099, 0.476),
+    ]
+    custom_polygon(pts, 4u64, true).normalized()
+}
+
+/// 24. M3E `Clover8Leaf`: symmetric 8-leaf clover normalized to `[0, 1] x [0, 1]`.
+pub fn clover8() -> RoundedPolygon {
+    let pts: [PointNRound; 2] = [
+        pnr(0.500, 0.036),
+        pnr_r(0.758, -0.101, 0.209),
+    ]
+    custom_polygon(pts, 8u64, false).normalized()
+}
+
+/// 25. M3E `Burst`: 12-pointed crisp burst normalized to `[0, 1] x [0, 1]`.
+pub fn burst() -> RoundedPolygon {
+    let pts: [PointNRound; 2] = [
+        pnr_r(0.500, -0.006, 0.006),
+        pnr_r(0.592, 0.158, 0.006),
+    ]
+    custom_polygon(pts, 12u64, false).normalized()
+}
+
+/// 26. M3E `SoftBurst`: 10-pointed soft starburst normalized to `[0, 1] x [0, 1]`, matching `MaterialShapes.SoftBurst`.
 pub fn soft_burst() -> RoundedPolygon {
-    RoundedPolygon.star(
-        10u64,
-        1.0,
-        0.684,
-        CornerRounding.new(0.16, 0.0),
-        CornerRounding.new(0.16, 0.0),
-    ).rotated(-std.f32.HALF_PI).normalized()
+    let pts: [PointNRound; 2] = [
+        pnr_r(0.193, 0.277, 0.053),
+        pnr_r(0.176, 0.055, 0.053),
+    ]
+    custom_polygon(pts, 10u64, false).normalized()
+}
+
+/// 27. M3E `Boom`: 15-pointed sharp starburst normalized to `[0, 1] x [0, 1]`.
+pub fn boom() -> RoundedPolygon {
+    let pts: [PointNRound; 2] = [
+        pnr_r(0.457, 0.296, 0.007),
+        pnr_r(0.500, -0.051, 0.007),
+    ]
+    custom_polygon(pts, 15u64, false).normalized()
+}
+
+/// 28. M3E `SoftBoom`: 16-lobed soft explosion normalized to `[0, 1] x [0, 1]`.
+pub fn soft_boom() -> RoundedPolygon {
+    let pts: [PointNRound; 4] = [
+        pnr(0.733, 0.454),
+        pnr_r(0.839, 0.437, 0.532),
+        pnr_rs(0.949, 0.449, 0.439, 1.000),
+        pnr_r(0.998, 0.478, 0.174),
+    ]
+    custom_polygon(pts, 16u64, true).normalized()
+}
+
+/// 29. M3E `Flower`: 8-petal blossom normalized to `[0, 1] x [0, 1]`.
+pub fn flower() -> RoundedPolygon {
+    let pts: [PointNRound; 3] = [
+        pnr(0.370, 0.187),
+        pnr_r(0.416, 0.049, 0.381),
+        pnr_r(0.479, 0.001, 0.095),
+    ]
+    custom_polygon(pts, 8u64, true).normalized()
+}
+
+/// 30. M3E `Puffy`: wide scalloped cloud normalized to `[0, 1] x [0, 1]`.
+pub fn puffy() -> RoundedPolygon {
+    let pts: [PointNRound; 11] = [
+        pnr(0.500, 0.053),
+        pnr_r(0.545, -0.040, 0.405),
+        pnr_r(0.670, -0.035, 0.426),
+        pnr_r(0.717, 0.066, 0.574),
+        pnr(0.722, 0.128),
+        pnr_r(0.777, 0.002, 0.360),
+        pnr_r(0.914, 0.149, 0.660),
+        pnr_r(0.926, 0.289, 0.660),
+        pnr(0.881, 0.346),
+        pnr_r(0.940, 0.344, 0.126),
+        pnr_r(1.003, 0.437, 0.255),
+    ]
+    custom_polygon(pts, 2u64, true)
+        .transformed(1.0, 0.742, 0.0, 0.0)
+        .normalized()
+}
+
+/// 31. M3E `PuffyDiamond`: 4-pointed puffy diamond normalized to `[0, 1] x [0, 1]`.
+pub fn puffy_diamond() -> RoundedPolygon {
+    let pts: [PointNRound; 3] = [
+        pnr_r(0.870, 0.130, 0.146),
+        pnr(0.818, 0.357),
+        pnr_r(1.000, 0.332, 0.853),
+    ]
+    custom_polygon(pts, 4u64, true).normalized()
+}
+
+/// 32. M3E `PixelCircle`: stepped pixel-art circle normalized to `[0, 1] x [0, 1]`.
+pub fn pixel_circle() -> RoundedPolygon {
+    let pts: [PointNRound; 8] = [
+        pnr(0.500, 0.000),
+        pnr(0.704, 0.000),
+        pnr(0.704, 0.065),
+        pnr(0.843, 0.065),
+        pnr(0.843, 0.148),
+        pnr(0.926, 0.148),
+        pnr(0.926, 0.296),
+        pnr(1.000, 0.296),
+    ]
+    custom_polygon(pts, 2u64, true).normalized()
+}
+
+/// 33. M3E `PixelTriangle`: stepped pixel-art right-pointing triangle normalized to `[0, 1] x [0, 1]`.
+pub fn pixel_triangle() -> RoundedPolygon {
+    let pts: [PointNRound; 13] = [
+        pnr(0.110, 0.500),
+        pnr(0.113, 0.000),
+        pnr(0.287, 0.000),
+        pnr(0.287, 0.087),
+        pnr(0.421, 0.087),
+        pnr(0.421, 0.170),
+        pnr(0.560, 0.170),
+        pnr(0.560, 0.265),
+        pnr(0.674, 0.265),
+        pnr(0.675, 0.344),
+        pnr(0.789, 0.344),
+        pnr(0.789, 0.439),
+        pnr(0.888, 0.439),
+    ]
+    custom_polygon(pts, 1u64, true).normalized()
+}
+
+/// 34. M3E `Bun`: double-lobed pinched bun normalized to `[0, 1] x [0, 1]`.
+pub fn bun() -> RoundedPolygon {
+    let pts: [PointNRound; 4] = [
+        pnr(0.796, 0.500),
+        pnr_r(0.853, 0.518, 1.000),
+        pnr_r(0.992, 0.631, 1.000),
+        pnr_r(0.968, 1.000, 1.000),
+    ]
+    custom_polygon(pts, 2u64, true).normalized()
+}
+
+/// 35. M3E `Heart`: symmetric rounded heart normalized to `[0, 1] x [0, 1]`.
+pub fn heart() -> RoundedPolygon {
+    let pts: [PointNRound; 4] = [
+        pnr_r(0.500, 0.268, 0.016),
+        pnr_r(0.792, -0.066, 0.958),
+        pnr_r(1.064, 0.276, 1.000),
+        pnr_r(0.501, 0.946, 0.129),
+    ]
+    custom_polygon(pts, 1u64, true).normalized()
 }
 
 // ---------------------------------------------------------------------------
@@ -1700,10 +2144,77 @@ priv fn is_star_shaped(ring: [Pt], n: u64, center: Pt) -> bool {
     true
 }
 
+priv fn ear_clip_indices(
+    ring: [Pt],
+    n: u64,
+    mut idx: [u32],
+    init_m: u64,
+    color: ui.Color,
+    emit_tri: |ui.engine.TriInst| -> (),
+) {
+    let m = init_m
+    let guard: u64 = 0u64
+    let max_guard = n * n + n
+    while m > 3u64 && guard < max_guard {
+        guard += 1u64
+        let clipped = for i in 0u64..m {
+            let i_prev = (i + m - 1u64) % m
+            let i_next = (i + 1u64) % m
+            let a_ix = idx[i_prev].to_u64()
+            let b_ix = idx[i].to_u64()
+            let c_ix = idx[i_next].to_u64()
+            let a = ring[a_ix]
+            let b = ring[b_ix]
+            let c = ring[c_ix]
+            if Pt.cross(Pt.sub(b, a), Pt.sub(c, b)) <= 1.0e-5 { continue }
+
+            let contains = for j in 0u64..m {
+                if j == i_prev || j == i || j == i_next { continue }
+                let p = ring[idx[j].to_u64()]
+                if Pt.dist_sq(p, a) < 1.0e-8 || Pt.dist_sq(p, b) < 1.0e-8 || Pt.dist_sq(p, c) < 1.0e-8 {
+                    continue
+                }
+                if point_in_tri(p, a, b, c) { break true }
+            } else { false }
+            if contains { continue }
+
+            let ab_boundary = ((a_ix + 1u64) % n == b_ix) || ((b_ix + 1u64) % n == a_ix)
+            let bc_boundary = ((b_ix + 1u64) % n == c_ix) || ((c_ix + 1u64) % n == b_ix)
+            let ca_boundary = ((c_ix + 1u64) % n == a_ix) || ((a_ix + 1u64) % n == c_ix)
+            let flags: u32 = (if !ab_boundary { ui.engine.TRI_SHARP_AB } else { 0u32 })
+                | (if !bc_boundary { ui.engine.TRI_SHARP_BC } else { 0u32 })
+                | (if !ca_boundary { ui.engine.TRI_SHARP_CA } else { 0u32 })
+            emit_tri(ui.engine.tri_solid(a.x, a.y, b.x, b.y, c.x, c.y, color, 1.0, ui.engine.NO_CLIP, flags))
+
+            // Remove vertex `i` from `idx[0..m]`.
+            for k in i..(m - 1u64) { idx[k] = idx[k + 1u64] }
+            m -= 1u64
+            break true
+        } else { false }
+        if !clipped { break }
+    }
+    if m == 3u64 {
+        let a_ix = idx[0u64].to_u64()
+        let b_ix = idx[1u64].to_u64()
+        let c_ix = idx[2u64].to_u64()
+        let a = ring[a_ix]
+        let b = ring[b_ix]
+        let c = ring[c_ix]
+        let ab_boundary = ((a_ix + 1u64) % n == b_ix) || ((b_ix + 1u64) % n == a_ix)
+        let bc_boundary = ((b_ix + 1u64) % n == c_ix) || ((c_ix + 1u64) % n == b_ix)
+        let ca_boundary = ((c_ix + 1u64) % n == a_ix) || ((a_ix + 1u64) % n == c_ix)
+        let flags: u32 = (if !ab_boundary { ui.engine.TRI_SHARP_AB } else { 0u32 })
+            | (if !bc_boundary { ui.engine.TRI_SHARP_BC } else { 0u32 })
+            | (if !ca_boundary { ui.engine.TRI_SHARP_CA } else { 0u32 })
+        emit_tri(ui.engine.tri_solid(a.x, a.y, b.x, b.y, c.x, c.y, color, 1.0, ui.engine.NO_CLIP, flags))
+    }
+}
+
 /// Emits filled triangles for a simple ring `ring[0..n]` through `emit_tri`.
 ///
 /// Uses an O(N) symmetric center fan when star-shaped around `center`, and falls back to
-/// ear-clipping for arbitrary concave polygons. Marks interior shared edges with `TRI_SHARP_*`
+/// zero-allocation stack ear-clipping (for `n <= STACK_RING_CAP`) for non-star-shaped concave
+/// polygons such as `Puffy` and `PixelTriangle`. Marks interior shared edges with `TRI_SHARP_*`
 /// for seam-free top-left coverage while keeping outer silhouette edges anti-aliased.
 priv fn triangulate_ring_with(
     ring: [Pt],
@@ -1722,7 +2233,7 @@ priv fn triangulate_ring_with(
     }
     if !(std.f32.is_finite(area2)) || std.f32.abs(area2) < 1.0e-5 { return }
 
-    // Fast path: star-shaped around `center` (all M3E shapes & morphs).
+    // Fast path: star-shaped around `center` (most M3E shapes & morphs).
     let star_ok = if area2 > 0.0 {
         is_star_shaped(ring, n, center)
     } else {
@@ -1756,72 +2267,27 @@ priv fn triangulate_ring_with(
         return
     }
 
-    // Fallback: ear-clipping for arbitrary non-star-shaped concave polygons.
-    let idx = Vec.with_capacity<u64>(n)
-    if area2 > 0.0 {
-        for i in 0u64..n { idx.push(i) }
+    // Fallback: ear-clipping for arbitrary non-star-shaped concave polygons (stack-allocated up to STACK_RING_CAP).
+    if n <= STACK_RING_CAP {
+        let idx_stack: [u32; 2048] = [0u32; 2048]
+        if area2 > 0.0 {
+            for i in 0u64..n { idx_stack[i] = i.to_u32() }
+        } else {
+            for i in 0u64..n { idx_stack[i] = (n - 1u64 - i).to_u32() }
+        }
+        ear_clip_indices(ring, n, mut idx_stack, n, color, emit_tri)
     } else {
-        for i in 0u64..n { idx.push(n - 1u64 - i) }
-    }
-    let guard: u64 = 0u64
-    let max_guard = n * n + n
-    while idx.len() > 3u64 && guard < max_guard {
-        guard += 1u64
-        let m = idx.len()
-        let clipped = for i in 0u64..m {
-            let i_prev = (i + m - 1u64) % m
-            let i_next = (i + 1u64) % m
-            let a_ix = idx[i_prev]
-            let b_ix = idx[i]
-            let c_ix = idx[i_next]
-            let a = ring[a_ix]
-            let b = ring[b_ix]
-            let c = ring[c_ix]
-            if Pt.cross(Pt.sub(b, a), Pt.sub(c, b)) <= 1.0e-5 { continue }
-
-            let contains = for j in 0u64..m {
-                if j == i_prev || j == i || j == i_next { continue }
-                let p = ring[idx[j]]
-                if Pt.dist_sq(p, a) < 1.0e-8 || Pt.dist_sq(p, b) < 1.0e-8 || Pt.dist_sq(p, c) < 1.0e-8 {
-                    continue
-                }
-                if point_in_tri(p, a, b, c) { break true }
-            } else { false }
-            if contains { continue }
-
-            let ab_boundary = ((a_ix + 1u64) % n == b_ix) || ((b_ix + 1u64) % n == a_ix)
-            let bc_boundary = ((b_ix + 1u64) % n == c_ix) || ((c_ix + 1u64) % n == b_ix)
-            let ca_boundary = ((c_ix + 1u64) % n == a_ix) || ((a_ix + 1u64) % n == c_ix)
-            let flags: u32 = (if !ab_boundary { ui.engine.TRI_SHARP_AB } else { 0u32 })
-                | (if !bc_boundary { ui.engine.TRI_SHARP_BC } else { 0u32 })
-                | (if !ca_boundary { ui.engine.TRI_SHARP_CA } else { 0u32 })
-            emit_tri(ui.engine.tri_solid(a.x, a.y, b.x, b.y, c.x, c.y, color, 1.0, ui.engine.NO_CLIP, flags))
-
-            // Remove vertex `i` from `idx`.
-            for k in i..(m - 1u64) { idx[k] = idx[k + 1u64] }
-            let _ = idx.pop() catch { NotFound { .. } => 0u64 }
-            break true
-        } else { false }
-        if !clipped { break }
-    }
-    if idx.len() == 3u64 {
-        let a_ix = idx[0u64]
-        let b_ix = idx[1u64]
-        let c_ix = idx[2u64]
-        let a = ring[a_ix]
-        let b = ring[b_ix]
-        let c = ring[c_ix]
-        let ab_boundary = ((a_ix + 1u64) % n == b_ix) || ((b_ix + 1u64) % n == a_ix)
-        let bc_boundary = ((b_ix + 1u64) % n == c_ix) || ((c_ix + 1u64) % n == b_ix)
-        let ca_boundary = ((c_ix + 1u64) % n == a_ix) || ((a_ix + 1u64) % n == c_ix)
-        let flags: u32 = (if !ab_boundary { ui.engine.TRI_SHARP_AB } else { 0u32 })
-            | (if !bc_boundary { ui.engine.TRI_SHARP_BC } else { 0u32 })
-            | (if !ca_boundary { ui.engine.TRI_SHARP_CA } else { 0u32 })
-        emit_tri(ui.engine.tri_solid(a.x, a.y, b.x, b.y, c.x, c.y, color, 1.0, ui.engine.NO_CLIP, flags))
+        let idx_vec = Vec.with_capacity<u32>(n)
+        if area2 > 0.0 {
+            for i in 0u64..n { idx_vec.push(i.to_u32()) }
+        } else {
+            for i in 0u64..n { idx_vec.push((n - 1u64 - i).to_u32()) }
+        }
+        ear_clip_indices(ring, n, mut idx_vec.items.slice_mut(0u64, n), n, color, emit_tri)
     }
 }
 
-priv fn push_ring_pt(pt: Pt, mut stack: [Pt; 512], mut count: u64, mut spill: Vec<Pt>, mut spilled: bool) {
+priv fn push_ring_pt(pt: Pt, mut stack: [Pt; 2048], mut count: u64, mut spill: Vec<Pt>, mut spilled: bool) {
     if !pt.is_finite() { return }
     if !spilled {
         if count > 0u64 && Pt.dist_sq(stack[count - 1u64], pt) < 1.0e-6 { return }
@@ -1838,6 +2304,7 @@ priv fn push_ring_pt(pt: Pt, mut stack: [Pt; 512], mut count: u64, mut spill: Ve
     }
 }
 
+@budget(max_heap_allocs: 0)
 priv fn cubic_is_degenerate(c: Cubic) -> bool {
     Pt.dist_sq(c.p0, c.p1) < 1.0e-8
         && Pt.dist_sq(c.p0, c.c0) < 1.0e-8
@@ -1845,7 +2312,7 @@ priv fn cubic_is_degenerate(c: Cubic) -> bool {
 }
 
 priv fn finish_ring_with(
-    stack: [Pt; 512],
+    stack: [Pt; 2048],
     count: u64,
     mut spill: Vec<Pt>,
     spilled: bool,
@@ -1881,7 +2348,7 @@ priv fn tessellate_cubics_with(
         return
     }
     let steps = if subdivisions == 0u64 { 1u64 } else { subdivisions }
-    let stack: [Pt; 512] = [Pt.zero(); 512]
+    let stack: [Pt; 2048] = [Pt.zero(); 2048]
     let count: u64 = 0u64
     let spill = Vec.new<Pt>()
     let spilled = false
@@ -1899,11 +2366,171 @@ priv fn tessellate_cubics_with(
     finish_ring_with(stack, count, mut spill, spilled, map_to_rect(center, rect), color, emit_tri)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn stroke_cubic_cost(p0: Pt, c0: Pt, c1: Pt, p1: Pt) -> u64 {
+    let ex = p1.x - 3.0 * c1.x + 3.0 * c0.x - p0.x
+    let ey = p1.y - 3.0 * c1.y + 3.0 * c0.y - p0.y
+    let err = std.f32.sqrt(ex * ex + ey * ey)
+    if !std.f32.is_finite(err) || err <= 5.0 { 1u64 }
+    else if err <= 13.5 { 2u64 }
+    else if err <= 108.0 { 4u64 }
+    else if err <= 864.0 { 8u64 }
+    else { 16u64 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn emit_cubic_as_quad(
+    mut c: ui.canvas.Ctx,
+    p0: Pt,
+    c0: Pt,
+    c1: Pt,
+    p1: Pt,
+    st: ui.canvas.StrokeStyle,
+) {
+    let ctrl = Pt.new(
+        (3.0 * (c0.x + c1.x) - (p0.x + p1.x)) * 0.25,
+        (3.0 * (c0.y + c1.y) - (p0.y + p1.y)) * 0.25,
+    )
+    if !ctrl.is_finite() {
+        c.line(p0.to_canvas(), p1.to_canvas(), st)
+    } else {
+        c.quad_bezier(p0.to_canvas(), ctrl.to_canvas(), p1.to_canvas(), st)
+    }
+}
+
+/// Strokes a closed loop of `n` cubics into `c` mapped to `rect` with zero heap allocations,
+/// zero folded quadratics, and strictly zero dropped strokes (`c.dropped() == 0`).
+///
+/// Requires at least 2 remaining stroke slots (`ui.canvas.CTX_STROKES - c.len() >= 2`) to render
+/// a closed loop without collapsing `grp_p0 == grp_p1` (with 1 remaining slot, a closed loop's
+/// sole grouped span has identical endpoints and is skipped cleanly rather than emitting a folded
+/// quadratic).
+priv fn stroke_loop_with(
+    n: u64,
+    mut c: ui.canvas.Ctx,
+    rect: ui.Rect,
+    st: ui.canvas.StrokeStyle,
+    get_cubic: |u64| -> Cubic,
+) {
+    if n == 0u64 || !(rect.w > 0.0 && rect.h > 0.0) { return }
+    if !std.f32.is_finite(rect.x) || !std.f32.is_finite(rect.y)
+        || !std.f32.is_finite(rect.w) || !std.f32.is_finite(rect.h) {
+        return
+    }
+    let used = c.len()
+    let avail = if used < ui.canvas.CTX_STROKES { ui.canvas.CTX_STROKES - used } else { 0u64 }
+    if avail == 0u64 { return }
+
+    let nondegen: u64 = 0u64
+    let cubic_cost: u64 = 0u64
+    for i in 0u64..n {
+        let cb = get_cubic(i)
+        if !cb.is_finite() || cubic_is_degenerate(cb) { continue }
+        let p0 = map_to_rect(cb.p0, rect)
+        let p1 = map_to_rect(cb.p1, rect)
+        if Pt.dist_sq(p0, p1) < 1.0e-5 { continue }
+        let c0 = map_to_rect(cb.c0, rect)
+        let c1 = map_to_rect(cb.c1, rect)
+        nondegen += 1u64
+        cubic_cost += stroke_cubic_cost(p0, c0, c1, p1)
+    }
+    if nondegen == 0u64 { return }
+
+    if cubic_cost <= avail {
+        for i in 0u64..n {
+            let cb = get_cubic(i)
+            if !cb.is_finite() || cubic_is_degenerate(cb) { continue }
+            let p0 = map_to_rect(cb.p0, rect)
+            let p1 = map_to_rect(cb.p1, rect)
+            if Pt.dist_sq(p0, p1) < 1.0e-5 { continue }
+            let c0 = map_to_rect(cb.c0, rect)
+            let c1 = map_to_rect(cb.c1, rect)
+            c.cubic_bezier(p0.to_canvas(), c0.to_canvas(), c1.to_canvas(), p1.to_canvas(), st)
+        }
+        return
+    }
+
+    if nondegen <= avail {
+        for i in 0u64..n {
+            let cb = get_cubic(i)
+            if !cb.is_finite() || cubic_is_degenerate(cb) { continue }
+            let p0 = map_to_rect(cb.p0, rect)
+            let p1 = map_to_rect(cb.p1, rect)
+            if Pt.dist_sq(p0, p1) < 1.0e-5 { continue }
+            let c0 = map_to_rect(cb.c0, rect)
+            let c1 = map_to_rect(cb.c1, rect)
+            emit_cubic_as_quad(mut c, p0, c0, c1, p1, st)
+        }
+        return
+    }
+
+    // Group consecutive non-degenerate cubics into `avail` closed connected quadratic segments.
+    let g: u64 = 0u64
+    let g_lo: u64 = 0u64
+    let g_hi: u64 = nondegen / avail
+    let g_mid: u64 = g_hi / 2u64
+    let seen: u64 = 0u64
+    let grp_p0 = Pt.zero()
+    let grp_c0 = Pt.zero()
+    let grp_c1 = Pt.zero()
+    let grp_mid = Pt.zero()
+    let grp_p1 = Pt.zero()
+    let grp_count: u64 = 0u64
+
+    for i in 0u64..n {
+        let cb = get_cubic(i)
+        if !cb.is_finite() || cubic_is_degenerate(cb) { continue }
+        let p0 = map_to_rect(cb.p0, rect)
+        let p1 = map_to_rect(cb.p1, rect)
+        if Pt.dist_sq(p0, p1) < 1.0e-5 { continue }
+        let c0 = map_to_rect(cb.c0, rect)
+        let c1 = map_to_rect(cb.c1, rect)
+
+        if seen == g_lo {
+            grp_p0 = p0
+            grp_c0 = c0
+            grp_c1 = c1
+            grp_count = 0u64
+        }
+        if seen == g_mid {
+            grp_mid = if ((g_hi - g_lo) % 2u64) == 1u64 {
+                map_to_rect(cb.eval(0.5), rect)
+            } else {
+                p0
+            }
+        }
+        grp_p1 = p1
+        grp_count += 1u64
+        seen += 1u64
+
+        if seen == g_hi {
+            if grp_count == 1u64 {
+                emit_cubic_as_quad(mut c, grp_p0, grp_c0, grp_c1, grp_p1, st)
+            } else if Pt.dist_sq(grp_p0, grp_p1) >= 1.0e-5 {
+                let ctrl = Pt.new(
+                    2.0 * grp_mid.x - 0.5 * (grp_p0.x + grp_p1.x),
+                    2.0 * grp_mid.y - 0.5 * (grp_p0.y + grp_p1.y),
+                )
+                if !ctrl.is_finite() {
+                    c.line(grp_p0.to_canvas(), grp_p1.to_canvas(), st)
+                } else {
+                    c.quad_bezier(grp_p0.to_canvas(), ctrl.to_canvas(), grp_p1.to_canvas(), st)
+                }
+            }
+            g += 1u64
+            if g >= avail { break }
+            g_lo = (g * nondegen) / avail
+            g_hi = ((g + 1u64) * nondegen) / avail
+            g_mid = (g_lo + g_hi) / 2u64
+        }
+    }
+}
+
 /// Tessellates `p` (assumed normalized in `[0, 1] x [0, 1]`) mapped into `rect`, appending
 /// `ui.engine.TriInst` triangles to `out`.
 ///
 /// Allocates zero heap memory on warm frames when `out` has sufficient capacity and `p` samples
-/// to `<= 512` perimeter vertices (all M3E shapes at `DEFAULT_SUBDIVISIONS`).
+/// to `<= 2048` perimeter vertices (all 35 M3E shapes at `DEFAULT_SUBDIVISIONS`).
 pub fn RoundedPolygon.tessellate_into(
     p: RoundedPolygon,
     rect: ui.Rect,
@@ -1928,23 +2555,19 @@ pub fn RoundedPolygon.emit<Msg>(
     })
 }
 
-/// Strokes the cubic outline of `p` mapped into `rect` onto a `ui.canvas.Ctx` (zero heap allocations).
+/// Strokes the cubic outline of `p` mapped into `rect` onto a `ui.canvas.Ctx`
+/// (zero warm-frame heap allocations, zero dropped strokes).
+///
+/// Callers sharing a canvas should leave at least 2 remaining stroke slots
+/// (`ui.canvas.CTX_STROKES - c.len() >= 2`) so closed loops (such as `Circle`) never collapse
+/// into a single degenerate `p0 == p1` span.
 pub fn RoundedPolygon.stroke(
     p: RoundedPolygon,
     mut c: ui.canvas.Ctx,
     rect: ui.Rect,
     st: ui.canvas.StrokeStyle,
 ) {
-    if !(rect.w > 0.0 && rect.h > 0.0) { return }
-    for i in 0u64..p.cubics.len() {
-        let cb = p.cubics[i]
-        if cubic_is_degenerate(cb) { continue }
-        let p0 = map_to_rect(cb.p0, rect).to_canvas()
-        let c0 = map_to_rect(cb.c0, rect).to_canvas()
-        let c1 = map_to_rect(cb.c1, rect).to_canvas()
-        let p1 = map_to_rect(cb.p1, rect).to_canvas()
-        c.cubic_bezier(p0, c0, c1, p1, st)
-    }
+    stroke_loop_with(p.cubics.len(), mut c, rect, st, |i| p.cubics[i])
 }
 
 priv fn tessellate_morph_with(
@@ -1962,7 +2585,7 @@ priv fn tessellate_morph_with(
         return
     }
     let steps = if subdivisions == 0u64 { 1u64 } else { subdivisions }
-    let stack: [Pt; 512] = [Pt.zero(); 512]
+    let stack: [Pt; 2048] = [Pt.zero(); 2048]
     let count: u64 = 0u64
     let spill = Vec.new<Pt>()
     let spilled = false
@@ -1982,7 +2605,7 @@ priv fn tessellate_morph_with(
 
 /// Tessellates `m` at morph progress `t` mapped into `rect`, appending `ui.engine.TriInst` triangles to `out`.
 ///
-/// Zero heap allocations on warm frames when `out` has capacity and the sampled ring has `<= 512` vertices.
+/// Zero heap allocations on warm frames when `out` has capacity and the sampled ring has `<= 2048` vertices.
 pub fn Morph.tessellate_into(
     m: Morph,
     t: f32,
@@ -2005,7 +2628,12 @@ pub fn Morph.emit<Msg>(
     tessellate_morph_with(m, t, rect, color, DEFAULT_SUBDIVISIONS, |tri| { v.tri(tri) })
 }
 
-/// Strokes the cubic outline of `m` at progress `t` mapped into `rect` onto a `ui.canvas.Ctx`.
+/// Strokes the cubic outline of `m` at progress `t` mapped into `rect` onto a `ui.canvas.Ctx`
+/// (zero warm-frame heap allocations, zero dropped strokes).
+///
+/// Callers sharing a canvas should leave at least 2 remaining stroke slots
+/// (`ui.canvas.CTX_STROKES - c.len() >= 2`) so closed loops never collapse into a single
+/// degenerate `p0 == p1` span.
 pub fn Morph.stroke(
     m: Morph,
     mut c: ui.canvas.Ctx,
@@ -2013,14 +2641,5 @@ pub fn Morph.stroke(
     rect: ui.Rect,
     st: ui.canvas.StrokeStyle,
 ) {
-    if !(rect.w > 0.0 && rect.h > 0.0) { return }
-    for i in 0u64..m.pairs.len() {
-        let cb = m.cubic_at(i, t)
-        if cubic_is_degenerate(cb) { continue }
-        let p0 = map_to_rect(cb.p0, rect).to_canvas()
-        let c0 = map_to_rect(cb.c0, rect).to_canvas()
-        let c1 = map_to_rect(cb.c1, rect).to_canvas()
-        let p1 = map_to_rect(cb.p1, rect).to_canvas()
-        c.cubic_bezier(p0, c0, c1, p1, st)
-    }
+    stroke_loop_with(m.pairs.len(), mut c, rect, st, |i| m.cubic_at(i, t))
 }

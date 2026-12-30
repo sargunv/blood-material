@@ -1,0 +1,146 @@
+/// Material 3 Dividers (Horizontal, Vertical, and RTL-aware Inset) built on Blood `pkg/ui`.
+///
+/// Mirrors `androidx.compose.material3:material3:1.4.0` (`Divider.kt` and `DividerTokens.kt`):
+/// `1.0` pt default thickness, `Theme.colors().outline_variant` default stroke color,
+/// logical `inset_start` / `inset_end` padding that flips automatically under `v.rtl()` for
+/// horizontal dividers (and maps to top/bottom insets for vertical dividers), decorative
+/// accessibility semantics, `Style.transition: .Inherit`, and zero warm-frame heap allocations.
+namespace material
+
+/// Canonical Material 3 divider thickness in logical points (`DividerTokens.Thickness = 1.0.dp`).
+pub const DIVIDER_THICKNESS: f32 = 1.0
+
+/// Visual and inset configuration for `horizontal_divider` and `vertical_divider`.
+@derive(Copy, Eq)
+pub struct DividerStyle {
+    /// Line thickness in logical points (`DIVIDER_THICKNESS` = `1.0` pt default).
+    pub thickness: f32 = DIVIDER_THICKNESS
+    /// Leading inset in logical points (`left` in LTR / `right` in RTL for horizontal; `top` for vertical).
+    pub inset_start: f32 = 0.0
+    /// Trailing inset in logical points (`right` in LTR / `left` in RTL for horizontal; `bottom` for vertical).
+    pub inset_end: f32 = 0.0
+    /// Optional explicit divider color; `.None` resolves to `Theme.colors().outline_variant`.
+    pub color: Option<ui.Color> = .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn divider_clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+/// Sanitizes `thickness`, falling back to `DIVIDER_THICKNESS` (`1.0` pt) when non-finite or `<= 0.0`.
+@budget(max_heap_allocs: 0)
+pub fn resolve_divider_thickness(thickness: f32) -> f32 {
+    if !std.f32.is_finite(thickness) || !(thickness > 0.0) {
+        DIVIDER_THICKNESS
+    } else {
+        thickness
+    }
+}
+
+/// Resolves the divider stroke color against `scheme` (`DividerTokens.Color = OutlineVariant`).
+@budget(max_heap_allocs: 0)
+pub fn resolve_divider_color(
+    scheme: material.color.ColorScheme,
+    color: Option<ui.Color>,
+) -> ui.Color {
+    color ?? scheme.outline_variant
+}
+
+/// Constructs an inset `DividerStyle` with `inset_start` (and optional `inset_end`, default `0.0`).
+@budget(max_heap_allocs: 0)
+pub fn DividerStyle.inset(start: f32, end: f32 = 0.0) -> DividerStyle {
+    DividerStyle {
+        inset_start: divider_clean_nonneg(start)
+        inset_end: divider_clean_nonneg(end)
+    }
+}
+
+/// Constructs a symmetric middle-inset `DividerStyle` (`16.0` pt on both ends by default).
+@budget(max_heap_allocs: 0)
+pub fn DividerStyle.middle_inset(inset: f32 = 16.0) -> DividerStyle {
+    let v = divider_clean_nonneg(inset)
+    DividerStyle { inset_start: v, inset_end: v }
+}
+
+/// Returns `s` with an updated `thickness`.
+@budget(max_heap_allocs: 0)
+pub fn DividerStyle.with_thickness(s: DividerStyle, thickness: f32) -> DividerStyle {
+    DividerStyle { thickness, ..s }
+}
+
+/// Returns `s` with an explicit color override.
+@budget(max_heap_allocs: 0)
+pub fn DividerStyle.with_color(s: DividerStyle, color: ui.Color) -> DividerStyle {
+    DividerStyle { color: .Some(color), ..s }
+}
+
+/// Emits a Material 3 horizontal divider filling the parent's width at `style.thickness`
+/// (`1.0` pt default) in `style.color ?? Theme.colors().outline_variant`.
+///
+/// Flips `inset_start` / `inset_end` horizontally via `v.rtl()`, marks the separator
+/// decorative (`v.decorative()`), keeps `Style.transition: .Inherit`, and performs zero
+/// warm-frame heap allocations.
+pub fn horizontal_divider<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    style: DividerStyle = DividerStyle {},
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let thickness = resolve_divider_thickness(style.thickness)
+    let stroke = resolve_divider_color(c, style.color)
+    let start = divider_clean_nonneg(style.inset_start)
+    let end = divider_clean_nonneg(style.inset_end)
+    let rtl = v.rtl()
+    let pad_left = if rtl { end } else { start }
+    let pad_right = if rtl { start } else { end }
+
+    // Physical `pad_left` / `pad_right` are already RTL-flipped via `v.rtl()`, so lock the
+    // wrapper to `.LeftToRight` to avoid double-reflecting the inner line in `grow_w`.
+    let wrap_st = v.style(ui.Style {
+        direction: .LeftToRight
+        pad: ui.Insets { left: pad_left, top: 0.0, right: pad_right, bottom: 0.0, specified: true }
+        transition: .Inherit
+    })
+    let line_st = v.style(ui.Style {
+        bg: .Some(stroke)
+        corners: .Sharp
+        transition: .Inherit
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: thickness }, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.rect("line", ui.Box { w: .Fill, h: .Fill, style: line_st })
+    }
+}
+
+/// Emits a Material 3 vertical divider filling the parent's height at `style.thickness`
+/// (`1.0` pt default) in `style.color ?? Theme.colors().outline_variant`.
+///
+/// Applies `inset_start` to the top edge and `inset_end` to the bottom edge, marks the
+/// separator decorative (`v.decorative()`), keeps `Style.transition: .Inherit`, and performs
+/// zero warm-frame heap allocations.
+pub fn vertical_divider<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    style: DividerStyle = DividerStyle {},
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let thickness = resolve_divider_thickness(style.thickness)
+    let stroke = resolve_divider_color(c, style.color)
+    let top = divider_clean_nonneg(style.inset_start)
+    let bottom = divider_clean_nonneg(style.inset_end)
+
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: 0.0, top, right: 0.0, bottom, specified: true }
+        transition: .Inherit
+    })
+    let line_st = v.style(ui.Style {
+        bg: .Some(stroke)
+        corners: .Sharp
+        transition: .Inherit
+    })
+    v.col(key, ui.Box { w: .Fixed { pt: thickness }, h: .Fill, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.rect("line", ui.Box { w: .Fill, h: .Fill, style: line_st })
+    }
+}

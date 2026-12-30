@@ -1,0 +1,646 @@
+/// Material 3 Lists (1-, 2-, and 3-line List Items) matching
+/// `androidx.compose.material3:material3:1.4.0` (`ListItem.kt`, `ListTokens.kt`).
+///
+/// Built on `material.Theme`, `material.surface`, `material.typography`, `material.icon`,
+/// and `material.motion` with exact 56 / 72 / 88 pt minimum heights, `16` pt horizontal
+/// padding and leading/trailing gaps, `8` / `12` pt vertical padding, `FastEffects`
+/// background & ink cross-fades on selection, single-state-layer clipped ripples, keyboard
+/// `focus_for`, `Role.Button` + `SELECTABLE`/`SELECTED`/`DISABLED` semantics, RTL-safe
+/// layout, `Style.transition: .Inherit`, and zero warm-frame heap allocations.
+namespace material
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Material 3 List Item Geometry Tokens (`ListTokens.kt` / `ListItem.kt`)
+// ---------------------------------------------------------------------------
+
+/// Minimum height (pt) for a one-line list item (`56.0` pt).
+pub const LIST_ONE_LINE_H: f32 = 56.0
+/// Minimum height (pt) for a two-line list item (`72.0` pt).
+pub const LIST_TWO_LINE_H: f32 = 72.0
+/// Minimum height (pt) for a three-line list item (`88.0` pt).
+pub const LIST_THREE_LINE_H: f32 = 88.0
+
+/// Horizontal start and end padding (`16.0` pt).
+pub const LIST_PAD_X: f32 = 16.0
+/// Vertical top and bottom padding for 1-line and 2-line list items (`8.0` pt).
+pub const LIST_PAD_Y: f32 = 8.0
+/// Vertical top and bottom padding for 3-line list items (`12.0` pt).
+pub const LIST_THREE_LINE_PAD_Y: f32 = 12.0
+/// Spacing between leading/trailing slots and the text column (`16.0` pt).
+pub const LIST_GAP: f32 = 16.0
+/// Leading and trailing Material Symbol optical size (`24.0` pt).
+pub const LIST_ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+/// Divider line thickness when `ListItemSpec.divider` is enabled (`1.0` pt).
+pub const LIST_DIVIDER_THICKNESS: f32 = 1.0
+
+priv const LIST_TEXT_GAP: f32 = 2.0
+priv const LIST_TRAILING_INNER_GAP: f32 = 8.0
+/// Inset (pt) for the internal `focus_for` anchor inside `press_list_item` so `pkg/ui`'s
+/// `+3.5` pt outset keyboard focus ring stays strictly inside `[row.x, row.x + row.w]` ×
+/// `[row.y, row.y + row.h]` and can never be clipped or occluded by adjacent opaque rows.
+priv const LIST_FOCUS_INSET: f32 = 4.0
+priv const LIST_FOCUS_RADIUS: f32 = 4.0
+
+// ---------------------------------------------------------------------------
+// 2. Public Types & Token Resolution
+// ---------------------------------------------------------------------------
+
+/// Material 3 List Item line-count classification (`One` = 56 pt, `Two` = 72 pt, `Three` = 88 pt).
+@derive(Copy, Eq, Hash, Show)
+pub enum ListLines {
+    One
+    Two
+    Three
+}
+
+/// Minimum container height in points for `lines` (`56.0`, `72.0`, or `88.0`).
+@budget(max_heap_allocs: 0)
+pub fn ListLines.min_height(lines: ListLines) -> f32 {
+    match lines {
+        .One => LIST_ONE_LINE_H
+        .Two => LIST_TWO_LINE_H
+        .Three => LIST_THREE_LINE_H
+    }
+}
+
+/// Vertical top/bottom padding in points for `lines` (`8.0` for 1-/2-line, `12.0` for 3-line).
+@budget(max_heap_allocs: 0)
+pub fn ListLines.pad_y(lines: ListLines) -> f32 {
+    match lines {
+        .One | .Two => LIST_PAD_Y
+        .Three => LIST_THREE_LINE_PAD_Y
+    }
+}
+
+/// Configuration for `list_item`, `press_list_item`, `list_item_with`, and `press_list_item_with`.
+@derive(Eq)
+pub struct ListItemSpec {
+    /// Optional overline label rendered above `headline` (`LabelSmall`, `on_surface_variant`).
+    pub overline: str = ""
+    /// Optional supporting text rendered below `headline` (`BodyMedium`, `on_surface_variant`).
+    pub supporting: str = ""
+    /// Optional trailing metadata text (`LabelSmall`, `on_surface_variant`).
+    pub trailing_text: str = ""
+    /// Optional leading 24 pt Material Symbol (`on_surface_variant`).
+    pub leading_icon: Option<material.icon.Icon> = .None
+    /// Optional trailing 24 pt Material Symbol (`on_surface_variant`).
+    pub trailing_icon: Option<material.icon.Icon> = .None
+    /// Forces the 3-line layout (`88.0` pt min height, `12.0` pt top-aligned padding) when
+    /// supporting text spans multiple lines without an overline.
+    pub three_line: bool = false
+    /// Marks the item selectable (`ui.SELECTABLE`) for interactive list rows even when
+    /// `selected` is `false`. Automatically implied whenever `selected` is `true`.
+    pub selectable: bool = false
+    /// Highlights the row in `secondary_container` / `on_secondary_container` with a smooth
+    /// `FastEffects` spring cross-fade.
+    pub selected: bool = false
+    pub disabled: bool = false
+    /// Draws a `1.0` pt `outline_variant` horizontal divider flush at the bottom edge.
+    pub divider: bool = false
+    /// Logical start inset (pt) for the bottom divider (respects LTR and RTL automatically).
+    pub divider_inset: f32 = 0.0
+}
+
+/// Classifies `spec` into `One`, `Two`, or `Three` lines matching Compose `ListItemType`:
+/// - `three_line` or both `overline` & `supporting` -> `Three` (`88` pt)
+/// - either `overline` or `supporting` -> `Two` (`72` pt)
+/// - neither -> `One` (`56` pt)
+@budget(max_heap_allocs: 0)
+pub fn ListItemSpec.lines(spec: ListItemSpec) -> ListLines {
+    let has_over = !spec.overline.is_empty()
+    let has_sup = !spec.supporting.is_empty()
+    if spec.three_line || (has_over && has_sup) {
+        .Three
+    } else if has_over || has_sup {
+        .Two
+    } else {
+        .One
+    }
+}
+
+/// Resolved container, text, icon, and state-layer colors for one list item frame.
+@derive(Eq)
+pub struct ResolvedListColors {
+    pub bg: ui.Color
+    pub headline_fg: ui.Color
+    pub supporting_fg: ui.Color
+    pub icon_fg: ui.Color
+    pub state_layer: ui.Color
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mix_list_color(off: ui.Color, on: ui.Color, t: f32) -> ui.Color {
+    let u = std.num.clamp<f32>(t, 0.0, 1.0)
+    if u <= 0.001 { return off }
+    if u >= 0.999 { return on }
+    if off.a <= 0.0 && on.a > 0.0 {
+        return ui.Color.mix_srgb(on.with_alpha(0.0), on, u)
+    }
+    if on.a <= 0.0 && off.a > 0.0 {
+        return ui.Color.mix_srgb(off, off.with_alpha(0.0), u)
+    }
+    ui.Color.mix_srgb(off, on, u)
+}
+
+/// Resolves list item colors for `spec` under `scheme` at selection blend progress
+/// `sel_t` (`0.0` unselected .. `1.0` selected) with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn ListItemSpec.resolve_colors(
+    spec: ListItemSpec,
+    scheme: material.color.ColorScheme,
+    sel_t: f32,
+) -> ResolvedListColors {
+    if spec.disabled {
+        let dis_fg = material.surface.disabled_content(scheme)
+        let dis_bg = if spec.selected {
+            ui.Color.over_srgb(scheme.surface, scheme.on_surface, material.surface.DISABLED_CONTAINER_ALPHA)
+        } else {
+            scheme.surface
+        }
+        return ResolvedListColors {
+            bg: dis_bg
+            headline_fg: dis_fg
+            supporting_fg: dis_fg
+            icon_fg: dis_fg
+            state_layer: ui.Color.clear()
+        }
+    }
+    let u = std.num.clamp<f32>(sel_t, 0.0, 1.0)
+    ResolvedListColors {
+        bg: mix_list_color(scheme.surface, scheme.secondary_container, u)
+        headline_fg: mix_list_color(scheme.on_surface, scheme.on_secondary_container, u)
+        supporting_fg: mix_list_color(scheme.on_surface_variant, scheme.on_secondary_container, u)
+        icon_fg: mix_list_color(scheme.on_surface_variant, scheme.on_secondary_container, u)
+        state_layer: mix_list_color(scheme.on_surface, scheme.on_secondary_container, u)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn list_clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn list_a11y_flags(selectable: bool, selected: bool, disabled: bool) -> u8 {
+    let dis: u8 = if disabled { ui.DISABLED } else { 0u8 }
+    let sel: u8 = if selectable || selected {
+        if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    } else {
+        0u8
+    }
+    dis | sel
+}
+
+// ---------------------------------------------------------------------------
+// 3. Shared Layout, Selection Spring & Slot Rendering Helpers
+// ---------------------------------------------------------------------------
+
+priv fn sample_list_sel_fx<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    selected: bool,
+    mo: material.motion.MotionScheme,
+) -> f32 {
+    let target: f32 = if selected { 1.0 } else { 0.0 }
+    let fx: f32 = target
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        fx = std.num.clamp<f32>(sv.spring("list_sel_fx", target, mo.token(.FastEffects)), 0.0, 1.0)
+    }
+    fx
+}
+
+priv fn draw_default_leading<Msg>(
+    mut v: ui.View<Msg>,
+    icon: Option<material.icon.Icon>,
+    fg: ui.Color,
+) {
+    match icon {
+        .Some(ic) => material.icon.draw(mut v, "lead_icon", ic, LIST_ICON_SIZE, fg)
+        .None => {}
+    }
+}
+
+priv fn draw_default_trailing<Msg>(
+    mut v: ui.View<Msg>,
+    trailing_text: str,
+    trailing_icon: Option<material.icon.Icon>,
+    text_fg: ui.Color,
+    icon_fg: ui.Color,
+    ty: material.typography.Typography,
+    decorative_text: bool,
+) {
+    let has_txt = !trailing_text.is_empty()
+    let has_ic = trailing_icon is .Some(_)
+    if !has_txt && !has_ic {
+        return
+    }
+    let align: ui.TextAlign = if v.rtl() { .Left } else { .Right }
+    if has_txt && has_ic {
+        let txt_st = v.style(ui.Style {
+            font: ty.get(.LabelSmall).font_aligned(align)
+            text_align: .Some(align)
+            color: .Some(text_fg)
+        })
+        v.row("trailing", ui.Box { w: .Hug, h: .Hug, gap: LIST_TRAILING_INNER_GAP, align: .Center }) { mut v =>
+            if decorative_text { v.decorative() }
+            v.text("trailing_text", trailing_text, txt_st)
+            if decorative_text { v.decorative() }
+            match trailing_icon {
+                .Some(ic) => material.icon.draw(mut v, "trail_icon", ic, LIST_ICON_SIZE, icon_fg)
+                .None => {}
+            }
+        }
+        return
+    }
+    if has_txt {
+        let txt_st = v.style(ui.Style {
+            font: ty.get(.LabelSmall).font_aligned(align)
+            text_align: .Some(align)
+            color: .Some(text_fg)
+        })
+        v.text("trailing_text", trailing_text, txt_st)
+        if decorative_text { v.decorative() }
+        return
+    }
+    match trailing_icon {
+        .Some(ic) => material.icon.draw(mut v, "trail_icon", ic, LIST_ICON_SIZE, icon_fg)
+        .None => {}
+    }
+}
+
+priv fn draw_list_text_column<Msg>(
+    mut v: ui.View<Msg>,
+    headline: str,
+    spec: ListItemSpec,
+    rc: ResolvedListColors,
+    ty: material.typography.Typography,
+    decorative_text: bool,
+) {
+    let align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let has_over = !spec.overline.is_empty()
+    let has_sup = !spec.supporting.is_empty()
+
+    let over_st = if has_over {
+        v.style(ui.Style {
+            font: ty.get(.LabelSmall).font_aligned(align)
+            text_align: .Some(align)
+            color: .Some(rc.supporting_fg)
+        })
+    } else {
+        ui.StyleId.none()
+    }
+    let head_st = v.style(ui.Style {
+        font: ty.get(.BodyLarge).font_aligned(align)
+        text_align: .Some(align)
+        color: .Some(rc.headline_fg)
+    })
+    let sup_st = if has_sup {
+        v.style(ui.Style {
+            font: ty.get(.BodyMedium).font_aligned(align)
+            text_align: .Some(align)
+            color: .Some(rc.supporting_fg)
+        })
+    } else {
+        ui.StyleId.none()
+    }
+
+    v.col("text", ui.Box { w: .Fill, h: .Hug, gap: LIST_TEXT_GAP }) { mut v =>
+        if decorative_text { v.decorative() }
+        if has_over {
+            v.text_box("overline", spec.overline, .Fill, .Hug, over_st)
+            if decorative_text { v.decorative() }
+        }
+        v.text_box("headline", headline, .Fill, .Hug, head_st)
+        if decorative_text { v.decorative() }
+        if has_sup {
+            v.text_box("supporting", spec.supporting, .Fill, .Hug, sup_st)
+            if decorative_text { v.decorative() }
+        }
+    }
+}
+
+priv fn draw_list_divider<Msg>(
+    mut v: ui.View<Msg>,
+    scheme: material.color.ColorScheme,
+    inset: f32,
+) {
+    let clean_inset = list_clean_nonneg(inset)
+    let div_st = v.style(ui.Style { bg: .Some(scheme.outline_variant), transition: .Inherit })
+    if clean_inset > 0.0 {
+        // Placing the start spacer before the Fill rect inside a Row lets `pkg/ui`
+        // automatically mirror the inset to the physical right edge in RTL layouts.
+        v.row("divider_wrap", ui.Box { w: .Fill, h: .Fixed { pt: LIST_DIVIDER_THICKNESS } }) { mut v =>
+            v.decorative()
+            v.spacer("div_inset", .Fixed { pt: clean_inset }, .Fixed { pt: 0.0 })
+            v.rect("divider", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: LIST_DIVIDER_THICKNESS }
+                style: div_st
+            })
+        }
+    } else {
+        v.rect("divider", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: LIST_DIVIDER_THICKNESS }
+            style: div_st
+        })
+        v.decorative()
+    }
+}
+
+priv fn emit_list_interior<Msg>(
+    mut v: ui.View<Msg>,
+    headline: str,
+    spec: ListItemSpec,
+    lines: ListLines,
+    rc: ResolvedListColors,
+    scheme: material.color.ColorScheme,
+    ty: material.typography.Typography,
+    decorative_text: bool,
+    custom_slots: bool,
+    leading: (mut ui.View<Msg>, move ui.Color) -> (),
+    trailing: (mut ui.View<Msg>, move ui.Color) -> (),
+) {
+    let min_h = lines.min_height()
+    let row_min_h = if spec.divider { min_h - LIST_DIVIDER_THICKNESS } else { min_h }
+    let pad_y = lines.pad_y()
+    let row_align: ui.Align = match lines {
+        .Three => .Start
+        .One | .Two => .Center
+    }
+    let row_pad = ui.Insets {
+        left: LIST_PAD_X
+        right: LIST_PAD_X
+        top: pad_y
+        bottom: pad_y
+        specified: true
+    }
+
+    let bg_col: ui.Group = v.open_col("body", ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move bg_col)
+    {
+        let rg: ui.Group = v.open_row("row", ui.Box {
+            w: .Fill
+            h: .Hug
+            min_h: row_min_h
+            gap: LIST_GAP
+            align: row_align
+            pad: row_pad
+        })
+        defer v.end(move rg)
+
+        // 1. Leading slot (if closure emits zero nodes, `Row` adds zero leading gap).
+        if custom_slots {
+            let n0 = v.decl.id.len()
+            leading(mut v, rc.icon_fg)
+            if v.decl.id.len() == n0 {
+                draw_default_leading(mut v, spec.leading_icon, rc.icon_fg)
+            }
+        } else {
+            draw_default_leading(mut v, spec.leading_icon, rc.icon_fg)
+        }
+
+        // 2. Main text column (overline + headline + supporting).
+        draw_list_text_column(mut v, headline, spec, rc, ty, decorative_text)
+
+        // 3. Trailing slot (if closure emits zero nodes, `Row` adds zero trailing gap).
+        if custom_slots {
+            let n0 = v.decl.id.len()
+            trailing(mut v, rc.icon_fg)
+            if v.decl.id.len() == n0 {
+                draw_default_trailing(
+                    mut v, spec.trailing_text, spec.trailing_icon,
+                    rc.supporting_fg, rc.icon_fg, ty, decorative_text,
+                )
+            }
+        } else {
+            draw_default_trailing(
+                mut v, spec.trailing_text, spec.trailing_icon,
+                rc.supporting_fg, rc.icon_fg, ty, decorative_text,
+            )
+        }
+    }
+    if spec.divider {
+        draw_list_divider(mut v, scheme, spec.divider_inset)
+    }
+}
+
+priv fn list_item_impl<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    headline: str,
+    spec: ListItemSpec,
+    custom_slots: bool,
+    leading: (mut ui.View<Msg>, move ui.Color) -> (),
+    trailing: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { Theme } {
+    let scheme = Theme.colors()
+    let mo = Theme.motion()
+    let ty = Theme.typography()
+    let lines = spec.lines()
+    let min_h = lines.min_height()
+    let sel_fx = sample_list_sel_fx(mut v, key, spec.selected, mo)
+    let rc = spec.resolve_colors(scheme, sel_fx)
+
+    let st_id = v.style(ui.Style {
+        bg: .Some(rc.bg)
+        color: .Some(rc.headline_fg)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    })
+    let g: ui.Group = v.open_stack(key, ui.Box {
+        w: .Fill
+        h: .Hug
+        min_h
+        style: st_id
+    })
+    defer v.end(move g)
+    emit_list_interior(
+        mut v, headline, spec, lines, rc, scheme, ty,
+        false, custom_slots, leading, trailing,
+    )
+}
+
+priv fn press_list_item_impl<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    headline: str,
+    spec: ListItemSpec,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+    custom_slots: bool,
+    leading: (mut ui.View<Msg>, move ui.Color) -> (),
+    trailing: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { Theme } {
+    let scheme = Theme.colors()
+    let mo = Theme.motion()
+    let ty = Theme.typography()
+    let lines = spec.lines()
+    let min_h = lines.min_height()
+    let id = v.scope_id().child(key)
+    let sel_fx = sample_list_sel_fx(mut v, key, spec.selected, mo)
+    let rc = spec.resolve_colors(scheme, sel_fx)
+    let eff_press = if spec.disabled {
+        material.surface.Press { seq: press.seq }
+    } else {
+        press
+    }
+    let ripple = material.surface.sample_ripple(mut v, key, eff_press)
+    let flags = list_a11y_flags(spec.selectable, spec.selected, spec.disabled)
+
+    if spec.disabled {
+        let dis_st = v.style(ui.Style {
+            bg: .Some(rc.bg)
+            hover_bg: .None
+            pressed_bg: .None
+            color: .Some(rc.headline_fg)
+            pad: ui.Insets.zero()
+            clip_children: true
+            transition: .Inherit
+        })
+        {
+            let g: ui.Group = v.open_stack(key, ui.Box {
+                w: .Fill
+                h: .Hug
+                min_h
+                style: dis_st
+            })
+            defer v.end(move g)
+            emit_list_interior(
+                mut v, headline, spec, lines, rc, scheme, ty,
+                true, custom_slots, leading, trailing,
+            )
+        }
+        v.on_click(on_action(.Activate(move action)))
+        v.describe_label(headline)
+        v.describe(flags, "")
+        return
+    }
+
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(rc.bg), .Some(rc.bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let box_st = v.style(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(rc.headline_fg)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    })
+    let focus_wrap_st = v.style(ui.Style {
+        pad: ui.Insets.all(LIST_FOCUS_INSET)
+        transition: .Inherit
+    })
+    let focus_anchor_st = v.style(ui.Style {
+        bg: .None
+        radius: LIST_FOCUS_RADIUS
+        corners: .Rounded
+        transition: .Inherit
+        focus_for: id
+    })
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fill
+            h: .Hug
+            min_h
+            style: box_st
+        })
+        defer v.end(move g)
+        material.surface.paint_ripple(mut v, id, press, ripple, rc.state_layer)
+        emit_list_interior(
+            mut v, headline, spec, lines, rc, scheme, ty,
+            true, custom_slots, leading, trailing,
+        )
+        v.stack("focus_wrap", ui.Box { w: .Fill, h: .Fill, style: focus_wrap_st }) { mut v =>
+            v.decorative()
+            v.rect("focus_anchor", ui.Box { w: .Fill, h: .Fill, style: focus_anchor_st })
+            v.decorative()
+        }
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    v.describe_label(headline)
+    if flags != 0u8 { v.describe(flags, "") }
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Public Entrypoints
+// ---------------------------------------------------------------------------
+
+/// Emits a static Material 3 List Item (1-, 2-, or 3-line) with exact M3 1.4.0 typography,
+/// spacing, `FastEffects` selection cross-fade, RTL-safe layout, and optional bottom divider.
+pub fn list_item<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    headline: str,
+    spec: ListItemSpec,
+) needs { Theme } {
+    list_item_impl(mut v, key, headline, spec, false, { mut _v, move _fg => }, { mut _v, move _fg => })
+}
+
+/// Emits a static Material 3 List Item with custom `leading` and `trailing` slot closures
+/// (e.g., to embed an interactive `material.switch`, `material.checkbox`, `material.radio_button`,
+/// avatar, or badge cleanly).
+///
+/// Leaving a slot closure empty (`{ mut _v, move _fg => }`) falls back to `spec.leading_icon`
+/// / `spec.trailing_text` + `spec.trailing_icon` and emits zero extra spacing when unused.
+pub fn list_item_with<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    headline: str,
+    spec: ListItemSpec,
+    leading: (mut ui.View<Msg>, move ui.Color) -> (),
+    trailing: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { Theme } {
+    list_item_impl(mut v, key, headline, spec, true, leading, trailing)
+}
+
+/// Emits an interactive clickable Material 3 List Item with single-state-layer clipped
+/// circular ripple, keyboard `focus_for: id`, `Role.Button` + `SELECTABLE`/`SELECTED` +
+/// `DISABLED` semantics, smooth `FastEffects` selection cross-fade, RTL-safe layout, and
+/// zero warm-frame heap allocations.
+pub fn press_list_item<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    headline: str,
+    spec: ListItemSpec,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    press_list_item_impl(
+        mut v, key, headline, spec, press, on_action, move action,
+        false, { mut _v, move _fg => }, { mut _v, move _fg => },
+    )
+}
+
+/// Emits an interactive clickable Material 3 List Item with custom `leading` and `trailing`
+/// decorative slot closures (such as avatars, badges, or custom indicators).
+///
+/// For rows embedding independently focusable controls (`Switch`, `Checkbox`, `Radio`),
+/// prefer `list_item_with` so the embedded control owns its own ARIA role and focus ring.
+pub fn press_list_item_with<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    headline: str,
+    spec: ListItemSpec,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+    leading: (mut ui.View<Msg>, move ui.Color) -> (),
+    trailing: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { Theme } {
+    press_list_item_impl(
+        mut v, key, headline, spec, press, on_action, move action,
+        true, leading, trailing,
+    )
+}

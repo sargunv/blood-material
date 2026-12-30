@@ -16,7 +16,7 @@ priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
     }
 }
 
-test "all 10 showcase pages pass strict layout lint at Desktop, Compact, and 320px viewports" {
+test "all 11 showcase pages pass strict layout lint and 320px bounding-box containment" {
     let pages = Page.all()
     let s = Model.new()
     let sh = ui.FakeShell {}
@@ -39,7 +39,7 @@ test "all 10 showcase pages pass strict layout lint at Desktop, Compact, and 320
         assert findings.len() == 0
     }
 
-    // Narrow 320x728 viewport: ALL 10 pages pass strict layout lint AND keep every interactive
+    // Narrow 320x728 viewport: ALL 11 pages pass strict layout lint AND keep every interactive
     // control strictly contained inside the 320 pt viewport width!
     for p in pages {
         let s_320 = Model.new()
@@ -343,7 +343,7 @@ test "page switch resets scroll offset, 840x700 docked hides theme_pill, 680x320
     assert t1280.w >= 360.0
     assert lint_viewport(w_1280, 1280.0, 800.0, true).len() == 0
 
-    // 3. Short-height 680x320 viewport keeps all 7 rail destinations scrollable AND responds to '1'..'7' shortcuts!
+    // 3. Short-height 680x320 viewport keeps all 11 rail destinations scrollable AND responds to '1'..'0'/'c' shortcuts!
     let s3 = Model.new()
     let w3 = ui.Scene.open<Msg>(2048, 680.0, 320.0)
     let _ = w3.step_with(s3, mut sh, ui.OutlineText {}, draw)
@@ -384,7 +384,7 @@ test "page switch resets scroll offset, 840x700 docked hides theme_pill, 680x320
 test "Batch 3 showcase pages (Actions & FABs, Progress, Selection) interact cleanly via shortcuts and controls" {
     let s = Model.new()
     let sh = ui.FakeShell {}
-    let w = ui.Scene.open<Msg>(2048, 1280.0, 1500.0)
+    let w = ui.Scene.open<Msg>(2048, 1280.0, 2000.0)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     let main = ui.key("scaffold").child("shell").child("main")
 
@@ -439,6 +439,101 @@ test "Batch 3 showcase pages (Actions & FABs, Progress, Selection) interact clea
     assert s.sel_checks[0] && s.sel_checks[1] && s.sel_checks[2]
     w.input_with(mut s, .Activate { id: sel_p.child("rd_card").child("rdc").child("rd_2") }, draw, on)
     assert s.sel_radio == 2u64
+}
+
+test "Batch 4 showcase (35 Shapes, Segmented Buttons, Cards, Badges, Dividers, Lists, Chips) interacts and focuses cleanly" {
+    let s = Model.new()
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 2000.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let shell = ui.key("scaffold").child("shell")
+    let main = shell.child("main")
+
+    // 1. Motion & Shapes exposes all 35 presets (0..34) and morphs to Heart (#34).
+    w.input_with(mut s, .Key { key: .Char { ch: '4' } }, draw, on)
+    assert s.page is .MotionShapes
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let ms_p = main.child("body_motion_shapes").child("page_motion_shapes")
+    let sh34 = ms_p.child("morph_card").child("morph_col").child("morph_row").child("preset_wrap").child("presets_grid").child("sh_34")
+    assert w.slab.v.decl.find(sh34) is .Some(_)
+    w.input_with(mut s, .Activate { id: sh34 }, draw, on)
+    assert s.active_shape_index() == 34u64
+
+    // 2. Actions & FABs Segmented Buttons (Single & Multi-Select) + unclipped focus ring
+    //    (including Daily focused right beside opaque selected Weekly -> zero sibling occlusion!).
+    w.input_with(mut s, .Key { key: .Char { ch: '8' } }, draw, on)
+    assert s.page is .Actions
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let act_p = main.child("body_actions").child("page_actions")
+    let seg_s = act_p.child("seg_card").child("sgc").child("seg_single_sec").child("seg_single")
+    let seg_s0 = material.segmented_button_item_id(seg_s, 0u64)
+    let seg_s2 = material.segmented_button_item_id(seg_s, 2u64)
+    assert s.seg_single == 1u64
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, seg_s0)
+    w.input_with(mut s, .Activate { id: seg_s2 }, draw, on)
+    assert s.seg_single == 2u64
+    let seg_m = act_p.child("seg_card").child("sgc").child("seg_multi_sec").child("seg_multi")
+    let seg_m1 = material.segmented_button_item_id(seg_m, 1u64)
+    w.input_with(mut s, .Activate { id: seg_m1 }, draw, on)
+    assert s.seg_multi[1]
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, seg_s2)
+
+    // 3. Containment & Chips page via 'c' shortcut: Cards, Badges, Lists, Filter & Input Chips + focus rings!
+    w.input_with(mut s, .Key { key: .Char { ch: 'c' } }, draw, on)
+    assert s.page is .Containment
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert lint_viewport(w, 1280.0, 2000.0, true).len() == 0
+    let cp = main.child("body_containment").child("page_containment")
+
+    let c_press = cp.child("cards_sec").child("cc").child("cards_int_grid").child("c_press")
+    w.input_with(mut s, .Activate { id: c_press }, draw, on)
+    assert s.card_taps == 1u64
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, c_press)
+
+    let b_cap = cp.child("badges_sec").child("bc").child("badge_ctrls").child("b_cap")
+    w.input_with(mut s, .Activate { id: b_cap }, draw, on)
+    assert s.badge_count == 1200u64
+    // Verify 999+ badge pill does not intersect adjacent vertical divider vd_2 at 1280, 717, and 320 px!
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let b_row = cp.child("badges_sec").child("bc").child("badge_row")
+    let cnt_badge_id = b_row.child("bb_cnt").child("badge_layer").child("pin").child("offset").child("badge")
+    let vd2_id = b_row.child("vd_2")
+    let .Some(b1280) = rect_of(w.slab.shown, cnt_badge_id) else { assert false; return }
+    let .Some(vd1280) = rect_of(w.slab.shown, vd2_id) else { assert false; return }
+    assert b1280.x + b1280.w < vd1280.x - 1.0
+    for vw in [717.0f32, 320.0f32] {
+        let wb = ui.Scene.open<Msg>(4096, vw, 1200.0)
+        wb.prefer(.Instant)
+        let _ = wb.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let .Some(br) = rect_of(wb.slab.shown, cnt_badge_id) else { assert false; return }
+        let .Some(vdr) = rect_of(wb.slab.shown, vd2_id) else { assert false; return }
+        assert br.x + br.w < vdr.x - 1.0
+    }
+
+    let li_1 = cp.child("lists_sec").child("lc").child("list_box").child("body").child("rows").child("li_1")
+    let li_2 = cp.child("lists_sec").child("lc").child("list_box").child("body").child("rows").child("li_2")
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, li_1)
+    w.input_with(mut s, .Activate { id: li_2 }, draw, on)
+    assert s.list_selected == 1u64
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, li_2)
+
+    let cf_1 = cp.child("chips_sec").child("chc").child("ch_filter").child("r").child("cf_1")
+    let cf1_before = s.filter_chips[1]
+    w.input_with(mut s, .Activate { id: cf_1 }, draw, on)
+    assert s.filter_chips[1] == !cf1_before
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, cf_1)
+
+    let ci_0 = cp.child("chips_sec").child("chc").child("ch_input").child("r").child("ci_0")
+    let ci0_sel_before = s.input_selected[0]
+    w.input_with(mut s, .Activate { id: material.input_chip_select_id(ci_0) }, draw, on)
+    assert s.input_selected[0] == !ci0_sel_before
+    w.input_with(mut s, .Activate { id: material.input_chip_dismiss_id(ci_0) }, draw, on)
+    assert !s.input_visible[0]
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let restore = cp.child("chips_sec").child("chc").child("ch_input").child("ih").child("ci_restore")
+    w.input_with(mut s, .Activate { id: restore }, draw, on)
+    assert s.input_visible[0]
 }
 
 test "rapid Progress Animate -> Pause -> Animate, 20 Hz ticks, and 1750 ms hitches track true wall-clock time" {
@@ -532,8 +627,11 @@ priv fn assert_focus_ring_unclipped(
     w.invalidate()
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert w.slab.shown.focus_anchor != ui.NO_NODE
-    let found = false
-    for q in sh.core.fb.quads.view_of() {
+    let ring_idx: Option<u64> = .None
+    let ring_r = ui.Rect.zero()
+    let quads = sh.core.fb.quads.view_of()
+    for i in 0u64..quads.len() {
+        let q = quads[i]
         let b = std.simd.f16x4.to_array(q.border)
         let f = std.simd.f16x4.to_array(q.fill)
         let ink = std.simd.f16x4.to_array(q.second_ink)
@@ -548,11 +646,36 @@ priv fn assert_focus_ring_unclipped(
                 assert r[0] >= cl[0] - 0.5 && r[1] >= cl[1] - 0.5
                 assert r[0] + r[2] <= cl[0] + cl[2] + 0.5 && r[1] + r[3] <= cl[1] + cl[3] + 0.5
             }
-            found = true
+            ring_idx = .Some(i)
+            ring_r = ui.Rect.new(r[0], r[1], r[2], r[3])
             break
         }
     }
-    assert found
+    let .Some(ri) = ring_idx else { assert false; return }
+    // Verify no subsequent opaque filled quad paints over the focus ring's 1.5 pt border perimeter
+    // (catches sibling occlusion such as an adjacent opaque list row painting over a bottom ring edge).
+    let rx0 = ring_r.x
+    let ry0 = ring_r.y
+    let rx1 = ring_r.x + ring_r.w
+    let ry1 = ring_r.y + ring_r.h
+    let bw: f32 = 1.5
+    for j in (ri + 1u64)..quads.len() {
+        let q = quads[j]
+        let f = std.simd.f16x4.to_array(q.fill)
+        let sh_a = std.simd.f16x4.to_array(q.shadow)[3].to_f32()
+        if f[3].to_f32() >= 0.5 && sh_a < 0.01 {
+            let qr = std.simd.f32x4.to_array(q.rect)
+            let qx0 = qr[0]
+            let qy0 = qr[1]
+            let qx1 = qr[0] + qr[2]
+            let qy1 = qr[1] + qr[3]
+            let hits_top = qx0 < rx1 - 0.5 && qx1 > rx0 + 0.5 && qy0 < ry0 + bw - 0.2 && qy1 > ry0 + 0.2
+            let hits_bot = qx0 < rx1 - 0.5 && qx1 > rx0 + 0.5 && qy0 < ry1 - 0.2 && qy1 > ry1 - bw + 0.2
+            let hits_left = qy0 < ry1 - 0.5 && qy1 > ry0 + 0.5 && qx0 < rx0 + bw - 0.2 && qx1 > rx0 + 0.2
+            let hits_right = qy0 < ry1 - 0.5 && qy1 > ry0 + 0.5 && qx0 < rx1 - 0.2 && qx1 > rx1 - bw + 0.2
+            assert !(hits_top || hits_bot || hits_left || hits_right)
+        }
+    }
 }
 
 priv fn find_focus_ring_red(quads: [ui.engine.QuadInst]) -> Option<f32> {
@@ -660,4 +783,35 @@ test "Wasm surface syncs Light/Dark focus ring polarity immediately and binds fo
     w.invalidate()
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("main").child("body_selection").child("page_selection").child("sw_card").child("swc").child("sw_row_0"))
+
+    // Adjacent Containment list rows (li_1 & li_2): zero sibling occlusion on Desktop 1280x1400,
+    // Compact 320x728 (scrolled to Lists), and Short 680x250 (scrolled to Lists)!
+    s.page = .Containment
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let c_rows = shell.child("main").child("body_containment").child("page_containment").child("lists_sec").child("lc").child("list_box").child("body").child("rows")
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, c_rows.child("li_1"))
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, c_rows.child("li_2"))
+
+    let s320c = Model.new()
+    s320c.page = .Containment
+    let w320c = ui.Scene.open<Msg>(4096, 320.0, 728.0)
+    w320c.prefer(.Instant)
+    let _ = w320c.step_with(s320c, mut sh, ui.OutlineText {}, draw)
+    let .Some(r_li1_320) = rect_of(w320c.slab.shown, c_rows.child("li_1")) else { assert false; return }
+    w320c.input_with(mut s320c, ui.Input.Wheel { x: 160.0, y: 320.0, dy: r_li1_320.y - 120.0 }, draw, on)
+    let _ = w320c.step_with(s320c, mut sh, ui.OutlineText {}, draw)
+    assert_focus_ring_unclipped(mut w320c, mut s320c, mut sh, 320.0, 728.0, c_rows.child("li_1"))
+    assert_focus_ring_unclipped(mut w320c, mut s320c, mut sh, 320.0, 728.0, c_rows.child("li_2"))
+
+    let s680c = Model.new()
+    s680c.page = .Containment
+    let w680c = ui.Scene.open<Msg>(4096, 680.0, 250.0)
+    w680c.prefer(.Instant)
+    let _ = w680c.step_with(s680c, mut sh, ui.OutlineText {}, draw)
+    let .Some(r_li1_680) = rect_of(w680c.slab.shown, c_rows.child("li_1")) else { assert false; return }
+    w680c.input_with(mut s680c, ui.Input.Wheel { x: 380.0, y: 140.0, dy: r_li1_680.y - 80.0 }, draw, on)
+    let _ = w680c.step_with(s680c, mut sh, ui.OutlineText {}, draw)
+    assert_focus_ring_unclipped(mut w680c, mut s680c, mut sh, 680.0, 250.0, c_rows.child("li_1"))
+    assert_focus_ring_unclipped(mut w680c, mut s680c, mut sh, 680.0, 250.0, c_rows.child("li_2"))
 }

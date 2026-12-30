@@ -1,0 +1,996 @@
+namespace material.chip_tests
+
+@derive(Copy, Eq)
+enum Action {
+    Assist { tag: u64 }
+    Filter { tag: u64 }
+    Input { tag: u64, ev: material.InputChipEvent }
+    Suggest { tag: u64 }
+    Disabled
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Direct(Action)
+    Interact(material.surface.PressAction<Action>)
+    InputChip(material.surface.PressAction<material.InputChipEvent>)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+fn wrap_input_chip(move act: material.surface.PressAction<material.InputChipEvent>) -> Msg {
+    .InputChip(move act)
+}
+
+struct Harness {
+    dark: bool = true
+    filter_flat: bool = false
+    filter_elev: bool = true
+    filter_icon: bool = false
+    filter_press: bool = false
+    input_sel: bool = false
+    input_press_sel: bool = false
+    assist_hits: u64 = 0u64
+    suggest_hits: u64 = 0u64
+    dismiss_hits: u64 = 0u64
+    disabled_hits: u64 = 0u64
+    last_tag: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+fn total_stroke_len(strokes: Vec<ui.engine.StrokeInst>) -> f32 {
+    let sum: f32 = 0.0
+    for st in strokes {
+        sum += std.simd.f32x4.to_array(st.end_w)[3u64]
+    }
+    sum
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        v.row("assist", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            material.assist_chip(
+                mut v, "a_flat", "Add event",
+                material.ChipStyle { icon: .Some(.Add) },
+                .Direct(.Assist { tag: 1u64 }),
+            )
+            material.assist_chip(
+                mut v, "a_elev", "Elevated",
+                material.ChipStyle { elevated: true, icon: .Some(.Sparkles) },
+                .Direct(.Assist { tag: 2u64 }),
+            )
+            material.press_assist_chip(
+                mut v, "a_press", "Press assist",
+                material.ChipStyle { icon: .Some(.Star) },
+                s.press, wrap_interact, .Assist { tag: 3u64 },
+            )
+            material.assist_chip(
+                mut v, "a_compact", "Dense",
+                material.ChipStyle { min_touch_target: false },
+                .Direct(.Assist { tag: 4u64 }),
+            )
+            material.assist_chip(
+                mut v, "a_dis_flat", "Locked flat",
+                material.ChipStyle { disabled: true, icon: .Some(.Info) },
+                .Direct(.Disabled),
+            )
+            material.assist_chip(
+                mut v, "a_dis_elev", "Locked elev",
+                material.ChipStyle { elevated: true, disabled: true },
+                .Direct(.Disabled),
+            )
+        }
+        v.row("filter", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            material.filter_chip(
+                mut v, "f_flat", "Recent", s.filter_flat,
+                material.FilterChipStyle {},
+                .Direct(.Filter { tag: 1u64 }),
+            )
+            material.filter_chip(
+                mut v, "f_elev", "Featured", s.filter_elev,
+                material.FilterChipStyle { elevated: true },
+                .Direct(.Filter { tag: 2u64 }),
+            )
+            material.filter_chip(
+                mut v, "f_icon", "Starred", s.filter_icon,
+                material.FilterChipStyle { icon: .Some(.Star) },
+                .Direct(.Filter { tag: 3u64 }),
+            )
+            material.press_filter_chip(
+                mut v, "f_press", "Active", s.filter_press,
+                material.FilterChipStyle {},
+                s.press, wrap_interact, .Filter { tag: 4u64 },
+            )
+            material.filter_chip(
+                mut v, "f_nochk", "Plain", true,
+                material.FilterChipStyle { show_checkmark: false },
+                .Direct(.Filter { tag: 5u64 }),
+            )
+            material.filter_chip(
+                mut v, "f_dis_on", "Fixed on", true,
+                material.FilterChipStyle { disabled: true },
+                .Direct(.Disabled),
+            )
+            material.filter_chip(
+                mut v, "f_dis_off", "Fixed off", false,
+                material.FilterChipStyle { disabled: true },
+                .Direct(.Disabled),
+            )
+        }
+        v.row("input", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            material.input_chip(
+                mut v, "i_stateless", "Design",
+                material.InputChipStyle { icon: .Some(.Palette), selected: s.input_sel },
+                { ev => .Direct(.Input { tag: 1u64, ev }) },
+                "Remove Design",
+            )
+            material.press_input_chip(
+                mut v, "i_press", "Motion",
+                material.InputChipStyle { icon: .Some(.Motion), selected: s.input_press_sel },
+                s.press, wrap_input_chip,
+                "Remove Motion",
+            )
+            material.input_chip(
+                mut v, "i_nodismiss", "Pinned",
+                material.InputChipStyle { selected: true, dismissible: false },
+                { ev => .Direct(.Input { tag: 3u64, ev }) },
+            )
+            material.press_input_chip_with(
+                mut v, "i_dis", "Locked tag",
+                material.InputChipStyle { selected: false, disabled: true },
+                s.press, wrap_interact,
+                .Disabled, .Disabled,
+                "Remove Locked tag",
+            )
+        }
+        v.row("suggest", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            material.suggestion_chip(
+                mut v, "s_flat", "Reply now",
+                material.ChipStyle {},
+                .Direct(.Suggest { tag: 1u64 }),
+            )
+            material.suggestion_chip(
+                mut v, "s_elev", "Smart reply",
+                material.ChipStyle { elevated: true, icon: .Some(.Sparkles) },
+                .Direct(.Suggest { tag: 2u64 }),
+            )
+            material.press_suggestion_chip(
+                mut v, "s_press", "Try this",
+                material.ChipStyle {},
+                s.press, wrap_interact, .Suggest { tag: 3u64 },
+            )
+            material.suggestion_chip(
+                mut v, "s_dis", "Unavailable",
+                material.ChipStyle { disabled: true },
+                .Direct(.Disabled),
+            )
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_action(mut s: Harness, action: Action) {
+    match action {
+        .Assist { tag } => {
+            s.assist_hits += 1u64
+            s.last_tag = tag
+        }
+        .Filter { tag } => {
+            if tag == 1u64 { s.filter_flat = !s.filter_flat }
+            if tag == 2u64 { s.filter_elev = !s.filter_elev }
+            if tag == 3u64 { s.filter_icon = !s.filter_icon }
+            if tag == 4u64 { s.filter_press = !s.filter_press }
+            s.last_tag = tag
+        }
+        .Input { tag, ev } => {
+            match ev {
+                .Select => {
+                    if tag == 1u64 { s.input_sel = !s.input_sel }
+                    if tag == 2u64 { s.input_press_sel = !s.input_press_sel }
+                }
+                .Dismiss => {
+                    s.dismiss_hits += 1u64
+                }
+            }
+            s.last_tag = tag
+        }
+        .Suggest { tag } => {
+            s.suggest_hits += 1u64
+            s.last_tag = tag
+        }
+        .Disabled => {
+            s.disabled_hits += 1u64
+        }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(action) => apply_action(mut s, action)
+        .Interact(pa) => {
+            if s.press.route(move pa) is .Some(action) {
+                apply_action(mut s, action)
+            }
+        }
+        .InputChip(pa) => {
+            if s.press.route(move pa) is .Some(ev) {
+                apply_action(mut s, .Input { tag: 2u64, ev })
+            }
+        }
+    }
+    move cmds
+}
+
+test "M3 1.4.0 chip geometry tokens and shape resolution match spec" {
+    assert material.CHIP_HEIGHT == 32.0
+    assert material.CHIP_ICON_SIZE == 18.0
+    assert material.CHIP_BORDER_W == 1.0
+    assert material.CHIP_PAD_X == 16.0
+    assert material.CHIP_ICON_PAD_X == 8.0
+    assert material.CHIP_ICON_GAP == 8.0
+    assert material.CHIP_DISMISS_BTN_SIZE == 24.0
+    assert material.CHIP_DISMISS_HIT_W == 34.0
+    assert material.chip_radius() == 8.0
+
+    let custom = material.shape.Shapes {
+        small: material.shape.Shape.rounded(10.0)
+        ..material.shape.Shapes.baseline()
+    }
+    assert material.chip_radius_for(custom) == 10.0
+}
+
+test "all 4 chip families lay out cleanly with exact M3 tokens and zero strict lint findings in dark and light themes" {
+    for dark in [true, false] {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(1024, 1100.0, 420.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 1100.0, 420.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let scheme = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let root = ui.key("root")
+
+        // Visual height 32 pt inside 48 pt vertical touch wrapper; opt-out uses exact 32 pt.
+        let a_flat = root.child("assist").child("a_flat")
+        let .Some(af_hit) = rect_of(w.slab.shown, a_flat) else { assert false; return }
+        let .Some(af_pill) = rect_of(w.slab.shown, a_flat.child("pill")) else { assert false; return }
+        assert af_hit.h == 48.0 && af_hit.w >= 48.0
+        assert af_pill.h == 32.0
+        assert af_pill.y == af_hit.y + 8.0
+
+        let a_compact = root.child("assist").child("a_compact")
+        let .Some(ac_r) = rect_of(w.slab.shown, a_compact) else { assert false; return }
+        assert ac_r.h == 32.0
+        assert w.slab.shown.find(a_compact.child("pill")) is .None
+
+        // Assist flat tokens: transparent bg, on_surface label, 1 pt outline_variant border, 8 pt radius, Inherit transition.
+        let .Some(af_ix) = w.slab.shown.find(a_flat.child("pill")) else { assert false; return }
+        assert w.slab.shown.style[af_ix].bg == .Some(ui.Color.clear())
+        assert w.slab.shown.style[af_ix].color == .Some(scheme.on_surface)
+        assert w.slab.shown.style[af_ix].border == .Some(scheme.outline_variant)
+        assert w.slab.shown.style[af_ix].border_w == 1.0
+        assert w.slab.shown.style[af_ix].radius == 8.0
+        assert w.slab.shown.style[af_ix].corners == ui.CornerShape.Rounded
+        assert w.slab.shown.style[af_ix].transition is .Inherit
+
+        // Assist elevated tokens: surface_container_low bg, 0 pt border, key+ambient shadow nodes.
+        let a_elev = root.child("assist").child("a_elev")
+        let .Some(ae_amb) = w.slab.shown.find(a_elev.child("pill")) else { assert false; return }
+        let .Some(ae_face) = w.slab.shown.find(a_elev.child("pill").child("face")) else { assert false; return }
+        assert w.slab.shown.style[ae_amb].shadow_alpha > 0.0
+        assert w.slab.shown.style[ae_face].bg == .Some(scheme.surface_container_low)
+        assert w.slab.shown.style[ae_face].border_w == 0.0
+        assert w.slab.shown.style[ae_face].shadow_alpha > 0.0
+        assert w.slab.shown.style[ae_face].transition is .Inherit
+
+        // Filter unselected flat vs selected elevated tokens.
+        let f_flat = root.child("filter").child("f_flat")
+        let .Some(ff_ix) = w.slab.shown.find(f_flat.child("pill")) else { assert false; return }
+        assert w.slab.shown.style[ff_ix].bg == .Some(ui.Color.clear())
+        assert w.slab.shown.style[ff_ix].color == .Some(scheme.on_surface_variant)
+        assert w.slab.shown.style[ff_ix].border == .Some(scheme.outline_variant)
+        assert w.slab.shown.style[ff_ix].border_w == 1.0
+
+        let f_elev = root.child("filter").child("f_elev")
+        let .Some(fe_face) = w.slab.shown.find(f_elev.child("pill").child("face")) else { assert false; return }
+        assert w.slab.shown.style[fe_face].bg == .Some(scheme.secondary_container)
+        assert w.slab.shown.style[fe_face].color == .Some(scheme.on_secondary_container)
+        assert w.slab.shown.style[fe_face].border_w == 0.0
+
+        // Suggestion flat tokens: transparent bg, on_surface_variant label, 1 pt outline_variant border.
+        let s_flat = root.child("suggest").child("s_flat")
+        let .Some(sf_ix) = w.slab.shown.find(s_flat.child("pill")) else { assert false; return }
+        assert w.slab.shown.style[sf_ix].bg == .Some(ui.Color.clear())
+        assert w.slab.shown.style[sf_ix].color == .Some(scheme.on_surface_variant)
+        assert w.slab.shown.style[sf_ix].border == .Some(scheme.outline_variant)
+        assert w.slab.shown.style[sf_ix].border_w == 1.0
+
+        // Disabled tokens: 0.12 container (elevated or selected), 0.12 outline (flat unselected), 0.38 content.
+        let dis_c = material.surface.disabled_container(scheme)
+        let dis_fg = material.surface.disabled_content(scheme)
+        let .Some(adf_ix) = w.slab.shown.find(root.child("assist").child("a_dis_flat").child("pill")) else { assert false; return }
+        assert w.slab.shown.style[adf_ix].bg == .Some(ui.Color.clear())
+        assert w.slab.shown.style[adf_ix].border == .Some(dis_c)
+        assert w.slab.shown.style[adf_ix].color == .Some(dis_fg)
+        let .Some(ade_ix) = w.slab.shown.find(root.child("assist").child("a_dis_elev").child("pill")) else { assert false; return }
+        assert w.slab.shown.style[ade_ix].bg == .Some(dis_c)
+        assert w.slab.shown.style[ade_ix].border_w == 0.0
+        assert w.slab.shown.style[ade_ix].shadow_alpha == 0.0
+        let .Some(fdo_ix) = w.slab.shown.find(root.child("filter").child("f_dis_on").child("pill")) else { assert false; return }
+        assert w.slab.shown.style[fdo_ix].bg == .Some(dis_c)
+        assert w.slab.shown.style[fdo_ix].border_w == 0.0
+        let .Some(fdf_ix) = w.slab.shown.find(root.child("filter").child("f_dis_off").child("pill")) else { assert false; return }
+        assert w.slab.shown.style[fdf_ix].bg == .Some(ui.Color.clear())
+        assert w.slab.shown.style[fdf_ix].border == .Some(dis_c)
+    }
+}
+
+@derive(Copy)
+struct ShadowChipModel {
+    family: u64 = 0u64
+    elevated: bool = false
+    selected: bool = false
+    disabled: bool = false
+    dark: bool = true
+}
+
+priv fn draw_shadow_chip_themed(s: ShadowChipModel, mut v: ui.View<u64>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(24.0) })
+    v.col("root", ui.Box { h: .Fill, style: root_st }) { mut v =>
+        if s.family == 0u64 {
+            material.assist_chip(
+                mut v, "ch", "Assist",
+                material.ChipStyle { elevated: s.elevated, disabled: s.disabled },
+                1u64,
+            )
+        } else if s.family == 1u64 {
+            material.filter_chip(
+                mut v, "ch", "Filter", s.selected,
+                material.FilterChipStyle { elevated: s.elevated, disabled: s.disabled },
+                2u64,
+            )
+        } else {
+            material.suggestion_chip(
+                mut v, "ch", "Suggest",
+                material.ChipStyle { elevated: s.elevated, disabled: s.disabled },
+                3u64,
+            )
+        }
+    }
+}
+
+priv fn draw_shadow_chip(s: ShadowChipModel, mut v: ui.View<u64>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_shadow_chip_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_shadow_chip_themed(s, mut v) }
+    }
+}
+
+test "Elevated Assist, Filter, and Suggestion chips emit exact 2-layer Level1 shadow quads; Flat and Disabled emit 0" {
+    for dark in [true, false] {
+        let pair = material.surface.Shadow.pair_for_level(.Level1, dark)
+        for family in [0u64, 1u64, 2u64] {
+            for elevated in [false, true] {
+                for disabled in [false, true] {
+                    let s = ShadowChipModel { family, elevated, selected: family == 1u64, disabled, dark }
+                    let w = ui.Scene.open<u64>(64, 320.0, 140.0)
+                    let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_shadow_chip)
+
+                    let shadow_quads: u64 = 0u64
+                    let amb_blur: f32 = 0.0
+                    let amb_alpha: f32 = 0.0
+                    let key_blur: f32 = 0.0
+                    let key_alpha: f32 = 0.0
+                    for q in sh.core.fb.quads.view_of() {
+                        let sh4 = std.simd.f16x4.to_array(q.shadow)
+                        let blur = sh4[0u64].to_f32()
+                        let sa = sh4[3u64].to_f32()
+                        if sa > 0.0 && blur > 0.0 {
+                            if shadow_quads == 0u64 {
+                                amb_blur = blur
+                                amb_alpha = sa
+                            } else if shadow_quads == 1u64 {
+                                key_blur = blur
+                                key_alpha = sa
+                            }
+                            shadow_quads += 1u64
+                        }
+                    }
+                    if elevated && !disabled {
+                        assert shadow_quads == 2u64
+                        assert std.f32.abs(amb_blur - pair.ambient.blur) < 0.05
+                        assert std.f32.abs(amb_alpha - pair.ambient.alpha) < 0.01
+                        assert std.f32.abs(key_blur - pair.key.blur) < 0.05
+                        assert std.f32.abs(key_alpha - pair.key.alpha) < 0.01
+                    } else {
+                        assert shadow_quads == 0u64
+                    }
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+struct SoloFilter {
+    selected: bool = false
+    with_icon: bool = false
+}
+
+priv fn draw_solo_filter(s: SoloFilter, mut v: ui.View<bool>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+        v.col("solo", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            material.filter_chip(
+                mut v, "flt", "Vegetarian", s.selected,
+                material.FilterChipStyle {
+                    icon: if s.with_icon { .Some(.Star) } else { .None }
+                },
+                !s.selected,
+            )
+        }
+    }
+}
+
+priv fn on_solo_filter(mut s: SoloFilter, move msg: bool, move cmds: ui.Cmds<bool>) -> ui.Cmds<bool> {
+    s.selected = msg
+    move cmds
+}
+
+test "Filter chip animates fringe-safe FastEffects color cross-fade and FastSpatial checkmark reveal/retract" {
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let s = SoloFilter { selected: false, with_icon: false }
+    let w = ui.Scene.open<bool>(128, 320.0, 120.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_filter)
+
+    let flt_id = ui.key("solo").child("flt")
+    let pill_id = flt_id.child("pill")
+    let icon_id = pill_id.child("content").child("icon")
+
+    // Unselected: 0 strokes, no icon node, transparent bg, 1 pt outline_variant border.
+    assert w.slab.v.decl.strokes.len() == 0u64
+    assert w.slab.shown.find(icon_id) is .None
+    let .Some(r0) = rect_of(w.slab.shown, pill_id) else { assert false; return }
+    let w_unselected = r0.w
+    let .Some(p0) = w.slab.shown.find(pill_id) else { assert false; return }
+    assert w.slab.shown.style[p0].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[p0].border == .Some(scheme.outline_variant)
+    assert w.slab.shown.style[p0].border_w == 1.0
+
+    // Toggle to selected and sample mid-flight (~24 ms):
+    w.input_with(mut s, .Activate { id: flt_id }, draw_solo_filter, on_solo_filter)
+    assert s.selected
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_filter)
+    w.input_with(mut s, .Tick { now_ns: 24_000_000u64 }, draw_solo_filter, on_solo_filter)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_filter)
+
+    let .Some(r_mid) = rect_of(w.slab.shown, pill_id) else { assert false; return }
+    let len_mid = total_stroke_len(w.slab.v.decl.strokes)
+    assert w.slab.shown.find(icon_id) is .Some(_)
+    assert len_mid > 0.0
+    assert r_mid.w > w_unselected && r_mid.w < w_unselected + 18.0
+    let .Some(p_mid) = w.slab.shown.find(pill_id) else { assert false; return }
+    let .Some(bg_mid) = w.slab.shown.style[p_mid].bg else { assert false; return }
+    let .Some(bd_mid) = w.slab.shown.style[p_mid].border else { assert false; return }
+    // Transparent-RGB-fringe-safe: RGB matches secondary_container exactly while alpha blends (0, 1).
+    assert bg_mid.a > 0.05 && bg_mid.a < 0.95
+    assert std.f32.abs(bg_mid.r - scheme.secondary_container.r) < 0.01
+    assert std.f32.abs(bg_mid.g - scheme.secondary_container.g) < 0.01
+    assert std.f32.abs(bg_mid.b - scheme.secondary_container.b) < 0.01
+    // Border fades smoothly in alpha and width without RGB fringe.
+    assert bd_mid.a > 0.05 && bd_mid.a < 0.95
+    assert std.f32.abs(bd_mid.r - scheme.outline_variant.r) < 0.01
+    assert w.slab.shown.style[p_mid].border_w > 0.05 && w.slab.shown.style[p_mid].border_w < 0.95
+    // Strict layout lint stays clean mid-flight!
+    let mid_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 320.0, 120.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert mid_findings.len() == 0u64
+
+    // Settled selected: width grew by exact 18 pt, 2-segment full checkmark, secondary_container bg, 0 border.
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_solo_filter, on_solo_filter)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_filter)
+    let .Some(r_on) = rect_of(w.slab.shown, pill_id) else { assert false; return }
+    let len_full = total_stroke_len(w.slab.v.decl.strokes)
+    assert std.f32.abs(r_on.w - (w_unselected + 18.0)) < 0.05
+    assert w.slab.v.decl.strokes.len() == 2u64
+    assert len_mid < len_full
+    let .Some(p_on) = w.slab.shown.find(pill_id) else { assert false; return }
+    assert w.slab.shown.style[p_on].bg == .Some(scheme.secondary_container)
+    assert w.slab.shown.style[p_on].color == .Some(scheme.on_secondary_container)
+    assert w.slab.shown.style[p_on].border_w == 0.0
+
+    // Toggle back to unselected: checkmark retracts smoothly before disappearing.
+    w.input_with(mut s, .Activate { id: flt_id }, draw_solo_filter, on_solo_filter)
+    assert !s.selected
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_filter)
+    w.input_with(mut s, .Tick { now_ns: 824_000_000u64 }, draw_solo_filter, on_solo_filter)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_filter)
+    let .Some(r_ret) = rect_of(w.slab.shown, pill_id) else { assert false; return }
+    let len_ret = total_stroke_len(w.slab.v.decl.strokes)
+    assert len_ret > 0.0 && len_ret < len_full
+    assert r_ret.w > w_unselected && r_ret.w < r_on.w
+
+    // Settled unselected: 0 strokes, exact original width restored.
+    w.input_with(mut s, .Tick { now_ns: 1_800_000_000u64 }, draw_solo_filter, on_solo_filter)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_filter)
+    let .Some(r_off) = rect_of(w.slab.shown, pill_id) else { assert false; return }
+    assert w.slab.v.decl.strokes.len() == 0u64
+    assert std.f32.abs(r_off.w - w_unselected) < 0.05
+
+    // Custom leading icon swap keeps width fixed while cross-fading Star -> Check.
+    let si = SoloFilter { selected: false, with_icon: true }
+    let wi = ui.Scene.open<bool>(128, 320.0, 120.0)
+    let shi = ui.FakeShell {}
+    let _ = wi.step_with(si, mut shi, ui.OutlineText {}, draw_solo_filter)
+    let star_strokes = wi.slab.v.decl.strokes.len()
+    assert star_strokes == 10u64
+    let .Some(ri0) = rect_of(wi.slab.shown, pill_id) else { assert false; return }
+
+    wi.input_with(mut si, .Activate { id: flt_id }, draw_solo_filter, on_solo_filter)
+    let _ = wi.step_with(si, mut shi, ui.OutlineText {}, draw_solo_filter)
+    wi.input_with(mut si, .Tick { now_ns: 32_000_000u64 }, draw_solo_filter, on_solo_filter)
+    let _ = wi.step_with(si, mut shi, ui.OutlineText {}, draw_solo_filter)
+    let .Some(ri_mid) = rect_of(wi.slab.shown, pill_id) else { assert false; return }
+    assert std.f32.abs(ri_mid.w - ri0.w) < 0.05
+    assert wi.slab.v.decl.strokes.len() > star_strokes
+
+    wi.input_with(mut si, .Tick { now_ns: 800_000_000u64 }, draw_solo_filter, on_solo_filter)
+    let _ = wi.step_with(si, mut shi, ui.OutlineText {}, draw_solo_filter)
+    let .Some(ri_on) = rect_of(wi.slab.shown, pill_id) else { assert false; return }
+    assert std.f32.abs(ri_on.w - ri0.w) < 0.05
+    assert wi.slab.v.decl.strokes.len() == 2u64
+}
+
+test "Input chip separates Select and Dismiss hit targets, ripples, and activation cleanly" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(1024, 1100.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let input_row = ui.key("root").child("input")
+    let i_press = input_row.child("i_press")
+    let sel_id = material.input_chip_select_id(i_press)
+    let dis_id = material.input_chip_dismiss_id(i_press)
+    let pill_id = sel_id.child("pill")
+    let btn_id = dis_id.child("btn")
+
+    let .Some(sel_r) = rect_of(w.slab.shown, sel_id) else { assert false; return }
+    let .Some(dis_r) = rect_of(w.slab.shown, dis_id) else { assert false; return }
+    let .Some(pill_r) = rect_of(w.slab.shown, pill_id) else { assert false; return }
+    let .Some(btn_r) = rect_of(w.slab.shown, btn_id) else { assert false; return }
+
+    assert sel_r.h == 48.0 && dis_r.h == 48.0 && dis_r.w == 34.0
+    assert pill_r.h == 32.0 && btn_r.w == 24.0 && btn_r.h == 24.0
+    // Trailing Close button is centered 17 pt from the pill's right edge.
+    let btn_cx = btn_r.x + btn_r.w * 0.5
+    assert std.f32.abs((pill_r.x + pill_r.w - btn_cx) - 17.0) < 0.5
+
+    // 1. Clicking label side (inside top 8 pt touch margin) presses Select, ripples inside pill, and toggles selection.
+    let sx = sel_r.x + 28.0
+    let sy = sel_r.y + 4.0
+    w.input_with(mut s, .Down { x: sx, y: sy }, draw_harness, on_harness)
+    assert s.press.is_pressed(sel_id) && !s.press.is_pressed(dis_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(pill_id.child("ripple_wrap").child("ripple")) is .Some(_)
+    assert w.slab.shown.find(btn_id.child("ripple_wrap").child("ripple")) is .None
+
+    w.input_with(mut s, .Up { x: sx, y: sy }, draw_harness, on_harness)
+    assert s.input_press_sel && s.dismiss_hits == 0u64
+
+    // 2. Clicking trailing Close button (inside top touch margin) presses Dismiss, ripples inside 24x24 circle, and fires Dismiss without toggling Select.
+    let dx = dis_r.x + dis_r.w * 0.5
+    let dy = dis_r.y + 4.0
+    w.input_with(mut s, .Down { x: dx, y: dy }, draw_harness, on_harness)
+    assert s.press.is_pressed(dis_id) && !s.press.is_pressed(sel_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 96_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(btn_id.child("ripple_wrap").child("ripple")) is .Some(_)
+
+    w.input_with(mut s, .Up { x: dx, y: dy }, draw_harness, on_harness)
+    assert s.dismiss_hits == 1u64
+    assert s.input_press_sel
+
+    // 3. Stateless input_chip also separates Select and Dismiss cleanly via Activate.
+    let i_stateless = input_row.child("i_stateless")
+    w.input_with(mut s, .Activate { id: material.input_chip_select_id(i_stateless) }, draw_harness, on_harness)
+    assert s.input_sel && s.dismiss_hits == 1u64
+    w.input_with(mut s, .Activate { id: material.input_chip_dismiss_id(i_stateless) }, draw_harness, on_harness)
+    assert s.input_sel && s.dismiss_hits == 2u64
+}
+
+test "a11y exposes Role.Button, SELECTABLE/SELECTED on Filter & Input, and DISABLED drops activation" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(1024, 1100.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let root = ui.key("root")
+    let a_flat = root.child("assist").child("a_flat")
+    let a_dis = root.child("assist").child("a_dis_flat")
+    let f_flat = root.child("filter").child("f_flat")
+    let f_elev = root.child("filter").child("f_elev")
+    let f_dis_on = root.child("filter").child("f_dis_on")
+    let i_press = root.child("input").child("i_press")
+    let i_sel = material.input_chip_select_id(i_press)
+    let i_dis_btn = material.input_chip_dismiss_id(i_press)
+    let i_locked = root.child("input").child("i_dis")
+    let s_flat = root.child("suggest").child("s_flat")
+
+    assert w.a11y.speak(a_flat) == "Add event, button"
+    assert w.a11y.speak(s_flat) == "Reply now, button"
+    assert w.a11y.speak(i_dis_btn) == "Remove Motion, button"
+
+    let .Some(af_node) = w.a11y.node(a_flat) else { assert false; return }
+    assert af_node.role is .Button
+    assert (af_node.flags & ui.SELECTABLE) == 0u8
+
+    let .Some(ff_node) = w.a11y.node(f_flat) else { assert false; return }
+    assert ff_node.role is .Button
+    assert (ff_node.flags & ui.SELECTABLE) != 0u8
+    assert (ff_node.flags & ui.SELECTED) == 0u8
+
+    let .Some(fe_node) = w.a11y.node(f_elev) else { assert false; return }
+    assert fe_node.role is .Button
+    assert (fe_node.flags & (ui.SELECTABLE | ui.SELECTED)) == (ui.SELECTABLE | ui.SELECTED)
+
+    let .Some(is_node) = w.a11y.node(i_sel) else { assert false; return }
+    assert is_node.role is .Button
+    assert (is_node.flags & ui.SELECTABLE) != 0u8
+    assert (is_node.flags & ui.SELECTED) == 0u8
+
+    let .Some(ad_node) = w.a11y.node(a_dis) else { assert false; return }
+    assert ad_node.role is .Button
+    assert (ad_node.flags & ui.DISABLED) != 0u8
+
+    let .Some(fdo_node) = w.a11y.node(f_dis_on) else { assert false; return }
+    assert fdo_node.role is .Button
+    assert (fdo_node.flags & (ui.DISABLED | ui.SELECTABLE | ui.SELECTED)) == (ui.DISABLED | ui.SELECTABLE | ui.SELECTED)
+
+    // Disabled controls drop activation across Assist, Filter, and Input (both Select and Dismiss).
+    w.input_with(mut s, .Activate { id: a_dis }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: f_dis_on }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: material.input_chip_select_id(i_locked) }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: material.input_chip_dismiss_id(i_locked) }, draw_harness, on_harness)
+    assert s.disabled_hits == 0u64
+}
+
+priv fn assert_focus_ring_matches(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.Window,
+    vw: f32,
+    vh: f32,
+    focus_id: ui.Id,
+    expected_anchor: ui.Rect,
+) {
+    w.eph.focus = focus_id
+    w.eph.pointer_focus = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.focus_anchor != ui.NO_NODE
+    let found = false
+    for q in sh.core.fb.quads.view_of() {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            // Focus ring strictly inside viewport and wrapping the visible anchor (32 pt pill or 24 pt Close button),
+            // NOT the 48 pt outer touch wrapper.
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            assert r[2u64] >= expected_anchor.w && r[2u64] <= expected_anchor.w + 8.0
+            assert r[3u64] >= expected_anchor.h && r[3u64] <= expected_anchor.h + 8.0
+            assert std.f32.abs((r[0u64] + r[2u64] * 0.5) - (expected_anchor.x + expected_anchor.w * 0.5)) < 1.0
+            assert std.f32.abs((r[1u64] + r[3u64] * 0.5) - (expected_anchor.y + expected_anchor.h * 0.5)) < 1.0
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+test "focus_for emits unclipped focus-ring quads tightly wrapping visible 32pt pills and 24pt Close button, and clears on disabled" {
+    for dark in [true, false] {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(1024, 1100.0, 420.0)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let root = ui.key("root")
+        let a_flat = root.child("assist").child("a_flat")
+        let f_elev = root.child("filter").child("f_elev")
+        let i_press = root.child("input").child("i_press")
+        let i_sel = material.input_chip_select_id(i_press)
+        let i_dis = material.input_chip_dismiss_id(i_press)
+
+        let .Some(af_pill_r) = rect_of(w.slab.shown, a_flat.child("pill")) else { assert false; return }
+        let .Some(fe_pill_r) = rect_of(w.slab.shown, f_elev.child("pill")) else { assert false; return }
+        let .Some(is_pill_r) = rect_of(w.slab.shown, i_sel.child("pill")) else { assert false; return }
+        let .Some(id_btn_r) = rect_of(w.slab.shown, i_dis.child("btn")) else { assert false; return }
+
+        assert_focus_ring_matches(mut w, s, mut sh, 1100.0, 420.0, a_flat, af_pill_r)
+        assert_focus_ring_matches(mut w, s, mut sh, 1100.0, 420.0, f_elev, fe_pill_r)
+        assert_focus_ring_matches(mut w, s, mut sh, 1100.0, 420.0, i_sel, is_pill_r)
+        assert_focus_ring_matches(mut w, s, mut sh, 1100.0, 420.0, i_dis, id_btn_r)
+
+        // Disabled chips bind NO_KEY on focus_for.
+        let .Some(ad_ix) = w.slab.shown.find(root.child("assist").child("a_dis_flat").child("pill")) else { assert false; return }
+        let i_locked = root.child("input").child("i_dis")
+        let .Some(ild_ix) = w.slab.shown.find(material.input_chip_dismiss_id(i_locked).child("btn")) else { assert false; return }
+        assert w.slab.shown.style[ad_ix].focus_for == ui.NO_KEY
+        assert w.slab.shown.style[ild_ix].focus_for == ui.NO_KEY
+    }
+}
+
+test "single-state-layer invariant suppresses hover during press and ripple fade-out then restores 8% hover" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(1024, 1100.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let a_press = ui.key("root").child("assist").child("a_press")
+    let pill_id = a_press.child("pill")
+    let rip_id = pill_id.child("ripple_wrap").child("ripple")
+    let .Some(r) = rect_of(w.slab.shown, a_press) else { assert false; return }
+    let want_hover = material.surface.state_layer(ui.Color.clear(), scheme.on_surface, 0.08)
+
+    // Resting: 8% hover state layer.
+    let .Some(i0) = w.slab.shown.find(pill_id) else { assert false; return }
+    assert w.slab.shown.style[i0].hover_bg == .Some(want_hover)
+
+    // Press at t=10ms -> ripple active, hover suppressed to base bg.
+    let px = r.x + r.w * 0.5
+    let py = r.y + r.h * 0.5
+    w.input_with(mut s, .Tick { now_ns: 10_000_000u64 }, draw_harness, on_harness)
+    w.input_with(mut s, .Down { x: px, y: py }, draw_harness, on_harness)
+    w.input_with(mut s, .Tick { now_ns: 40_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(rip_id) is .Some(_)
+    let .Some(i_dn) = w.slab.shown.find(pill_id) else { assert false; return }
+    assert w.slab.shown.style[i_dn].hover_bg == .Some(ui.Color.clear())
+
+    // Release at t=60ms -> quick-tap hold & fade-out keeps ripple visible & hover suppressed.
+    w.input_with(mut s, .Tick { now_ns: 60_000_000u64 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: px, y: py }, draw_harness, on_harness)
+    assert s.assist_hits == 1u64
+    w.input_with(mut s, .Tick { now_ns: 120_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(rip_id) is .Some(_)
+    let .Some(i_fade) = w.slab.shown.find(pill_id) else { assert false; return }
+    assert w.slab.shown.style[i_fade].hover_bg == .Some(ui.Color.clear())
+
+    // After fade-out completes (~900ms), ripple disappears and 8% hover restores.
+    w.input_with(mut s, .Tick { now_ns: 950_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(rip_id) is .None
+    let .Some(i_end) = w.slab.shown.find(pill_id) else { assert false; return }
+    assert w.slab.shown.style[i_end].hover_bg == .Some(want_hover)
+}
+
+priv fn draw_rtl_chips(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0), direction: .RightToLeft })
+        v.row("rtl_root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, style: root_st }) { mut v =>
+            material.press_assist_chip(
+                mut v, "rtl_assist", "Back",
+                material.ChipStyle { icon: .Some(.ArrowBack) },
+                s.press, wrap_interact, .Assist { tag: 99u64 },
+            )
+            material.press_input_chip(
+                mut v, "rtl_input", "Tag",
+                material.InputChipStyle { icon: .Some(.Star), selected: s.input_press_sel },
+                s.press, wrap_input_chip,
+                "Remove Tag",
+            )
+        }
+    }
+}
+
+test "RTL mirrors chip leading icon & Input Close button while keeping press ripples at physical coordinates" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 480.0, 160.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_chips)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 160.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    let rtl_root = ui.key("rtl_root")
+    let a_id = rtl_root.child("rtl_assist")
+    let a_pill = a_id.child("pill")
+    let .Some(ap_r) = rect_of(w.slab.shown, a_pill) else { assert false; return }
+    let .Some(aic_r) = rect_of(w.slab.shown, a_pill.child("content").child("icon")) else { assert false; return }
+    let .Some(alb_r) = rect_of(w.slab.shown, a_pill.child("content").child("label")) else { assert false; return }
+    // Leading icon mirrors to physical right of label, 8 pt from physical right edge.
+    assert aic_r.x > alb_r.x
+    assert std.f32.abs((ap_r.x + ap_r.w) - (aic_r.x + aic_r.w) - 8.0) < 0.5
+
+    // Pressing near physical left edge keeps ripple centered on physical left side.
+    w.input_with(mut s, .Tick { now_ns: 10_000_000u64 }, draw_rtl_chips, on_harness)
+    w.input_with(mut s, .Down { x: ap_r.x + 8.0, y: ap_r.y + 16.0 }, draw_rtl_chips, on_harness)
+    w.input_with(mut s, .Tick { now_ns: 36_000_000u64 }, draw_rtl_chips, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_chips)
+    let .Some(rip_r) = rect_of(w.slab.shown, a_pill.child("ripple_wrap").child("ripple")) else { assert false; return }
+    let rip_cx = rip_r.x + rip_r.w * 0.5
+    assert rip_cx < ap_r.x + ap_r.w * 0.45
+    w.input_with(mut s, .Cancel, draw_rtl_chips, on_harness)
+
+    // RTL Input chip mirrors leading icon to physical right and trailing Close button to physical left.
+    let i_id = rtl_root.child("rtl_input")
+    let i_sel = material.input_chip_select_id(i_id)
+    let i_dis = material.input_chip_dismiss_id(i_id)
+    let .Some(ip_r) = rect_of(w.slab.shown, i_sel.child("pill")) else { assert false; return }
+    let .Some(ib_r) = rect_of(w.slab.shown, i_dis.child("btn")) else { assert false; return }
+    let .Some(iic_r) = rect_of(w.slab.shown, i_sel.child("pill").child("content").child("icon")) else { assert false; return }
+    assert ib_r.x < iic_r.x
+    // Trailing Close button is centered 17 pt from physical left edge in RTL!
+    let ib_cx = ib_r.x + ib_r.w * 0.5
+    assert std.f32.abs((ib_cx - ip_r.x) - 17.0) < 0.5
+
+    // Clicking physical left activates Dismiss; clicking physical right activates Select.
+    w.input_with(mut s, .Down { x: ib_cx, y: ip_r.y + 16.0 }, draw_rtl_chips, on_harness)
+    w.input_with(mut s, .Up { x: ib_cx, y: ip_r.y + 16.0 }, draw_rtl_chips, on_harness)
+    assert s.dismiss_hits == 1u64 && !s.input_press_sel
+
+    w.input_with(mut s, .Down { x: ip_r.x + ip_r.w - 16.0, y: ip_r.y + 16.0 }, draw_rtl_chips, on_harness)
+    w.input_with(mut s, .Up { x: ip_r.x + ip_r.w - 16.0, y: ip_r.y + 16.0 }, draw_rtl_chips, on_harness)
+    assert s.dismiss_hits == 1u64 && s.input_press_sel
+}
+
+test "warm-frame chip draw allocates zero heap memory (settled and mid-animation across all 4 families)" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(1024, 1100.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // 1. Settled warm frames across all 4 chip families: 0 heap allocations.
+    let before_settled = std.perf.heap_allocs()
+    for _ in 0u64..10u64 {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    }
+    assert std.perf.heap_allocs() == before_settled
+
+    // 2. Kick off Filter selection + checkmark reveal, custom-icon swap, Input selection,
+    //    and active press ripple; warm 1 mid-flight frame so scene buffers have peak capacity,
+    //    then verify 0 heap allocations across 10 consecutive mid-flight frames.
+    let root = ui.key("root")
+    let f_flat = root.child("filter").child("f_flat")
+    let f_icon = root.child("filter").child("f_icon")
+    let i_sel = material.input_chip_select_id(root.child("input").child("i_press"))
+    let a_press = root.child("assist").child("a_press")
+    let .Some(ar) = rect_of(w.slab.shown, a_press) else { assert false; return }
+
+    w.input_with(mut s, .Activate { id: f_flat }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: f_icon }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: i_sel }, draw_harness, on_harness)
+    w.input_with(mut s, .Tick { now_ns: 10_000_000u64 }, draw_harness, on_harness)
+    w.input_with(mut s, .Down { x: ar.x + ar.w * 0.5, y: ar.y + ar.h * 0.5 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    // Warm both halves of the double-buffered Scene slab with newly mounted ripple & icon nodes.
+    w.input_with(mut s, .Tick { now_ns: 26_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 42_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(r_start) = rect_of(w.slab.shown, f_flat.child("pill")) else { assert false; return }
+    let before = std.perf.heap_allocs()
+    for i in 3u64..=12u64 {
+        w.input_with(mut s, .Tick { now_ns: 10_000_000u64 + i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    let .Some(r_end) = rect_of(w.slab.shown, f_flat.child("pill")) else { assert false; return }
+    assert r_end.w > r_start.w
+    assert after == before
+}
+
+priv fn draw_custom_theme_chips(s: Harness, mut v: ui.View<Msg>) {
+    let custom_shapes = material.shape.Shapes {
+        small: material.shape.Shape.rounded(12.0)
+        ..material.shape.Shapes.baseline()
+    }
+    let custom_ty = material.typography.Typography {
+        label_large: material.typography.TextStyle.new(15.0, 22.0, 0.1, ui.FACE_BOLD)
+        ..material.typography.Typography.baseline()
+    }
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let mo = material.motion.MotionScheme.expressive()
+    provide { material.Theme.Custom(scheme, mo, custom_shapes, custom_ty) } {
+        v.row("custom", ui.Box { h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+            material.assist_chip(
+                mut v, "ca", "Custom",
+                material.ChipStyle {},
+                .Direct(.Assist { tag: 1u64 }),
+            )
+            material.press_input_chip(
+                mut v, "ci", "Tag",
+                material.InputChipStyle { selected: s.input_press_sel },
+                s.press, wrap_input_chip,
+            )
+        }
+    }
+}
+
+test "chips resolve Theme.shapes()/Theme.typography() and Input chip animates fringe-safe FastEffects selection blend" {
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 420.0, 140.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme_chips)
+
+    let custom = ui.key("custom")
+    let ca_pill = custom.child("ca").child("pill")
+    let .Some(ca_ix) = w.slab.shown.find(ca_pill) else { assert false; return }
+    assert w.slab.shown.style[ca_ix].radius == 12.0
+    let .Some(ca_lbl) = w.slab.shown.find(ca_pill.child("content").child("label")) else { assert false; return }
+    assert w.slab.shown.style[ca_lbl].font.size_pt == 15.0
+    assert w.slab.shown.style[ca_lbl].font.face == ui.FACE_BOLD
+
+    // Toggle Input chip selected and verify mid-flight transparent-RGB-fringe-safe FastEffects blend.
+    let ci_sel = material.input_chip_select_id(custom.child("ci"))
+    let ci_pill = ci_sel.child("pill")
+    w.input_with(mut s, .Activate { id: ci_sel }, draw_custom_theme_chips, on_harness)
+    assert s.input_press_sel
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme_chips)
+    w.input_with(mut s, .Tick { now_ns: 24_000_000u64 }, draw_custom_theme_chips, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme_chips)
+
+    let .Some(ci_ix) = w.slab.shown.find(ci_pill) else { assert false; return }
+    let .Some(bg_mid) = w.slab.shown.style[ci_ix].bg else { assert false; return }
+    let .Some(bd_mid) = w.slab.shown.style[ci_ix].border else { assert false; return }
+    assert bg_mid.a > 0.05 && bg_mid.a < 0.95
+    assert std.f32.abs(bg_mid.r - scheme.secondary_container.r) < 0.01
+    assert std.f32.abs(bg_mid.g - scheme.secondary_container.g) < 0.01
+    assert std.f32.abs(bg_mid.b - scheme.secondary_container.b) < 0.01
+    assert bd_mid.a > 0.05 && bd_mid.a < 0.95
+    assert w.slab.shown.style[ci_ix].border_w > 0.05 && w.slab.shown.style[ci_ix].border_w < 0.95
+}

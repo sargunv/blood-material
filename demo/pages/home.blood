@@ -222,7 +222,7 @@ pub fn draw_page_home(
         )
         draw_overview_card(
             mut v, "card_shapes", .MotionShapes,
-            "Expressive springs & 13 morphing shapes.",
+            "Expressive springs & 35 Material Shapes.",
             "material.motion · shape", s.press,
         )
         draw_overview_card(
@@ -242,8 +242,8 @@ pub fn draw_page_home(
         )
         draw_overview_card(
             mut v, "card_actions", .Actions,
-            "Split buttons, groups, FABs & FAB Menu.",
-            "split · group · fab", s.press,
+            "Split, Segmented, Groups, FABs & Menu.",
+            "split · segmented · fab", s.press,
         )
         draw_overview_card(
             mut v, "card_progress", .Progress,
@@ -254,6 +254,11 @@ pub fn draw_page_home(
             mut v, "card_selection", .Selection,
             "Switch, tri-state Checkbox & Radio.",
             "material.selection", s.press,
+        )
+        draw_overview_card(
+            mut v, "card_containment", .Containment,
+            "Cards, Badges, Dividers, Lists & Chips.",
+            "card · badge · list · chip", s.press,
         )
     }
 }

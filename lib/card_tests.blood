@@ -1,0 +1,662 @@
+namespace material.card_tests
+
+@derive(Copy, Eq)
+enum Action {
+    Open { tag: u64 }
+    Disabled
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+struct Harness {
+    dark: bool = true
+    dragged: bool = false
+    opens: u64 = 0u64
+    last_tag: u64 = 0u64
+    disabled_hits: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn draw_card_copy<M>(
+    mut v: ui.View<M>,
+    title: str,
+    subtitle: str,
+    fg: ui.Color,
+    decorative: bool,
+) needs { material.Theme } {
+    let ty = material.Theme.typography()
+    let title_st = v.style(ui.Style {
+        font: ty.get(.TitleMedium).font()
+        color: .Some(fg)
+    })
+    let body_st = v.style(ui.Style {
+        font: ty.get(.BodyMedium).font()
+        color: .Some(fg)
+    })
+    v.text_box("title", title, .Fill, .Hug, title_st)
+    if decorative { v.decorative() }
+    v.text_box("subtitle", subtitle, .Fill, .Hug, body_st)
+    if decorative { v.decorative() }
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(24.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 16.0, style: root_st }) { mut v =>
+        v.row("static_row", ui.Box { h: .Hug, gap: 16.0 }) { mut v =>
+            material.card(
+                mut v, "elev",
+                .Fixed { pt: 200.0 }, .Hug,
+                material.CardStyle { variant: .Elevated, dragged: s.dragged },
+            ) { mut v, move fg =>
+                draw_card_copy(mut v, "Elevated", "Two-layer shadow", fg, false)
+            }
+            material.card(
+                mut v, "filled",
+                .Fixed { pt: 200.0 }, .Hug,
+                material.CardStyle { variant: .Filled, dragged: s.dragged },
+            ) { mut v, move fg =>
+                draw_card_copy(mut v, "Filled", "Highest surface", fg, false)
+            }
+            material.card(
+                mut v, "outlined",
+                .Fixed { pt: 200.0 }, .Hug,
+                material.CardStyle { variant: .Outlined, dragged: s.dragged },
+            ) { mut v, move fg =>
+                draw_card_copy(mut v, "Outlined", "1 pt border", fg, false)
+            }
+        }
+        v.row("interactive_row", ui.Box { h: .Hug, gap: 16.0 }) { mut v =>
+            material.press_card(
+                mut v, "p_elev", "Elevated action card",
+                .Fixed { pt: 200.0 }, .Fixed { pt: 96.0 },
+                material.CardStyle { variant: .Elevated, dragged: s.dragged },
+                s.press, wrap_interact, .Open { tag: 1u64 },
+            ) { mut v, move fg =>
+                draw_card_copy(mut v, "Tap elevated", "Ripple + lift", fg, true)
+            }
+            material.press_card(
+                mut v, "p_filled", "Filled action card",
+                .Fixed { pt: 200.0 }, .Fixed { pt: 96.0 },
+                material.CardStyle { variant: .Filled, dragged: s.dragged },
+                s.press, wrap_interact, .Open { tag: 2u64 },
+            ) { mut v, move fg =>
+                draw_card_copy(mut v, "Tap filled", "Surface highest", fg, true)
+            }
+            material.press_card(
+                mut v, "p_outlined", "Outlined action card",
+                .Fixed { pt: 200.0 }, .Fixed { pt: 96.0 },
+                material.CardStyle { variant: .Outlined, dragged: s.dragged },
+                s.press, wrap_interact, .Open { tag: 3u64 },
+            ) { mut v, move fg =>
+                draw_card_copy(mut v, "Tap outlined", "Outline variant", fg, true)
+            }
+        }
+        v.row("disabled_row", ui.Box { h: .Hug, gap: 16.0 }) { mut v =>
+            material.press_card(
+                mut v, "dis_elev", "Disabled elevated card",
+                .Fixed { pt: 200.0 }, .Fixed { pt: 88.0 },
+                material.CardStyle { variant: .Elevated, disabled: true },
+                s.press, wrap_interact, .Disabled,
+            ) { mut v, move fg =>
+                draw_card_copy(mut v, "Locked elevated", "Level1 shadow", fg, true)
+            }
+            material.press_card(
+                mut v, "dis_filled", "Disabled filled card",
+                .Fixed { pt: 200.0 }, .Fixed { pt: 88.0 },
+                material.CardStyle { variant: .Filled, disabled: true },
+                s.press, wrap_interact, .Disabled,
+            ) { mut v, move fg =>
+                draw_card_copy(mut v, "Locked filled", "Surface variant", fg, true)
+            }
+            material.press_card(
+                mut v, "dis_outlined", "Disabled outlined card",
+                .Fixed { pt: 200.0 }, .Fixed { pt: 88.0 },
+                material.CardStyle { variant: .Outlined, disabled: true },
+                s.press, wrap_interact, .Disabled,
+            ) { mut v, move fg =>
+                draw_card_copy(mut v, "Locked outlined", "Outline 12%", fg, true)
+            }
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Interact(ev) => {
+            let .Some(action) = s.press.route(move ev) else { return move cmds }
+            match action {
+                .Open { tag } => {
+                    s.opens += 1u64
+                    s.last_tag = tag
+                }
+                .Disabled => {
+                    s.disabled_hits += 1u64
+                }
+            }
+        }
+    }
+    move cmds
+}
+
+test "CardStyle.resolve matches exact M3 1.4.0 tokens across variants, states, and polarities" {
+    let shapes = material.shape.Shapes.baseline()
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let before = std.perf.heap_allocs()
+
+        // Elevated resting, dragged, disabled
+        let el = material.CardStyle { variant: .Elevated }.resolve(sc, shapes)
+        assert el.bg == sc.surface_container_low
+        assert el.fg == sc.on_surface
+        assert el.border is .None && el.border_w == 0.0
+        assert el.elevation == .Level1
+        assert el.shadows == material.surface.Shadow.pair_for_level(.Level1, dark)
+        assert el.shape == shapes.medium
+
+        let el_drag = material.CardStyle { variant: .Elevated, dragged: true }.resolve(sc, shapes)
+        assert el_drag.elevation == .Level4
+        assert el_drag.shadows == material.surface.Shadow.pair_for_level(.Level4, dark)
+
+        let el_dis = material.CardStyle { variant: .Elevated, disabled: true, dragged: true }.resolve(sc, shapes)
+        assert el_dis.bg == sc.surface
+        assert el_dis.fg == sc.on_surface.with_alpha(0.38)
+        assert el_dis.elevation == .Level1
+        assert el_dis.shadows == material.surface.Shadow.pair_for_level(.Level1, dark)
+
+        // Filled resting, dragged, disabled
+        let fl = material.CardStyle { variant: .Filled }.resolve(sc, shapes)
+        assert fl.bg == sc.surface_container_highest
+        assert fl.fg == sc.on_surface
+        assert fl.border is .None && fl.border_w == 0.0
+        assert fl.elevation == .Level0
+        assert fl.shadows == material.surface.ShadowPair.none()
+
+        let fl_drag = material.CardStyle { variant: .Filled, dragged: true }.resolve(sc, shapes)
+        assert fl_drag.elevation == .Level3
+        assert fl_drag.shadows == material.surface.Shadow.pair_for_level(.Level3, dark)
+
+        let fl_dis = material.CardStyle { variant: .Filled, disabled: true }.resolve(sc, shapes)
+        assert fl_dis.bg == ui.Color.over_srgb(sc.surface_container_highest, sc.surface_variant, 0.38)
+        assert fl_dis.fg == sc.on_surface.with_alpha(0.38)
+        assert fl_dis.elevation == .Level0
+
+        // Outlined resting, dragged, disabled
+        let ol = material.CardStyle { variant: .Outlined }.resolve(sc, shapes)
+        assert ol.bg == sc.surface
+        assert ol.fg == sc.on_surface
+        assert ol.border == .Some(sc.outline_variant)
+        assert ol.border_w == 1.0
+        assert ol.elevation == .Level0
+
+        let ol_drag = material.CardStyle { variant: .Outlined, dragged: true }.resolve(sc, shapes)
+        assert ol_drag.elevation == .Level3
+        assert ol_drag.shadows == material.surface.Shadow.pair_for_level(.Level3, dark)
+
+        let ol_dis = material.CardStyle { variant: .Outlined, disabled: true }.resolve(sc, shapes)
+        assert ol_dis.bg == sc.surface
+        assert ol_dis.border == .Some(ui.Color.over_srgb(sc.surface_container_low, sc.outline, 0.12))
+        assert ol_dis.border_w == 1.0
+        assert ol_dis.fg == sc.on_surface.with_alpha(0.38)
+        assert ol_dis.elevation == .Level0
+
+        // Custom shape override resolves via Theme shapes scale
+        let custom_sh = material.CardStyle { variant: .Filled, shape: .Some(.ExtraLarge) }.resolve(sc, shapes)
+        assert custom_sh.shape == shapes.extra_large
+
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}
+
+test "Cards pass strict layout lint in Dark and Light with exact styles and Inherit transitions" {
+    for dark in [true, false] {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(512, 760.0, 420.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 760.0, 420.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let srow = ui.key("root").child("static_row")
+        let .Some(el_ix) = w.slab.shown.find(srow.child("elev")) else { assert false; return }
+        let .Some(el_face_ix) = w.slab.shown.find(srow.child("elev").child("face")) else { assert false; return }
+        let .Some(fl_ix) = w.slab.shown.find(srow.child("filled")) else { assert false; return }
+        let .Some(ol_ix) = w.slab.shown.find(srow.child("outlined")) else { assert false; return }
+
+        // Elevated: transparent outer ambient shadow + filled inner key shadow face, 12 pt radius, Inherit transition.
+        assert w.slab.shown.style[el_ix].bg is .None
+        assert w.slab.shown.style[el_ix].shadow_alpha > 0.0
+        assert w.slab.shown.style[el_ix].radius == material.shape.RADIUS_MEDIUM
+        assert w.slab.shown.style[el_ix].transition is .Inherit
+        assert w.slab.shown.style[el_face_ix].bg == .Some(sc.surface_container_low)
+        assert w.slab.shown.style[el_face_ix].shadow_alpha > 0.0
+        assert w.slab.shown.style[el_face_ix].clip_children
+        assert w.slab.shown.style[el_face_ix].transition is .Inherit
+
+        // Filled: surface_container_highest, shadowless, 12 pt radius, Inherit transition.
+        assert w.slab.shown.style[fl_ix].bg == .Some(sc.surface_container_highest)
+        assert w.slab.shown.style[fl_ix].shadow_alpha == 0.0
+        assert w.slab.shown.style[fl_ix].radius == material.shape.RADIUS_MEDIUM
+        assert w.slab.shown.style[fl_ix].transition is .Inherit
+
+        // Outlined: surface, 1.0 pt outline_variant border, shadowless, 12 pt radius, Inherit transition.
+        assert w.slab.shown.style[ol_ix].bg == .Some(sc.surface)
+        assert w.slab.shown.style[ol_ix].border == .Some(sc.outline_variant)
+        assert w.slab.shown.style[ol_ix].border_w == 1.0
+        assert w.slab.shown.style[ol_ix].shadow_alpha == 0.0
+        assert w.slab.shown.style[ol_ix].radius == material.shape.RADIUS_MEDIUM
+        assert w.slab.shown.style[ol_ix].transition is .Inherit
+
+        // Presented body rect inside 16 pt default padding stays strictly inside the 200 pt card.
+        let .Some(fl_r) = rect_of(w.slab.shown, srow.child("filled")) else { assert false; return }
+        let .Some(title_r) = rect_of(w.slab.shown, srow.child("filled").child("body").child("title")) else { assert false; return }
+        assert std.f32.abs(fl_r.w - 200.0) < 0.05
+        assert std.f32.abs((title_r.x - fl_r.x) - 16.0) < 0.5
+        assert std.f32.abs((title_r.y - fl_r.y) - 16.0) < 0.5
+    }
+}
+
+struct ShadowCardModel {
+    variant: material.CardVariant = .Elevated
+    dark: bool = true
+    interactive: bool = false
+    dragged: bool = false
+    disabled: bool = false
+    press: material.surface.Press = material.surface.Press {}
+}
+
+priv fn draw_shadow_card_themed(s: ShadowCardModel, mut v: ui.View<Msg>) needs { material.Theme } {
+    let spec = material.CardStyle {
+        variant: s.variant
+        dragged: s.dragged
+        disabled: s.disabled
+    }
+    v.col("root", ui.Box { h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
+        if s.interactive {
+            material.press_card(
+                mut v, "c", "Card probe",
+                .Fixed { pt: 180.0 }, .Fixed { pt: 80.0 },
+                spec, s.press, wrap_interact, .Open { tag: 1u64 },
+            ) { mut _v, move _fg => }
+        } else {
+            material.card(
+                mut v, "c",
+                .Fixed { pt: 180.0 }, .Fixed { pt: 80.0 },
+                spec,
+            ) { mut _v, move _fg => }
+        }
+    }
+}
+
+priv fn draw_shadow_card(s: ShadowCardModel, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_shadow_card_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_shadow_card_themed(s, mut v) }
+    }
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, f32, f32, f32, f32) {
+    let n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if n == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if n == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            n += 1u64
+        }
+    }
+    (n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+test "Elevated and dragged Cards emit exact two-layer Key+Ambient shadow quads (including Level1 on Disabled Elevated) while resting/disabled Filled & Outlined emit 0" {
+    for interactive in [false, true] {
+        for dark in [true, false] {
+            // Resting Elevated -> 2 shadow quads at Level1.
+            let se = ShadowCardModel { variant: .Elevated, dark, interactive }
+            let we = ui.Scene.open<Msg>(64, 320.0, 180.0)
+            let she = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = we.step_with(se, mut she, ui.OutlineText {}, draw_shadow_card)
+            let (ne, ab, aa, kb, ka) = count_shadow_quads(she.core.fb.quads.view_of())
+            let p1 = material.surface.Shadow.pair_for_level(.Level1, dark)
+            assert ne == 2u64
+            assert std.f32.abs(ab - p1.ambient.blur) < 0.05
+            assert std.f32.abs(aa - p1.ambient.alpha) < 0.01
+            assert std.f32.abs(kb - p1.key.blur) < 0.05
+            assert std.f32.abs(ka - p1.key.alpha) < 0.01
+
+            // Dragged Elevated -> 2 shadow quads at Level4.
+            let sed = ShadowCardModel { variant: .Elevated, dark, interactive, dragged: true }
+            let wed = ui.Scene.open<Msg>(64, 320.0, 180.0)
+            let shed = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = wed.step_with(sed, mut shed, ui.OutlineText {}, draw_shadow_card)
+            let (ned, abd, aad, kbd, kad) = count_shadow_quads(shed.core.fb.quads.view_of())
+            let p4 = material.surface.Shadow.pair_for_level(.Level4, dark)
+            assert ned == 2u64
+            assert std.f32.abs(abd - p4.ambient.blur) < 0.05
+            assert std.f32.abs(aad - p4.ambient.alpha) < 0.01
+            assert std.f32.abs(kbd - p4.key.blur) < 0.05
+            assert std.f32.abs(kad - p4.key.alpha) < 0.01
+
+            // Disabled Elevated -> retains 2 shadow quads at Level1 per Compose ElevatedCardTokens.
+            let sdis = ShadowCardModel { variant: .Elevated, dark, interactive, disabled: true }
+            let wdis = ui.Scene.open<Msg>(64, 320.0, 180.0)
+            let shdis = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = wdis.step_with(sdis, mut shdis, ui.OutlineText {}, draw_shadow_card)
+            let (ndis, dab1, daa1, dkb1, dka1) = count_shadow_quads(shdis.core.fb.quads.view_of())
+            assert ndis == 2u64
+            assert std.f32.abs(dab1 - p1.ambient.blur) < 0.05
+            assert std.f32.abs(daa1 - p1.ambient.alpha) < 0.01
+            assert std.f32.abs(dkb1 - p1.key.blur) < 0.05
+            assert std.f32.abs(dka1 - p1.key.alpha) < 0.01
+
+            // Resting & disabled Filled & Outlined -> 0 shadow quads; dragged -> 2 shadow quads at Level3.
+            for variant in [material.CardVariant.Filled, material.CardVariant.Outlined] {
+                let sr = ShadowCardModel { variant, dark, interactive }
+                let wr = ui.Scene.open<Msg>(64, 320.0, 180.0)
+                let shr = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_shadow_card)
+                let (nr, _, _, _, _) = count_shadow_quads(shr.core.fb.quads.view_of())
+                assert nr == 0u64
+
+                let sdv = ShadowCardModel { variant, dark, interactive, disabled: true }
+                let wdv = ui.Scene.open<Msg>(64, 320.0, 180.0)
+                let shdv = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = wdv.step_with(sdv, mut shdv, ui.OutlineText {}, draw_shadow_card)
+                let (ndv, _, _, _, _) = count_shadow_quads(shdv.core.fb.quads.view_of())
+                assert ndv == 0u64
+
+                let sd = ShadowCardModel { variant, dark, interactive, dragged: true }
+                let wd = ui.Scene.open<Msg>(64, 320.0, 180.0)
+                let shd = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = wd.step_with(sd, mut shd, ui.OutlineText {}, draw_shadow_card)
+                let (nd, dab, daa, dkb, dka) = count_shadow_quads(shd.core.fb.quads.view_of())
+                let p3 = material.surface.Shadow.pair_for_level(.Level3, dark)
+                assert nd == 2u64
+                assert std.f32.abs(dab - p3.ambient.blur) < 0.05
+                assert std.f32.abs(daa - p3.ambient.alpha) < 0.01
+                assert std.f32.abs(dkb - p3.key.blur) < 0.05
+                assert std.f32.abs(dka - p3.key.alpha) < 0.01
+            }
+        }
+    }
+}
+
+priv fn assert_focus_ring_emitted(quads: [ui.engine.QuadInst], target_r: ui.Rect, vw: f32, vh: f32) {
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            assert r[0u64] <= target_r.x + 1.0 && r[1u64] <= target_r.y + 1.0
+            assert r[0u64] + r[2u64] >= target_r.x + target_r.w - 1.0
+            assert r[1u64] + r[3u64] >= target_r.y + target_r.h - 1.0
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+test "press_card enforces single-layer ripple, auto-release, Role.Button, focus_for unclipped rings, dragged, and disabled" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 760.0, 420.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let sc = material.color.ColorScheme.baseline_dark()
+    let irow = ui.key("root").child("interactive_row")
+    let drow = ui.key("root").child("disabled_row")
+    let pe_id = irow.child("p_elev")
+    let pe_face = pe_id.child("face")
+    let pe_rip = pe_face.child("ripple_wrap").child("ripple")
+    let pf_id = irow.child("p_filled")
+    let po_id = irow.child("p_outlined")
+    let dis_el = drow.child("dis_elev")
+    let dis_ol = drow.child("dis_outlined")
+
+    // Resting Elevated interactive card: focus_for on outer wrapper, 8% hover / 10% focus on face, Role.Button.
+    let .Some(pe_ix) = w.slab.shown.find(pe_id) else { assert false; return }
+    let .Some(pe_fix) = w.slab.shown.find(pe_face) else { assert false; return }
+    let pe_r = w.slab.shown.presented[pe_ix]
+    assert w.slab.shown.style[pe_ix].focus_for == pe_id
+    assert w.slab.shown.style[pe_fix].hover_bg == .Some(material.surface.state_layer(sc.surface_container_low, sc.on_surface, 0.08))
+    assert w.slab.shown.style[pe_fix].pressed_bg == .Some(material.surface.state_layer(sc.surface_container_low, sc.on_surface, 0.10))
+    assert w.slab.shown.find(pe_rip) is .None
+    let .Some(pe_sem) = w.a11y.node(pe_id) else { assert false; return }
+    assert pe_sem.role is .Button && (pe_sem.flags & ui.DISABLED) == 0u8
+
+    // Keyboard focus emits unclipped focus ring quads surrounding Elevated, Filled, and Outlined cards in Dark & Light.
+    for target in [pe_id, pf_id, po_id] {
+        w.input_with(mut s, .Focus { id: target }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let .Some(tr) = rect_of(w.slab.shown, target) else { assert false; return }
+        assert_focus_ring_emitted(sh.core.fb.quads.view_of(), tr, 760.0, 420.0)
+    }
+
+    // Light mode unclipped focus ring check.
+    let sl = Harness { dark: false }
+    let wl = ui.Scene.open<Msg>(512, 760.0, 420.0)
+    let shl = ui.Window.headless(.Light)
+    let _ = wl.step_with(sl, mut shl, ui.OutlineText {}, draw_harness)
+    wl.input_with(mut sl, .Focus { id: pe_id }, draw_harness, on_harness)
+    let _ = wl.step_with(sl, mut shl, ui.OutlineText {}, draw_harness)
+    let .Some(pel_r) = rect_of(wl.slab.shown, pe_id) else { assert false; return }
+    assert_focus_ring_emitted(shl.core.fb.quads.view_of(), pel_r, 760.0, 420.0)
+
+    // Pointer down -> active circular ripple + single-state-layer suppression of hover_bg/pressed_bg.
+    let cx = pe_r.x + pe_r.w * 0.5
+    let cy = pe_r.y + pe_r.h * 0.5
+    w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+    assert s.press.is_pressed(pe_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 48_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(pe_down_ix) = w.slab.shown.find(pe_face) else { assert false; return }
+    assert w.slab.shown.style[pe_down_ix].hover_bg == .Some(sc.surface_container_low)
+    assert w.slab.shown.style[pe_down_ix].pressed_bg == .Some(sc.surface_container_low)
+    let .Some(rip_ix) = w.slab.shown.find(pe_rip) else { assert false; return }
+    assert w.slab.shown.style[rip_ix].corners == ui.CornerShape.Circle
+    assert w.slab.shown.style[rip_ix].scale > 1.0
+
+    // Release outside bounds -> no activation, press cleared.
+    w.input_with(mut s, .Up { x: pe_r.x + pe_r.w + 40.0, y: cy }, draw_harness, on_harness)
+    assert !s.press.is_pressed(pe_id) && s.opens == 0u64
+
+    // Press + release inside -> activates AND auto-releases press via Press.route, ripple fades out cleanly.
+    w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Up { x: cx, y: cy }, draw_harness, on_harness)
+    assert !s.press.is_pressed(pe_id)
+    assert s.opens == 1u64 && s.last_tag == 1u64
+
+    // Keyboard Activate on Filled card.
+    w.input_with(mut s, .Activate { id: pf_id }, draw_harness, on_harness)
+    assert s.opens == 2u64 && s.last_tag == 2u64
+
+    // After fade-out completes, ripple disappears and 8% hover restores.
+    w.input_with(mut s, .Tick { now_ns: 1_500_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(pe_rip) is .None
+    let .Some(pe_rest_ix) = w.slab.shown.find(pe_face) else { assert false; return }
+    assert w.slab.shown.style[pe_rest_ix].hover_bg == .Some(material.surface.state_layer(sc.surface_container_low, sc.on_surface, 0.08))
+
+    // Dragged press_card applies 16% state layer and suppresses ripple & hover.
+    s.dragged = true
+    w.input_with(mut s, .Tick { now_ns: 1_516_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(pe_drag_ix) = w.slab.shown.find(pe_face) else { assert false; return }
+    assert w.slab.shown.style[pe_drag_ix].bg == .Some(material.surface.state_layer(sc.surface_container_low, sc.on_surface, 0.16))
+    assert w.slab.shown.style[pe_drag_ix].hover_bg is .None
+    assert w.slab.shown.style[pe_drag_ix].pressed_bg is .None
+    s.dragged = false
+
+    // Input.Cancel clears active press without activating.
+    w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+    assert s.press.is_pressed(pe_id)
+    w.input_with(mut s, .Cancel, draw_harness, on_harness)
+    assert !s.press.is_pressed(pe_id) && s.opens == 2u64
+
+    // Disabled cards keep Role.Button + ui.DISABLED, clear focus_for, drop clicks & Activate.
+    let .Some(dis_r) = rect_of(w.slab.shown, dis_el) else { assert false; return }
+    w.input_with(mut s, .Down { x: dis_r.x + dis_r.w * 0.5, y: dis_r.y + dis_r.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: dis_r.x + dis_r.w * 0.5, y: dis_r.y + dis_r.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: dis_el }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: dis_ol }, draw_harness, on_harness)
+    assert s.disabled_hits == 0u64
+    let .Some(dis_ix) = w.slab.shown.find(dis_el) else { assert false; return }
+    let .Some(dis_face_ix) = w.slab.shown.find(dis_el.child("face")) else { assert false; return }
+    let .Some(dis_ol_ix) = w.slab.shown.find(dis_ol) else { assert false; return }
+    assert w.slab.shown.style[dis_ix].focus_for == ui.NO_KEY
+    assert w.slab.shown.style[dis_ix].shadow_alpha > 0.0
+    assert w.slab.shown.style[dis_face_ix].bg == .Some(sc.surface)
+    assert w.slab.shown.style[dis_face_ix].shadow_alpha > 0.0
+    assert w.slab.shown.style[dis_ol_ix].border == .Some(ui.Color.over_srgb(sc.surface_container_low, sc.outline, 0.12))
+    let .Some(dis_sem) = w.a11y.node(dis_el) else { assert false; return }
+    assert dis_sem.role is .Button && (dis_sem.flags & ui.DISABLED) != 0u8
+}
+
+test "warm-frame Cards allocate zero heap memory across static, elevated, and active ripple frames" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 760.0, 420.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Press elevated card to exercise warm ripple frames too.
+    let pe_id = ui.key("root").child("interactive_row").child("p_elev")
+    let .Some(pe_r) = rect_of(w.slab.shown, pe_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: pe_r.x + 40.0, y: pe_r.y + 40.0 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}
+
+priv fn draw_custom_card(s: Harness, mut v: ui.View<Msg>) {
+    let custom_shapes = material.shape.Shapes {
+        medium: material.shape.Shape.rounded(20.0)
+        ..material.shape.Shapes.baseline()
+    }
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let mo = material.motion.MotionScheme.expressive()
+    let ty = material.typography.Typography.baseline()
+    provide { material.Theme.Custom(scheme, mo, custom_shapes, ty) } {
+        let root_st = v.style(ui.Style { bg: .Some(scheme.surface), pad: ui.Insets.all(16.0) })
+        v.col("custom_root", ui.Box { h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+            material.press_card(
+                mut v, "hug_media", "Hug media card",
+                .Fixed { pt: 220.0 }, .Hug,
+                material.CardStyle { variant: .Elevated, pad: ui.Insets.zero() },
+                s.press, wrap_interact, .Open { tag: 9u64 },
+            ) { mut v, move fg =>
+                let hdr_st = v.style(ui.Style { bg: .Some(scheme.primary_container) })
+                v.rect("banner", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, style: hdr_st })
+                v.decorative()
+                let lbl_st = v.style(ui.Style {
+                    font: ty.get(.BodyMedium).font()
+                    color: .Some(fg)
+                    pad: ui.Insets.all(12.0)
+                })
+                v.text_box("caption", "Full-bleed banner", .Fill, .Hug, lbl_st)
+                v.decorative()
+            }
+        }
+    }
+}
+
+test "press_card respects Theme.shapes(), zero padding full-bleed layout, and Hug height with active ripple" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 360.0, 220.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_card)
+
+    let cid = ui.key("custom_root").child("hug_media")
+    let .Some(c_ix) = w.slab.shown.find(cid) else { assert false; return }
+    assert w.slab.shown.style[c_ix].radius == 20.0
+
+    let .Some(cr) = rect_of(w.slab.shown, cid) else { assert false; return }
+    let .Some(br) = rect_of(w.slab.shown, cid.child("face").child("body").child("banner")) else { assert false; return }
+    assert std.f32.abs(br.x - cr.x) < 0.05 && std.f32.abs(br.y - cr.y) < 0.05
+    assert std.f32.abs(br.w - cr.w) < 0.05
+    assert cr.h > 70.0
+
+    w.input_with(mut s, .Down { x: cr.x + 20.0, y: cr.y + 20.0 }, draw_custom_card, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_card)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_custom_card, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_card)
+    assert w.slab.shown.find(cid.child("face").child("ripple_wrap").child("ripple")) is .Some(_)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 360.0, 220.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+}

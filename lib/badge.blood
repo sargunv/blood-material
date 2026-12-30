@@ -1,0 +1,496 @@
+/// Material 3 Badges (`badge` and `badged_box`) built on Blood `pkg/ui`.
+///
+/// Mirrors `androidx.compose.material3:material3:1.4.0` (`Badge.kt` and `BadgeTokens.kt`):
+/// `6.0 × 6.0` pt small dot badges (`BADGE_DOT_SIZE`), `16.0` pt tall large count/label
+/// capsule badges (`BADGE_LARGE_HEIGHT`) with `4.0` pt horizontal padding (`BADGE_LARGE_PAD_X`),
+/// `Full` (`Capsule`) corner shape, `error` container / `on_error` `LabelSmall` text (or
+/// automatic `content_color_for` pairing when overriding `bg`), zero-allocation `999+` count
+/// formatting, `FastSpatial` scale pop-in/out and count-bump springs, Compose-calibrated
+/// top-end anchoring in `badged_box` with automatic RTL mirroring, screen-reader labeling,
+/// `Style.transition: .Inherit`, and zero warm-frame heap allocations.
+namespace material
+
+// ---------------------------------------------------------------------------
+// M3 1.4.0 Badge Tokens & Constants
+// ---------------------------------------------------------------------------
+
+/// Diameter (pt) of a small dot badge (`BadgeTokens.Size = 6.0.dp`).
+pub const BADGE_DOT_SIZE: f32 = 6.0
+/// Height and minimum width (pt) of a large badge with content (`BadgeTokens.LargeSize = 16.0.dp`).
+pub const BADGE_LARGE_HEIGHT: f32 = 16.0
+/// Leading and trailing horizontal padding (pt) inside a large badge (`BadgeWithContentHorizontalPadding = 4.dp`).
+pub const BADGE_LARGE_PAD_X: f32 = 4.0
+/// Horizontal and vertical overlap (pt) for a small dot badge in `badged_box` (`BadgeOffset = 6.dp`).
+pub const BADGE_DOT_OFFSET: f32 = 6.0
+/// Horizontal overlap (pt) from anchor end edge for a large badge (`BadgeWithContentHorizontalOffset = 12.dp`).
+pub const BADGE_LARGE_OFFSET_X: f32 = 12.0
+/// Vertical overlap (pt) from anchor top edge for a large badge (`BadgeWithContentVerticalOffset = 14.dp`).
+pub const BADGE_LARGE_OFFSET_Y: f32 = 14.0
+/// Default count ceiling before formatting as `"999+"`.
+pub const BADGE_DEFAULT_MAX_COUNT: u64 = 999u64
+
+priv const BADGE_VIS_EPS: f32 = 0.02
+priv const BADGE_BUMP_SCALE: f32 = 0.14
+priv const BADGE_MAX_SCALE: f32 = 1.18
+
+// ---------------------------------------------------------------------------
+// Badge Kinds, Styles & Pure Helpers (Zero Heap Allocs)
+// ---------------------------------------------------------------------------
+
+/// Content variant for Material 3 `badge` and `badged_box`.
+@derive(Eq, Hash, Show)
+pub enum BadgeKind {
+    /// Small `6 × 6` pt presence indicator dot.
+    Dot
+    /// Large numeric badge formatted via `format_badge_count` (capped at `style.max_count`, e.g. `"999+"`).
+    Count(u64)
+    /// Large text badge displaying a concise caller-supplied label (e.g. `"NEW"`).
+    Label(str)
+}
+
+/// Visual, count-capping, visibility, and accessibility options for `badge` and `badged_box`.
+@derive(Copy, Eq)
+pub struct BadgeStyle {
+    /// Optional container color override (`.None` uses `Theme.colors().error`).
+    pub bg: Option<ui.Color> = .None
+    /// Optional foreground ink override (`.None` pairs with `bg` via `content_color_for`, defaulting to `on_error`).
+    pub fg: Option<ui.Color> = .None
+    /// Maximum count displayed verbatim before appending `"+"` (`999` default; `0` disables capping).
+    pub max_count: u64 = BADGE_DEFAULT_MAX_COUNT
+    /// Hides `BadgeKind.Count(0)` cleanly when `true` (`false` displays `"0"`).
+    pub hide_zero: bool = false
+    /// Marks the badge decorative (`v.decorative()`) when an enclosing control already owns the accessible name.
+    pub decorative: bool = false
+}
+
+/// Formats `count` into a badge label, capping at `"${max_count}+"` when `max_count > 0 && count > max_count`.
+///
+/// Maximum output length is 21 bytes (`u64.MAX` + `"+"`), fitting entirely inside Blood's
+/// 23-byte inline `str` representation with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn format_badge_count(count: u64, max_count: u64 = BADGE_DEFAULT_MAX_COUNT) -> str {
+    let out = ""
+    if max_count > 0u64 && count > max_count {
+        std.text.push_u64(mut out, max_count)
+        out.push("+")
+    } else {
+        std.text.push_u64(mut out, count)
+    }
+    out
+}
+
+/// Resolves `(container_color, content_color)` for `style` under `scheme`.
+///
+/// Defaults to `(scheme.error, scheme.on_error)`. When `style.bg` overrides the container
+/// color without an explicit `style.fg`, pairs automatically via `try_content_color_for`
+/// (matching Compose `Badge`'s `contentColorFor(containerColor)`), falling back to `on_error`.
+@budget(max_heap_allocs: 0)
+pub fn resolve_badge_colors(
+    scheme: material.color.ColorScheme,
+    style: BadgeStyle,
+) -> (ui.Color, ui.Color) {
+    match style.bg {
+        .None => (scheme.error, style.fg ?? scheme.on_error)
+        .Some(custom_bg) => {
+            let fg = style.fg ?? material.surface.try_content_color_for(scheme, custom_bg) ?? scheme.on_error
+            (custom_bg, fg)
+        }
+    }
+}
+
+/// True when `kind` is visibly shown under `style` (`false` only for `Count(0)` with `hide_zero: true`).
+@budget(max_heap_allocs: 0)
+pub fn BadgeKind.is_visible(kind: BadgeKind, style: BadgeStyle) -> bool {
+    match kind {
+        .Count(0u64) => !style.hide_zero
+        _ => true
+    }
+}
+
+/// True for the small `6 × 6` pt dot badge variant (`BadgeKind.Dot`).
+@budget(max_heap_allocs: 0)
+pub fn BadgeKind.is_dot(kind: BadgeKind) -> bool {
+    kind is .Dot
+}
+
+// ---------------------------------------------------------------------------
+// Internal Layout, Typography & Motion Helpers
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct BadgeMotion {
+    vis: f32
+    scale: f32
+    opacity: f32
+    bw: f32
+    bh: f32
+    off_x: f32
+    off_y: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn badge_content_sig(badge_opt: Option<BadgeKind>, style: BadgeStyle) -> (bool, bool, f32) {
+    match badge_opt {
+        .None => (false, false, 0.0)
+        .Some(kind) => {
+            let visible = kind.is_visible(style)
+            match kind {
+                .Dot => (visible, false, 0.0)
+                .Count(n) => {
+                    let capped = if style.max_count > 0u64 && n > style.max_count {
+                        style.max_count.saturating_add(1u64)
+                    } else {
+                        n
+                    }
+                    (visible, true, (capped & 1023u64).to_f32())
+                }
+                .Label(s) => (visible, true, (ui.Stamp.stamp(s) & 1023u64).to_f32())
+            }
+        }
+    }
+}
+
+/// Samples unconditional `FastSpatial` springs for visibility pop-in/out and count/label
+/// change micro-bounce, plus instant-tracking geometry-memory slots (`badge_w`, `badge_h`,
+/// `badge_ox`, `badge_oy`) that snap in `0 ms` while visible (via temporary `.Instant` pref)
+/// and hold bit-exact values while hidden (`std.f32.NAN` in `Track.aim` preserves `t.target()`
+/// with zero wakeups), so even a rapid `7 -> 999+ -> Clear` (4 ms apart) shrinks the exact
+/// wide capsule smoothly in place with `< 0.1 pt` center shift before idling cleanly.
+priv fn sample_badge_motion<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    bw: f32,
+    bh: f32,
+    off_x: f32,
+    off_y: f32,
+    sig: f32,
+) -> BadgeMotion needs { material.Theme } {
+    let mo = material.Theme.motion()
+    let sp = mo.token(.FastSpatial)
+    let vis_target: f32 = if visible { 1.0 } else { 0.0 }
+    let hold: f32 = std.f32.NAN
+
+    let vis_s: f32 = vis_target
+    let cnt_s: f32 = sig
+    let bw_s: f32 = bw
+    let bh_s: f32 = bh
+    let ox_s: f32 = off_x
+    let oy_s: f32 = off_y
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        vis_s = sv.spring("badge_vis", vis_target, sp)
+        if visible {
+            cnt_s = sv.spring("badge_cnt", sig, sp)
+        }
+        let saved_pref = sv.springs.pref
+        sv.springs.pref = ui.MotionPref.Instant
+        if !visible {
+            cnt_s = sv.spring("badge_cnt", hold, sp)
+        }
+        bw_s = sv.spring("badge_w", if visible { bw } else { hold }, sp)
+        bh_s = sv.spring("badge_h", if visible { bh } else { hold }, sp)
+        ox_s = sv.spring("badge_ox", if visible { off_x } else { hold }, sp)
+        oy_s = sv.spring("badge_oy", if visible { off_y } else { hold }, sp)
+        sv.springs.pref = saved_pref
+    }
+
+    let diff = std.num.min<f32>(std.f32.abs(cnt_s - sig), 1.0)
+    let bump = if visible { diff * BADGE_BUMP_SCALE } else { 0.0 }
+    let raw_scale = std.num.max<f32>(vis_s * (1.0 + bump), 0.0)
+    let scale = std.num.min<f32>(raw_scale, BADGE_MAX_SCALE)
+    let opacity = ui.clamp01(vis_s)
+    let eff_bw = if visible { bw } else { std.num.max<f32>(bw_s, BADGE_DOT_SIZE) }
+    let eff_bh = if visible { bh } else { std.num.max<f32>(bh_s, BADGE_DOT_SIZE) }
+    let eff_ox = if visible { off_x } else { std.num.max<f32>(ox_s, BADGE_DOT_OFFSET) }
+    let eff_oy = if visible { off_y } else { std.num.max<f32>(oy_s, BADGE_DOT_OFFSET) }
+    BadgeMotion { vis: vis_s, scale, opacity, bw: eff_bw, bh: eff_bh, off_x: eff_ox, off_y: eff_oy }
+}
+
+priv fn badge_label_font() -> ui.Font needs { material.Theme } {
+    material.Theme.typography().get(.LabelSmall).font_aligned(.Center)
+}
+
+/// Computes the exact width (pt) of a large badge displaying `txt` in `font`:
+/// `max(ceil(raw_w * 1.12 + 2 * BADGE_LARGE_PAD_X), BADGE_LARGE_HEIGHT)`, keeping single
+/// digits at a clean `16 × 16` pt circle while reserving horizontal headroom for wider
+/// browser/host system fonts on multi-character strings like `"999+"`.
+priv fn measure_large_badge_w<Msg>(mut v: ui.View<Msg>, txt: str, font: ui.Font) -> f32 {
+    if txt.is_empty() {
+        return BADGE_LARGE_HEIGHT
+    }
+    let raw_w = v.measure_text(txt, font)
+    let needed = raw_w * 1.12 + 2.0 * BADGE_LARGE_PAD_X
+    std.f32.ceil(std.num.max<f32>(needed, BADGE_LARGE_HEIGHT))
+}
+
+priv fn emit_dot_badge<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    bg: ui.Color,
+    scale: f32,
+    opacity: f32,
+    decorative: bool,
+) needs { material.Theme } {
+    let sh = material.Theme.shapes().get(.Full)
+    let st = v.style(sh.apply(ui.Style {
+        bg: .Some(bg)
+        scale
+        anchor_x: 0.5
+        anchor_y: 0.5
+        opacity
+        transition: .Inherit
+    }))
+    v.rect(key, ui.Box {
+        w: .Fixed { pt: BADGE_DOT_SIZE }
+        h: .Fixed { pt: BADGE_DOT_SIZE }
+        style: st
+    })
+    if decorative {
+        v.decorative()
+    } else {
+        v.describe_label("New notification")
+    }
+}
+
+priv fn emit_large_badge<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    txt: str,
+    bw: f32,
+    bg: ui.Color,
+    fg: ui.Color,
+    font: ui.Font,
+    scale: f32,
+    opacity: f32,
+    decorative: bool,
+) needs { material.Theme } {
+    let sh = material.Theme.shapes().get(.Full)
+    let pill_st = v.style(sh.apply(ui.Style {
+        bg: .Some(bg)
+        scale
+        anchor_x: 0.5
+        anchor_y: 0.5
+        opacity
+        transition: .Inherit
+    }))
+    let text_st = v.style(ui.Style {
+        font
+        text_align: .Some(.Center)
+        text_trim: .Cap
+        color: .Some(fg)
+        transition: .Inherit
+    })
+    v.row(key, ui.Box {
+        w: .Fixed { pt: bw }
+        h: .Fixed { pt: BADGE_LARGE_HEIGHT }
+        align: .Center
+        justify: .Center
+        style: pill_st
+    }) { mut v =>
+        if decorative {
+            v.decorative()
+        } else if !txt.is_empty() {
+            v.describe_label(txt)
+        } else {
+            v.describe_label("New notification")
+        }
+        if !txt.is_empty() {
+            v.text_box("label", txt, .Fill, .Fill, text_st)
+            v.decorative()
+        }
+    }
+}
+
+priv fn emit_exiting_badge<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    bg: ui.Color,
+    bw: f32,
+    bh: f32,
+    scale: f32,
+    opacity: f32,
+) needs { material.Theme } {
+    let sh = material.Theme.shapes().get(.Full)
+    let st = v.style(sh.apply(ui.Style {
+        bg: .Some(bg)
+        scale
+        anchor_x: 0.5
+        anchor_y: 0.5
+        opacity
+        transition: .Inherit
+    }))
+    v.rect(key, ui.Box {
+        w: .Fixed { pt: bw }
+        h: .Fixed { pt: bh }
+        style: st
+    })
+    v.decorative()
+}
+
+// ---------------------------------------------------------------------------
+// Public Entrypoints: `badge` and `badged_box`
+// ---------------------------------------------------------------------------
+
+/// Emits a standalone Material 3 badge (`Dot`, `Count`, or `Label`) with `FastSpatial`
+/// scale pop-in/out and count-bump springs.
+///
+/// Uses `Theme.colors().error` / `on_error`, `LabelSmall` typography, `ShapeToken.Full`
+/// capsule corners, `Style.transition: .Inherit`, and zero warm-frame heap allocations.
+/// Exposes a screen-reader label via `v.describe_label` unless `style.decorative` is `true`
+/// (callers may follow with `v.describe_label(...)` to override with a localized description).
+pub fn badge<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    kind: BadgeKind,
+    style: BadgeStyle = BadgeStyle {},
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let (bg, fg) = resolve_badge_colors(c, style)
+    let visible = kind.is_visible(style)
+    let font = badge_label_font()
+    let count_txt = ""
+    let bw: f32 = BADGE_DOT_SIZE
+    let bh: f32 = BADGE_DOT_SIZE
+    let off_x: f32 = BADGE_DOT_OFFSET
+    let off_y: f32 = BADGE_DOT_OFFSET
+    let sig: f32 = 0.0
+    if visible {
+        match kind {
+            .Dot => ()
+            .Count(n) => {
+                count_txt = format_badge_count(n, style.max_count)
+                bw = measure_large_badge_w(mut v, count_txt, font)
+                bh = BADGE_LARGE_HEIGHT
+                off_x = BADGE_LARGE_OFFSET_X
+                off_y = BADGE_LARGE_OFFSET_Y
+                let capped = if style.max_count > 0u64 && n > style.max_count {
+                    style.max_count.saturating_add(1u64)
+                } else {
+                    n
+                }
+                sig = (capped & 1023u64).to_f32()
+            }
+            .Label(s) => {
+                bw = measure_large_badge_w(mut v, s, font)
+                bh = BADGE_LARGE_HEIGHT
+                off_x = BADGE_LARGE_OFFSET_X
+                off_y = BADGE_LARGE_OFFSET_Y
+                sig = (ui.Stamp.stamp(s) & 1023u64).to_f32()
+            }
+        }
+    }
+    let bm = sample_badge_motion(mut v, key, visible, bw, bh, off_x, off_y, sig)
+    if bm.vis <= BADGE_VIS_EPS || bm.scale <= BADGE_VIS_EPS {
+        return
+    }
+    if !visible {
+        emit_exiting_badge(mut v, key, bg, bm.bw, bm.bh, bm.scale, bm.opacity)
+        return
+    }
+    match kind {
+        .Dot => emit_dot_badge(mut v, key, bg, bm.scale, bm.opacity, style.decorative)
+        .Count(_) => emit_large_badge(mut v, key, count_txt, bw, bg, fg, font, bm.scale, bm.opacity, style.decorative)
+        .Label(s) => emit_large_badge(mut v, key, s, bw, bg, fg, font, bm.scale, bm.opacity, style.decorative)
+    }
+}
+
+/// Anchors an optional Material 3 badge (`badge_opt`) at the top-end corner of `content`,
+/// matching Compose `BadgedBox` (`Badge.kt`): outer `badged_box` dimensions always equal
+/// the anchor's own size (zero sibling layout shift across badge visibility or count
+/// changes), with `BadgeOffset = 6.0` pt for small dots and
+/// `BadgeWithContentHorizontalOffset = 12.0` pt / `BadgeWithContentVerticalOffset = 14.0` pt
+/// for large count/label badges.
+///
+/// Automatically mirrors badge placement to the top-left corner under `v.rtl()` while
+/// preserving `v.rtl()` and pointer clicks inside `content`, freezes pill dimensions and
+/// anchor-relative offsets during `FastSpatial` exit springs so wide pills (`"999+"`) shrink
+/// smoothly in place, keeps `Style.transition: .Inherit`, and performs zero warm-frame heap
+/// allocations.
+pub fn badged_box<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    badge_opt: Option<BadgeKind>,
+    style: BadgeStyle,
+    content: |mut ui.View<Msg>| -> (),
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let (bg, fg) = resolve_badge_colors(c, style)
+    let (visible, is_large, sig) = badge_content_sig(badge_opt, style)
+
+    let font = badge_label_font()
+    let count_txt = ""
+    let bw: f32 = BADGE_DOT_SIZE
+    let bh: f32 = BADGE_DOT_SIZE
+    let off_x: f32 = BADGE_DOT_OFFSET
+    let off_y: f32 = BADGE_DOT_OFFSET
+    if visible && is_large {
+        match badge_opt {
+            .Some(.Count(n)) => {
+                count_txt = format_badge_count(n, style.max_count)
+                bw = measure_large_badge_w(mut v, count_txt, font)
+            }
+            .Some(.Label(s)) => {
+                bw = measure_large_badge_w(mut v, s, font)
+            }
+            _ => ()
+        }
+        bh = BADGE_LARGE_HEIGHT
+        off_x = BADGE_LARGE_OFFSET_X
+        off_y = BADGE_LARGE_OFFSET_Y
+    }
+
+    let plain_st = v.style(ui.Style { transition: .Inherit })
+
+    // Outer stack hugs `"anchor"` alone because `"pin"` inside `"badge_layer"` is `0 × 0`.
+    // Under LTR: `badge_layer` (`justify: .End`) puts `pin` at `(ax + aw, ay)`; `pin`
+    // (`align: .End`) shifts `offset` left by `off_x` to `[ax + aw - off_x, ax + aw]` with
+    // height `off_y`; `offset` (`align: .End, justify: .Start`) places `badge` at
+    // `(ax + aw - off_x, ay + off_y - bh)`!
+    // Under RTL: inherited `.RightToLeft` reflects `pin` to `(ax, ay)`, `offset` to
+    // `[ax, ax + off_x]`, and `badge` to `right = ax + off_x, y = ay + off_y - bh` — exact
+    // Compose `placeRelative` mirroring while preserving `v.rtl()` inside `content`!
+    v.stack(key, ui.Box { w: .Hug, h: .Hug, style: plain_st }) { mut v =>
+        v.col("anchor", ui.Box { w: .Hug, h: .Hug, style: plain_st }) { mut v =>
+            content(mut v)
+        }
+        v.row("badge_layer", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Start
+            justify: .End
+            style: plain_st
+        }) { mut v =>
+            if style.decorative {
+                v.decorative()
+            }
+            let bm = sample_badge_motion(mut v, "badge", visible, bw, bh, off_x, off_y, sig)
+            v.col("pin", ui.Box {
+                w: .Fixed { pt: 0.0 }
+                h: .Fixed { pt: 0.0 }
+                align: .End
+                style: plain_st
+            }) { mut v =>
+                if bm.vis > BADGE_VIS_EPS && bm.scale > BADGE_VIS_EPS {
+                    v.row("offset", ui.Box {
+                        w: .Fixed { pt: bm.off_x }
+                        h: .Fixed { pt: bm.off_y }
+                        align: .End
+                        justify: .Start
+                        style: plain_st
+                    }) { mut v =>
+                        if !visible {
+                            emit_exiting_badge(mut v, "badge", bg, bm.bw, bm.bh, bm.scale, bm.opacity)
+                        } else {
+                            match badge_opt {
+                                .Some(.Dot) => emit_dot_badge(mut v, "badge", bg, bm.scale, bm.opacity, style.decorative)
+                                .Some(.Count(_)) => emit_large_badge(mut v, "badge", count_txt, bw, bg, fg, font, bm.scale, bm.opacity, style.decorative)
+                                .Some(.Label(s)) => emit_large_badge(mut v, "badge", s, bw, bg, fg, font, bm.scale, bm.opacity, style.decorative)
+                                .None => ()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,579 @@
+namespace material.list_tests
+
+@derive(Copy, Eq)
+enum Action {
+    Select { ix: u64 }
+    Open { ix: u64 }
+    ToggleSwitch
+    Disabled
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Direct(Action)
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+struct Harness {
+    dark: bool = true
+    selected_ix: u64 = 0u64
+    opens: u64 = 0u64
+    switch_on: bool = false
+    disabled_hits: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn draw_avatar<M>(mut v: ui.View<M>, key: str, bg: ui.Color, fg: ui.Color) needs { material.Theme } {
+    let ty = material.Theme.typography()
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        corners: .Circle
+    })
+    let lbl_st = v.style(ui.Style {
+        font: ty.get(.TitleMedium).font_aligned(.Center)
+        color: .Some(fg)
+    })
+    v.stack(key, ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, style: st }) { mut v =>
+        v.decorative()
+        v.text_box("init", "A", .Fill, .Fill, lbl_st)
+        v.decorative()
+    }
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        // 1-line static item (56 pt)
+        material.list_item(
+            mut v, "one_line", "One-line item",
+            material.ListItemSpec {
+                leading_icon: .Some(.Home)
+                trailing_text: "100+"
+                divider: true
+            },
+        )
+        // 2-line static item (72 pt)
+        material.list_item(
+            mut v, "two_line", "Two-line item",
+            material.ListItemSpec {
+                supporting: "Secondary supporting copy"
+                leading_icon: .Some(.Palette)
+                trailing_icon: .Some(.ChevronRight)
+                divider: true
+                divider_inset: 16.0
+            },
+        )
+        // 3-line static item via overline + supporting (88 pt)
+        material.list_item(
+            mut v, "three_line", "Three-line item",
+            material.ListItemSpec {
+                overline: "OVERLINE"
+                supporting: "Supporting description beneath headline"
+                leading_icon: .Some(.Layers)
+                trailing_text: "2m"
+                trailing_icon: .Some(.Star)
+                divider: true
+            },
+        )
+        // 3-line forced via three_line: true without overline (88 pt)
+        material.list_item(
+            mut v, "three_forced", "Extended supporting",
+            material.ListItemSpec {
+                supporting: "Explicit three-line layout mode"
+                three_line: true
+            },
+        )
+        // Selectable interactive items (FastEffects cross-fade + SELECTABLE/SELECTED)
+        material.press_list_item(
+            mut v, "sel_0", "Inbox",
+            material.ListItemSpec {
+                supporting: "12 unread messages"
+                leading_icon: .Some(.Info)
+                trailing_text: "12"
+                selectable: true
+                selected: s.selected_ix == 0u64
+                divider: true
+            },
+            s.press, wrap_interact, .Select { ix: 0u64 },
+        )
+        material.press_list_item(
+            mut v, "sel_1", "Starred",
+            material.ListItemSpec {
+                supporting: "Pinned conversations"
+                leading_icon: .Some(.Star)
+                selectable: true
+                selected: s.selected_ix == 1u64
+                divider: true
+            },
+            s.press, wrap_interact, .Select { ix: 1u64 },
+        )
+        // Plain action row (Role.Button without SELECTABLE)
+        material.press_list_item(
+            mut v, "action_row", "Export backup",
+            material.ListItemSpec {
+                leading_icon: .Some(.Refresh)
+                trailing_icon: .Some(.ChevronRight)
+            },
+            s.press, wrap_interact, .Open { ix: 1u64 },
+        )
+        // Disabled interactive row
+        material.press_list_item(
+            mut v, "dis_row", "Unavailable setting",
+            material.ListItemSpec {
+                supporting: "Requires administrator access"
+                leading_icon: .Some(.Tune)
+                disabled: true
+            },
+            s.press, wrap_interact, .Disabled,
+        )
+        // Custom trailing slot embedding an interactive Switch via list_item_with
+        material.list_item_with(
+            mut v, "custom_switch", "Push notifications",
+            material.ListItemSpec {
+                supporting: "Alert on direct mentions"
+                leading_icon: .Some(.Sparkles)
+                divider: true
+            },
+            { mut _v, move _fg => },
+            { mut v, move _fg =>
+                material.switch(
+                    mut v, "row_sw", "Push notifications", s.switch_on,
+                    material.SwitchStyle { show_icons: true },
+                    .Direct(.ToggleSwitch),
+                )
+            },
+        )
+        // Custom leading avatar slot on press_list_item_with (no trailing slot -> zero spurious gap)
+        let av_bg = c.primary_container
+        let av_fg = c.on_primary_container
+        material.press_list_item_with(
+            mut v, "custom_avatar", "Alex Rivera",
+            material.ListItemSpec {
+                supporting: "Design systems lead"
+            },
+            s.press, wrap_interact, .Open { ix: 2u64 },
+            { mut v, move _fg =>
+                draw_avatar(mut v, "avatar", av_bg, av_fg)
+            },
+            { mut _v, move _fg => },
+        )
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_action(mut s: Harness, action: Action) {
+    match action {
+        .Select { ix } => {
+            s.selected_ix = ix
+        }
+        .Open { .. } => {
+            s.opens += 1u64
+        }
+        .ToggleSwitch => {
+            s.switch_on = !s.switch_on
+        }
+        .Disabled => {
+            s.disabled_hits += 1u64
+        }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(a) => apply_action(mut s, a)
+        .Interact(ev) => {
+            let .Some(action) = s.press.route(move ev) else { return move cmds }
+            apply_action(mut s, action)
+        }
+    }
+    move cmds
+}
+
+test "List tokens, line classification, and color resolution match M3 1.4.0 with zero allocations" {
+    assert material.LIST_ONE_LINE_H == 56.0
+    assert material.LIST_TWO_LINE_H == 72.0
+    assert material.LIST_THREE_LINE_H == 88.0
+    assert material.LIST_PAD_X == 16.0
+    assert material.LIST_PAD_Y == 8.0
+    assert material.LIST_THREE_LINE_PAD_Y == 12.0
+    assert material.LIST_GAP == 16.0
+    assert material.LIST_ICON_SIZE == 24.0
+
+    let before = std.perf.heap_allocs()
+    assert material.ListItemSpec {}.lines() == .One
+    assert material.ListItemSpec { supporting: "Sub" }.lines() == .Two
+    assert material.ListItemSpec { overline: "OVER" }.lines() == .Two
+    assert material.ListItemSpec { overline: "OVER", supporting: "Sub" }.lines() == .Three
+    assert material.ListItemSpec { three_line: true }.lines() == .Three
+    assert material.ListLines.One.min_height() == 56.0
+    assert material.ListLines.Two.min_height() == 72.0
+    assert material.ListLines.Three.min_height() == 88.0
+    assert material.ListLines.One.pad_y() == 8.0
+    assert material.ListLines.Two.pad_y() == 8.0
+    assert material.ListLines.Three.pad_y() == 12.0
+
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let off = material.ListItemSpec {}.resolve_colors(sc, 0.0)
+        assert off.bg == sc.surface
+        assert off.headline_fg == sc.on_surface
+        assert off.supporting_fg == sc.on_surface_variant
+        assert off.icon_fg == sc.on_surface_variant
+
+        let on = material.ListItemSpec { selected: true }.resolve_colors(sc, 1.0)
+        assert on.bg == sc.secondary_container
+        assert on.headline_fg == sc.on_secondary_container
+        assert on.supporting_fg == sc.on_secondary_container
+        assert on.icon_fg == sc.on_secondary_container
+
+        let mid = material.ListItemSpec { selected: true }.resolve_colors(sc, 0.5)
+        assert mid.bg != sc.surface && mid.bg != sc.secondary_container
+        assert mid.headline_fg != sc.on_surface && mid.headline_fg != sc.on_secondary_container
+
+        let dis = material.ListItemSpec { disabled: true }.resolve_colors(sc, 0.0)
+        assert dis.bg == sc.surface
+        assert dis.headline_fg == sc.on_surface.with_alpha(0.38)
+        assert dis.supporting_fg == sc.on_surface.with_alpha(0.38)
+        assert dis.icon_fg == sc.on_surface.with_alpha(0.38)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}
+
+test "Lists pass strict layout lint in Dark and Light with exact 56/72/88 pt heights, alignment, and typography" {
+    for dark in [true, false] {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(1024, 520.0, 900.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 520.0, 900.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let root = ui.key("root")
+        let .Some(r1) = rect_of(w.slab.shown, root.child("one_line")) else { assert false; return }
+        let .Some(r2) = rect_of(w.slab.shown, root.child("two_line")) else { assert false; return }
+        let .Some(r3) = rect_of(w.slab.shown, root.child("three_line")) else { assert false; return }
+        let .Some(r3f) = rect_of(w.slab.shown, root.child("three_forced")) else { assert false; return }
+
+        assert std.f32.abs(r1.h - 56.0) < 0.05
+        assert std.f32.abs(r2.h - 72.0) < 0.05
+        assert std.f32.abs(r3.h - 88.0) < 0.05
+        assert std.f32.abs(r3f.h - 88.0) < 0.05
+
+        // Verify 1-line leading icon is vertically centered while 3-line leading icon is top-aligned at 12 pt!
+        let .Some(ic1) = rect_of(w.slab.shown, root.child("one_line").child("body").child("row").child("lead_icon")) else { assert false; return }
+        let ic1_cy = (ic1.y + ic1.h * 0.5) - r1.y
+        assert std.f32.abs(ic1_cy - 27.5) < 1.0
+
+        let .Some(ic3) = rect_of(w.slab.shown, root.child("three_line").child("body").child("row").child("lead_icon")) else { assert false; return }
+        assert std.f32.abs((ic3.y - r3.y) - 12.0) < 0.5
+
+        // Verify typography scale & Inherit transitions on 3-line item.
+        let t3 = root.child("three_line").child("body").child("row").child("text")
+        let .Some(ov_ix) = w.slab.shown.find(t3.child("overline")) else { assert false; return }
+        let .Some(hd_ix) = w.slab.shown.find(t3.child("headline")) else { assert false; return }
+        let .Some(sp_ix) = w.slab.shown.find(t3.child("supporting")) else { assert false; return }
+        let .Some(tr_ix) = w.slab.shown.find(root.child("three_line").child("body").child("row").child("trailing").child("trailing_text")) else { assert false; return }
+        assert w.slab.shown.style[ov_ix].font.size_pt == 11.0
+        assert w.slab.shown.style[hd_ix].font.size_pt == 16.0
+        assert w.slab.shown.style[sp_ix].font.size_pt == 14.0
+        assert w.slab.shown.style[tr_ix].font.size_pt == 11.0
+
+        let .Some(item_ix) = w.slab.shown.find(root.child("one_line")) else { assert false; return }
+        assert w.slab.shown.style[item_ix].transition is .Inherit
+
+        // Inset divider on two_line starts at x + 16.0 in LTR.
+        let .Some(div_r) = rect_of(w.slab.shown, root.child("two_line").child("body").child("divider_wrap").child("divider")) else { assert false; return }
+        assert std.f32.abs((div_r.x - r2.x) - 16.0) < 0.5
+        assert std.f32.abs(div_r.h - 1.0) < 0.05
+    }
+}
+
+priv fn assert_focus_ring_inside_row_unoccluded(
+    quads: [ui.engine.QuadInst],
+    row_r: ui.Rect,
+    vw: f32,
+    vh: f32,
+) {
+    let found = false
+    let ring_ix: u64 = 0u64
+    let ring_r = ui.Rect.zero()
+    for ix in 0u64..quads.len() {
+        let q = quads[ix]
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            // Focus ring must stay strictly inside viewport, clip rect, AND the row's own bounds!
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            assert r[0u64] >= row_r.x - 0.05 && r[1u64] >= row_r.y - 0.05
+            assert r[0u64] + r[2u64] <= row_r.x + row_r.w + 0.05
+            assert r[1u64] + r[3u64] <= row_r.y + row_r.h + 0.05
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            ring_r = ui.Rect.new(r[0u64], r[1u64], r[2u64], r[3u64])
+            ring_ix = ix
+            found = true
+            break
+        }
+    }
+    assert found
+    // No subsequent opaque quad (such as an adjacent stacked list row) may intersect the ring!
+    for ix in (ring_ix + 1u64)..quads.len() {
+        let q = quads[ix]
+        let f = std.simd.f16x4.to_array(q.fill)
+        if f[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let sep_x = r[0u64] + r[2u64] <= ring_r.x + 0.05 || r[0u64] >= ring_r.x + ring_r.w - 0.05
+            let sep_y = r[1u64] + r[3u64] <= ring_r.y + 0.05 || r[1u64] >= ring_r.y + ring_r.h - 0.05
+            assert sep_x || sep_y
+        }
+    }
+}
+
+test "press_list_item animates FastEffects selected cross-fade, ripples, focus_for, ARIA flags, custom slots, and disabled" {
+    let s = Harness { selected_ix: 0u64 }
+    let w = ui.Scene.open<Msg>(1024, 520.0, 900.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let sc = material.color.ColorScheme.baseline_dark()
+    let root = ui.key("root")
+    let sel_0 = root.child("sel_0")
+    let sel_1 = root.child("sel_1")
+    let act_id = root.child("action_row")
+    let dis_id = root.child("dis_row")
+    let sw_row = root.child("custom_switch")
+    let sw_id = sw_row.child("body").child("row").child("row_sw")
+    let av_row = root.child("custom_avatar")
+
+    // Initial selection & ARIA flags:
+    // - sel_0: Role.Button + SELECTABLE + SELECTED, bg == secondary_container
+    // - sel_1: Role.Button + SELECTABLE (not SELECTED), bg == surface
+    // - action_row: Role.Button, NO SELECTABLE
+    // - dis_row: Role.Button + DISABLED, focus_for == NO_KEY
+    let .Some(s0_sem) = w.a11y.node(sel_0) else { assert false; return }
+    assert s0_sem.role is .Button
+    assert (s0_sem.flags & ui.SELECTABLE) != 0u8 && (s0_sem.flags & ui.SELECTED) != 0u8
+    let .Some(s1_sem) = w.a11y.node(sel_1) else { assert false; return }
+    assert s1_sem.role is .Button
+    assert (s1_sem.flags & ui.SELECTABLE) != 0u8 && (s1_sem.flags & ui.SELECTED) == 0u8
+    let .Some(act_sem) = w.a11y.node(act_id) else { assert false; return }
+    assert act_sem.role is .Button && (act_sem.flags & ui.SELECTABLE) == 0u8
+    let .Some(dis_sem) = w.a11y.node(dis_id) else { assert false; return }
+    assert dis_sem.role is .Button && (dis_sem.flags & ui.DISABLED) != 0u8
+    let .Some(dis_ix) = w.slab.shown.find(dis_id) else { assert false; return }
+    assert w.slab.shown.style[dis_ix].focus_for == ui.NO_KEY
+
+    let .Some(s0_ix) = w.slab.shown.find(sel_0) else { assert false; return }
+    let .Some(s1_ix) = w.slab.shown.find(sel_1) else { assert false; return }
+    let .Some(s1_fa_ix) = w.slab.shown.find(sel_1.child("focus_wrap").child("focus_anchor")) else { assert false; return }
+    assert w.slab.shown.style[s0_ix].bg == .Some(sc.secondary_container)
+    assert w.slab.shown.style[s1_ix].bg == .Some(sc.surface)
+    assert w.slab.shown.style[s1_fa_ix].focus_for == sel_1
+    assert w.slab.shown.find(dis_id.child("focus_wrap").child("focus_anchor")) is .None
+
+    // Emitted focus ring quad on zero-gap stacked rows (sel_0 above sel_1, sel_1 above action_row)
+    // stays strictly inside each row's own vertical bounds and is NEVER occluded by subsequent opaque rows!
+    for target in [sel_0, sel_1, act_id] {
+        w.input_with(mut s, .Focus { id: target }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let .Some(tr) = rect_of(w.slab.shown, target) else { assert false; return }
+        assert_focus_ring_inside_row_unoccluded(sh.core.fb.quads.view_of(), tr, 520.0, 900.0)
+    }
+
+    let sl = Harness { dark: false }
+    let wl = ui.Scene.open<Msg>(1024, 520.0, 900.0)
+    let shl = ui.Window.headless(.Light)
+    let _ = wl.step_with(sl, mut shl, ui.OutlineText {}, draw_harness)
+    for target in [sel_0, sel_1] {
+        wl.input_with(mut sl, .Focus { id: target }, draw_harness, on_harness)
+        let _ = wl.step_with(sl, mut shl, ui.OutlineText {}, draw_harness)
+        let .Some(tl_r) = rect_of(wl.slab.shown, target) else { assert false; return }
+        assert_focus_ring_inside_row_unoccluded(shl.core.fb.quads.view_of(), tl_r, 520.0, 900.0)
+    }
+
+    // Pointer press on sel_1 -> clipped circular ripple + single-state-layer hover suppression.
+    let .Some(s1_r) = rect_of(w.slab.shown, sel_1) else { assert false; return }
+    let px = s1_r.x + 80.0
+    let py = s1_r.y + s1_r.h * 0.5
+    w.input_with(mut s, .Down { x: px, y: py }, draw_harness, on_harness)
+    assert s.press.is_pressed(sel_1)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let rip_id = sel_1.child("ripple_wrap").child("ripple")
+    assert w.slab.shown.find(rip_id) is .Some(_)
+    let .Some(s1_down) = w.slab.shown.find(sel_1) else { assert false; return }
+    assert w.slab.shown.style[s1_down].hover_bg == .Some(sc.surface)
+
+    // Release inside sel_1 -> switches selection 0 -> 1, auto-releases press, begins FastEffects cross-fade!
+    w.input_with(mut s, .Up { x: px, y: py }, draw_harness, on_harness)
+    assert !s.press.is_pressed(sel_1) && s.selected_ix == 1u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Mid-flight at +32ms: sel_1 bg & headline ink are smooth intermediates (not snapped!).
+    let .Some(s1_mid) = w.slab.shown.find(sel_1) else { assert false; return }
+    let .Some(s1_mid_bg) = w.slab.shown.style[s1_mid].bg else { assert false; return }
+    assert s1_mid_bg != sc.surface && s1_mid_bg != sc.secondary_container
+    let .Some(s1_hd_mid) = w.slab.shown.find(sel_1.child("body").child("row").child("text").child("headline")) else { assert false; return }
+    let .Some(s1_hd_col) = w.slab.shown.style[s1_hd_mid].color else { assert false; return }
+    assert s1_hd_col != sc.on_surface && s1_hd_col != sc.on_secondary_container
+
+    // Settled at 900ms: sel_1 settles to exact secondary_container / on_secondary_container, sel_0 returns to surface.
+    w.input_with(mut s, .Tick { now_ns: 900_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(s1_end) = w.slab.shown.find(sel_1) else { assert false; return }
+    let .Some(s0_end) = w.slab.shown.find(sel_0) else { assert false; return }
+    assert w.slab.shown.style[s1_end].bg == .Some(sc.secondary_container)
+    assert w.slab.shown.style[s0_end].bg == .Some(sc.surface)
+    assert w.slab.shown.find(rip_id) is .None
+
+    // Custom trailing Switch inside list_item_with activates independently with Role.Switch!
+    let .Some(sw_sem) = w.a11y.node(sw_id) else { assert false; return }
+    assert sw_sem.role is .Switch
+    assert !s.switch_on
+    w.input_with(mut s, .Activate { id: sw_id }, draw_harness, on_harness)
+    assert s.switch_on
+
+    // Custom leading Avatar inside press_list_item_with has no spurious trailing gap and activates cleanly.
+    let .Some(av_row_r) = rect_of(w.slab.shown, av_row) else { assert false; return }
+    let .Some(av_txt_r) = rect_of(w.slab.shown, av_row.child("body").child("row").child("text")) else { assert false; return }
+    // Text extends to right edge minus 16 pt padding (no phantom 16 pt trailing gap!).
+    assert std.f32.abs((av_row_r.x + av_row_r.w - (av_txt_r.x + av_txt_r.w)) - 16.0) < 1.0
+    w.input_with(mut s, .Activate { id: av_row }, draw_harness, on_harness)
+    assert s.opens == 1u64
+
+    // Disabled row ignores pointer clicks and keyboard Activate.
+    let .Some(dis_r) = rect_of(w.slab.shown, dis_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: dis_r.x + 20.0, y: dis_r.y + 20.0 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: dis_r.x + 20.0, y: dis_r.y + 20.0 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: dis_id }, draw_harness, on_harness)
+    assert s.disabled_hits == 0u64
+}
+
+priv fn draw_rtl_list(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let rtl_st = v.style(ui.Style {
+            bg: .Some(c.surface)
+            direction: .RightToLeft
+            pad: ui.Insets.all(16.0)
+        })
+        v.col("rtl_root", ui.Box { w: .Fill, h: .Fill, style: rtl_st }) { mut v =>
+            material.press_list_item(
+                mut v, "rtl_item", "RTL Headline",
+                material.ListItemSpec {
+                    supporting: "RTL supporting line"
+                    leading_icon: .Some(.Home)
+                    trailing_icon: .Some(.ChevronRight)
+                    divider: true
+                    divider_inset: 24.0
+                },
+                s.press, wrap_interact, .Open { ix: 9u64 },
+            )
+        }
+    }
+}
+
+test "RTL mirrors leading/trailing slots, text alignment, and logical-start inset divider with zero lint findings" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 480.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_list)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 200.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    let item = ui.key("rtl_root").child("rtl_item")
+    let row = item.child("body").child("row")
+    let .Some(item_r) = rect_of(w.slab.shown, item) else { assert false; return }
+    let .Some(lead_r) = rect_of(w.slab.shown, row.child("lead_icon")) else { assert false; return }
+    let .Some(txt_r) = rect_of(w.slab.shown, row.child("text")) else { assert false; return }
+    let .Some(trail_r) = rect_of(w.slab.shown, row.child("trail_icon")) else { assert false; return }
+    let .Some(div_r) = rect_of(w.slab.shown, item.child("body").child("divider_wrap").child("divider")) else { assert false; return }
+
+    // In RTL: trailing icon on physical LEFT < text column < leading icon on physical RIGHT!
+    assert trail_r.x < txt_r.x && txt_r.x < lead_r.x
+
+    // Headline text is right-aligned under RTL.
+    let .Some(hd_ix) = w.slab.shown.find(row.child("text").child("headline")) else { assert false; return }
+    assert w.slab.shown.style[hd_ix].text_align == .Some(ui.TextAlign.Right)
+
+    // Logical-start inset divider leaves 24 pt inset on the physical RIGHT edge under RTL!
+    assert std.f32.abs(div_r.x - item_r.x) < 0.5
+    let right_gap = (item_r.x + item_r.w) - (div_r.x + div_r.w)
+    assert std.f32.abs(right_gap - 24.0) < 0.5
+
+    // RTL press ripple keeps physical left-edge press origin without mirroring.
+    w.input_with(mut s, .Down { x: item_r.x + 18.0, y: item_r.y + item_r.h * 0.5 }, draw_rtl_list, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_list)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_rtl_list, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_list)
+    let .Some(rip_r) = rect_of(w.slab.shown, item.child("ripple_wrap").child("ripple")) else { assert false; return }
+    let rip_cx = rip_r.x + rip_r.w * 0.5
+    assert rip_cx >= item_r.x + 10.0 && rip_cx < item_r.x + 160.0
+}
+
+test "warm-frame List items allocate zero heap memory across settled, selection cross-fade, and ripple frames" {
+    let s = Harness { selected_ix: 0u64 }
+    let w = ui.Scene.open<Msg>(1024, 520.0, 900.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Trigger both selection cross-fade AND active press ripple before measuring warm frames.
+    let sel_1 = ui.key("root").child("sel_1")
+    let .Some(s1_r) = rect_of(w.slab.shown, sel_1) else { assert false; return }
+    w.input_with(mut s, .Down { x: s1_r.x + 50.0, y: s1_r.y + 30.0 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: sel_1 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}

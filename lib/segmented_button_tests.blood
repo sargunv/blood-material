@@ -1,0 +1,949 @@
+namespace material.segmented_button_tests
+
+@derive(Copy, Eq)
+enum Action {
+    Single(u64)
+    Multi(u64)
+    Compact(u64)
+    IconMorph(u64)
+    AllDisabled(u64)
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Direct(Action)
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_single(move act: material.surface.PressAction<u64>) -> Msg {
+    match act {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(ix) => .Interact(.Activate(.Single(ix)))
+    }
+}
+
+fn wrap_icon_morph(move act: material.surface.PressAction<u64>) -> Msg {
+    match act {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(ix) => .Interact(.Activate(.IconMorph(ix)))
+    }
+}
+
+struct Harness {
+    dark: bool = true
+    single_ix: u64 = 0u64
+    multi_0: bool = true
+    multi_1: bool = false
+    multi_2: bool = true
+    compact_ix: u64 = 1u64
+    icon_ix: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn rects_overlap(a: ui.Rect, b: ui.Rect) -> bool {
+    a.x < b.x + b.w - 0.01
+        && a.x + a.w > b.x + 0.01
+        && a.y < b.y + b.h - 0.01
+        && a.y + a.h > b.y + 0.01
+}
+
+/// Checks that focusing `id` emits an unclipped 1.5 pt focus-ring quad strictly inside
+/// `vis_bounds` AND that NO subsequent opaque quad in `fb.quads` intersects any of the
+/// focus ring's 4 perimeter edges (preventing sibling occlusion by adjacent selected segments).
+priv fn assert_segment_focus_unoccluded(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.FakeShell,
+    draw_fn: (Harness, mut ui.View<Msg>) -> (),
+    dark: bool,
+    vw: f32,
+    vh: f32,
+    id: ui.Id,
+    vis_bounds: ui.Rect,
+) {
+    w.eph.focus = id
+    w.eph.pointer_focus = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_fn)
+    assert w.slab.shown.focus_anchor != ui.NO_NODE
+
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+
+    let quads = fb.quads.view_of()
+    let ring_ix: u64 = quads.len
+    let ring_rect = ui.Rect.zero()
+    for i in 0u64..quads.len {
+        let q = quads[i]
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0].to_f32() - 1.5) < 0.05 && f[3].to_f32() < 0.01 && ink[3].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            // Focus ring stays strictly inside the focused segment's 40pt visible bounds!
+            assert r[0] >= vis_bounds.x - 0.05 && r[0] + r[2] <= vis_bounds.x + vis_bounds.w + 0.05
+            assert r[1] >= vis_bounds.y - 0.05 && r[1] + r[3] <= vis_bounds.y + vis_bounds.h + 0.05
+            assert r[3] <= 40.05 && r[3] >= 37.5
+            // Unclipped inside viewport and active clip rect.
+            assert r[0] >= -0.5 && r[1] >= -0.5
+            assert r[0] + r[2] <= vw + 0.5 && r[1] + r[3] <= vh + 0.5
+            if cl[2] > 0.0 && cl[3] > 0.0 {
+                assert r[0] >= cl[0] - 0.05 && r[1] >= cl[1] - 0.05
+                assert r[0] + r[2] <= cl[0] + cl[2] + 0.05 && r[1] + r[3] <= cl[1] + cl[3] + 0.05
+            }
+            ring_ix = i
+            ring_rect = ui.Rect.new(r[0], r[1], r[2], r[3])
+            break
+        }
+    }
+    assert ring_ix < quads.len
+
+    // Verify NO subsequent opaque quad in `fb.quads` intersects ANY of the 4 focus-ring edges.
+    let bw: f32 = 1.5
+    let top_edge = ui.Rect.new(ring_rect.x, ring_rect.y, ring_rect.w, bw)
+    let bot_edge = ui.Rect.new(ring_rect.x, ring_rect.y + ring_rect.h - bw, ring_rect.w, bw)
+    let left_edge = ui.Rect.new(ring_rect.x, ring_rect.y, bw, ring_rect.h)
+    let right_edge = ui.Rect.new(ring_rect.x + ring_rect.w - bw, ring_rect.y, bw, ring_rect.h)
+    for k in (ring_ix + 1u64)..quads.len {
+        let q = quads[k]
+        let f = std.simd.f16x4.to_array(q.fill)
+        if f[3].to_f32() > 0.05 {
+            let qr = std.simd.f32x4.to_array(q.rect)
+            let qcl = std.simd.f32x4.to_array(q.clip)
+            let qx0 = if qcl[2] > 0.0 { std.num.max<f32>(qr[0], qcl[0]) } else { qr[0] }
+            let qy0 = if qcl[3] > 0.0 { std.num.max<f32>(qr[1], qcl[1]) } else { qr[1] }
+            let qx1 = if qcl[2] > 0.0 { std.num.min<f32>(qr[0] + qr[2], qcl[0] + qcl[2]) } else { qr[0] + qr[2] }
+            let qy1 = if qcl[3] > 0.0 { std.num.min<f32>(qr[1] + qr[3], qcl[1] + qcl[3]) } else { qr[1] + qr[3] }
+            if qx1 > qx0 && qy1 > qy0 {
+                let vis_q = ui.Rect.new(qx0, qy0, qx1 - qx0, qy1 - qy0)
+                assert !rects_overlap(vis_q, top_edge)
+                assert !rects_overlap(vis_q, bot_edge)
+                assert !rects_overlap(vis_q, left_edge)
+                assert !rects_overlap(vis_q, right_edge)
+            }
+        }
+    }
+}
+
+/// Finds the emitted 1.0 pt border quad (`border_w == 1.0, fill.a == 0.0`) whose visible clip
+/// matches segment visual rect `seg_r`, returning its encoded linear premultiplied `second_ink` `[r, g, b, a]`.
+priv fn find_segment_border_ink(quads: [ui.engine.QuadInst], seg_r: ui.Rect) -> Option<[f32; 4]> {
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0].to_f32() - 1.0) < 0.05 && f[3].to_f32() < 0.01 && ink[3].to_f32() > 0.01 {
+            let cl = std.simd.f32x4.to_array(q.clip)
+            let qr = std.simd.f32x4.to_array(q.rect)
+            let x0 = if cl[2] > 0.0 { std.num.max<f32>(qr[0], cl[0]) } else { qr[0] }
+            let y0 = if cl[3] > 0.0 { std.num.max<f32>(qr[1], cl[1]) } else { qr[1] }
+            let x1 = if cl[2] > 0.0 { std.num.min<f32>(qr[0] + qr[2], cl[0] + cl[2]) } else { qr[0] + qr[2] }
+            let y1 = if cl[3] > 0.0 { std.num.min<f32>(qr[1] + qr[3], cl[1] + cl[3]) } else { qr[1] + qr[3] }
+            if std.f32.abs(x0 - seg_r.x) < 0.5
+                && std.f32.abs(y0 - seg_r.y) < 0.5
+                && std.f32.abs((x1 - x0) - seg_r.w) < 0.5
+                && std.f32.abs((y1 - y0) - seg_r.h) < 0.5
+            {
+                return .Some([ink[0].to_f32(), ink[1].to_f32(), ink[2].to_f32(), ink[3].to_f32()])
+            }
+        }
+    }
+    .None
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 14.0, style: root_st }) { mut v =>
+        // 1. Single-select pressable segmented row (48pt touch target, 40pt visual, disabled 4th item).
+        let single_items: [material.SegmentedButtonItem; 4] = [
+            material.SegmentedButtonItem { label: "Day", selected: s.single_ix == 0u64 },
+            material.SegmentedButtonItem { label: "Week", selected: s.single_ix == 1u64 },
+            material.SegmentedButtonItem { label: "Month", selected: s.single_ix == 2u64 },
+            material.SegmentedButtonItem { label: "Year", selected: s.single_ix == 3u64, disabled: true },
+        ]
+        material.press_segmented_button_row(
+            mut v, "single", single_items,
+            material.SegmentedButtonStyle {},
+            s.press, wrap_single,
+        )
+
+        // 2. Multi-select stateless segmented row (fill: true).
+        let multi_items: [material.SegmentedButtonItem; 3] = [
+            material.SegmentedButtonItem { label: "Stars", selected: s.multi_0 },
+            material.SegmentedButtonItem { label: "Recent", selected: s.multi_1 },
+            material.SegmentedButtonItem { label: "Pinned", selected: s.multi_2 },
+        ]
+        material.segmented_button_row(
+            mut v, "multi", multi_items,
+            material.SegmentedButtonStyle { fill: true },
+        ) { i => .Direct(.Multi(i)) }
+
+        // 3. Compact opt-out (min_touch_target: false, show_checkmark: false) -> exact 40pt height.
+        let compact_items: [material.SegmentedButtonItem; 3] = [
+            material.SegmentedButtonItem { label: "Low", selected: s.compact_ix == 0u64 },
+            material.SegmentedButtonItem { label: "Med", selected: s.compact_ix == 1u64 },
+            material.SegmentedButtonItem { label: "High", selected: s.compact_ix == 2u64 },
+        ]
+        material.segmented_button_row(
+            mut v, "compact", compact_items,
+            material.SegmentedButtonStyle { min_touch_target: false, show_checkmark: false },
+        ) { i => .Direct(.Compact(i)) }
+
+        // 4. Custom leading icons with checkmark morph on selection.
+        let icon_items: [material.SegmentedButtonItem; 2] = [
+            material.SegmentedButtonItem { label: "Light", icon: .Some(.LightMode), selected: s.icon_ix == 0u64 },
+            material.SegmentedButtonItem { label: "Dark", icon: .Some(.DarkMode), selected: s.icon_ix == 1u64 },
+        ]
+        material.press_segmented_button_row(
+            mut v, "icon_morph", icon_items,
+            material.SegmentedButtonStyle {},
+            s.press, wrap_icon_morph,
+        )
+
+        // 5. All-disabled segmented row (3 items: selected | unselected | unselected) to verify both
+        //    Disabled Selected + Disabled Unselected seam (`over_srgb(secondary_container, outline, 0.12)`)
+        //    and Disabled Unselected + Disabled Unselected Porter-Duff SrcOver seam (`outline @ 0.2256`).
+        let dis_items: [material.SegmentedButtonItem; 3] = [
+            material.SegmentedButtonItem { label: "Locked", selected: true, disabled: true },
+            material.SegmentedButtonItem { label: "Off", selected: false, disabled: true },
+            material.SegmentedButtonItem { label: "Idle", selected: false, disabled: true },
+        ]
+        material.segmented_button_row(
+            mut v, "all_dis", dis_items,
+            material.SegmentedButtonStyle {},
+        ) { i => .Direct(.AllDisabled(i)) }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_action(mut s: Harness, action: Action) {
+    match action {
+        .Single(ix) => { s.single_ix = ix }
+        .Multi(ix) => {
+            if ix == 0u64 { s.multi_0 = !s.multi_0 }
+            if ix == 1u64 { s.multi_1 = !s.multi_1 }
+            if ix == 2u64 { s.multi_2 = !s.multi_2 }
+        }
+        .Compact(ix) => { s.compact_ix = ix }
+        .IconMorph(ix) => { s.icon_ix = ix }
+        .AllDisabled(_) => {}
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(action) => apply_action(mut s, action)
+        .Interact(pa) => {
+            if s.press.route(move pa) is .Some(action) {
+                apply_action(mut s, action)
+            }
+        }
+    }
+    move cmds
+}
+
+test "M3 segmented button tokens and LTR/RTL outer capsule vs 0pt inner seam shapes match spec" {
+    assert material.SEGMENTED_HEIGHT == 40.0
+    assert material.SEGMENTED_BORDER_W == 1.0
+    assert material.SEGMENTED_ICON_SIZE == 18.0
+    assert material.SEGMENTED_ICON_GAP == 8.0
+    assert material.SEGMENTED_PAD_X == 12.0
+    assert material.SEGMENTED_MIN_WIDTH == 48.0
+
+    let sh = material.shape.Shapes.baseline()
+
+    // 3-item LTR: outer end-caps Full (20pt on 40pt height), inner seams 0pt.
+    let s0 = material.segmented_item_shape(0u64, 3u64, sh).resolve(88.0, 40.0)
+    let s1 = material.segmented_item_shape(1u64, 3u64, sh).resolve(88.0, 40.0)
+    let s2 = material.segmented_item_shape(2u64, 3u64, sh).resolve(88.0, 40.0)
+    assert s0.tl == 20.0 && s0.bl == 20.0 && s0.tr == 0.0 && s0.br == 0.0
+    assert s1.tl == 0.0 && s1.tr == 0.0 && s1.br == 0.0 && s1.bl == 0.0
+    assert s2.tl == 0.0 && s2.bl == 0.0 && s2.tr == 20.0 && s2.br == 20.0
+
+    // 3-item RTL via Shape.mirrored(): item 0 rounds physical right (tr/br=20), item 2 rounds physical left (tl/bl=20).
+    let r0 = material.segmented_item_shape(0u64, 3u64, sh).mirrored().resolve(88.0, 40.0)
+    let r1 = material.segmented_item_shape(1u64, 3u64, sh).mirrored().resolve(88.0, 40.0)
+    let r2 = material.segmented_item_shape(2u64, 3u64, sh).mirrored().resolve(88.0, 40.0)
+    assert r0.tl == 0.0 && r0.bl == 0.0 && r0.tr == 20.0 && r0.br == 20.0
+    assert r1.tl == 0.0 && r1.tr == 0.0 && r1.br == 0.0 && r1.bl == 0.0
+    assert r2.tl == 20.0 && r2.bl == 20.0 && r2.tr == 0.0 && r2.br == 0.0
+
+    // Single-item row rounds all 4 corners to Full (20pt).
+    let solo = material.segmented_item_shape(0u64, 1u64, sh).resolve(88.0, 40.0)
+    assert solo.tl == 20.0 && solo.tr == 20.0 && solo.br == 20.0 && solo.bl == 20.0
+}
+
+test "segmented buttons lay out cleanly in dark and light themes with 0 strict lint findings, exact 40pt/48pt geometry, and per-segment 1pt borders" {
+    let polarities = [true, false]
+    for dark in polarities {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(512, 640.0, 420.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 640.0, 420.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0
+
+        let scheme = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let root = ui.key("root")
+
+        // 1. Default min_touch_target: true -> 48pt hit wrapper, 40pt visual pill, uniform width, crisp 1pt separators.
+        let sg = root.child("single")
+        let i0 = material.segmented_button_item_id(sg, 0u64)
+        let i1 = material.segmented_button_item_id(sg, 1u64)
+        let i2 = material.segmented_button_item_id(sg, 2u64)
+        let i3 = material.segmented_button_item_id(sg, 3u64)
+
+        let .Some(h0) = rect_of(w.slab.shown, i0) else { assert false; return }
+        let .Some(p0) = rect_of(w.slab.shown, i0.child("pill")) else { assert false; return }
+        let .Some(p1) = rect_of(w.slab.shown, i1.child("pill")) else { assert false; return }
+        let .Some(p2) = rect_of(w.slab.shown, i2.child("pill")) else { assert false; return }
+        let .Some(p3) = rect_of(w.slab.shown, i3.child("pill")) else { assert false; return }
+
+        assert h0.w >= 48.0 && h0.h == 48.0
+        assert p0.h == 40.0 && p1.h == 40.0 && p2.h == 40.0 && p3.h == 40.0
+        // Equal-width segments (matching Compose Modifier.weight(1f)).
+        assert std.f32.abs(p0.w - p1.w) < 0.05 && std.f32.abs(p1.w - p2.w) < 0.05 && std.f32.abs(p2.w - p3.w) < 0.05
+        // Exact 1pt vertical seam between adjacent segments (no double-thick 2pt border!).
+        assert std.f32.abs((p1.x - (p0.x + p0.w)) - 1.0) < 0.05
+        assert std.f32.abs((p2.x - (p1.x + p1.w)) - 1.0) < 0.05
+        assert std.f32.abs((p3.x - (p2.x + p2.w)) - 1.0) < 0.05
+
+        // Verify 1x40 vertical separator rects.
+        let .Some(sep0_r) = rect_of(w.slab.shown, sg.child("sep_0")) else { assert false; return }
+        let .Some(sep0_ix) = w.slab.shown.find(sg.child("sep_0")) else { assert false; return }
+        assert sep0_r.w == 1.0 && sep0_r.h == 40.0
+        assert w.slab.shown.style[sep0_ix].bg == .Some(scheme.outline)
+
+        // Verify LTR radii on rendered styles: outer 20pt, inner 0pt, and no per-segment border_w on pill.
+        let .Some(ix0) = w.slab.shown.find(i0.child("pill")) else { assert false; return }
+        let .Some(ix1) = w.slab.shown.find(i1.child("pill")) else { assert false; return }
+        let .Some(ix3) = w.slab.shown.find(i3.child("pill")) else { assert false; return }
+        let .Some(r0) = w.slab.shown.style[ix0].radii else { assert false; return }
+        assert r0.tl == 20.0 && r0.bl == 20.0 && r0.tr == 0.0 && r0.br == 0.0
+        assert w.slab.shown.style[ix1].corners is .Sharp && w.slab.shown.style[ix1].radius == 0.0
+        let .Some(r3) = w.slab.shown.style[ix3].radii else { assert false; return }
+        assert r3.tl == 0.0 && r3.bl == 0.0 && r3.tr == 20.0 && r3.br == 20.0
+        assert w.slab.shown.style[ix0].border_w == 0.0 && w.slab.shown.style[ix1].border_w == 0.0
+        assert w.slab.shown.style[ix0].transition is .Inherit
+        assert w.slab.shown.style[ix1].transition is .Inherit
+
+        // Selected vs unselected vs disabled color tokens.
+        assert w.slab.shown.style[ix0].bg == .Some(scheme.secondary_container)
+        assert w.slab.shown.style[ix0].color == .Some(scheme.on_secondary_container)
+        assert w.slab.shown.style[ix1].bg == .Some(ui.Color.clear())
+        assert w.slab.shown.style[ix1].color == .Some(scheme.on_surface)
+        assert w.slab.shown.style[ix3].bg == .Some(ui.Color.clear())
+        assert w.slab.shown.style[ix3].color == .Some(material.surface.disabled_content(scheme))
+
+        // Verify per-segment emitted 1pt border quads: enabled segments emit full outline (a=1.0),
+        // while disabled segment 3 in the SAME mixed row emits outline @ 0.12!
+        let fb = ui.engine.FrameBuffers.empty()
+        fb.ensure_for(w.slab.v.decl, w.slab.shown)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+        let quads = fb.quads.view_of()
+        let .Some(k0) = find_segment_border_ink(quads, p0) else { assert false; return }
+        let .Some(k1) = find_segment_border_ink(quads, p1) else { assert false; return }
+        let .Some(k2) = find_segment_border_ink(quads, p2) else { assert false; return }
+        let .Some(k3) = find_segment_border_ink(quads, p3) else { assert false; return }
+        assert k0[3] > 0.95 && k1[3] > 0.95 && k2[3] > 0.95
+        assert std.f32.abs(k3[3] - 0.12) < 0.02
+        assert std.f32.abs(k3[0] / k3[3] - k0[0]) < 0.01
+        assert std.f32.abs(k3[1] / k3[3] - k0[1]) < 0.01
+        assert std.f32.abs(k3[2] / k3[3] - k0[2]) < 0.01
+
+        // 2. Compact opt-out (min_touch_target: false): exact 40pt height, no "pill" wrapper.
+        let cg = root.child("compact")
+        let c0 = material.segmented_button_item_id(cg, 0u64)
+        let .Some(cr0) = rect_of(w.slab.shown, c0) else { assert false; return }
+        assert cr0.h == 40.0
+        assert w.slab.shown.find(c0.child("pill")) is .None
+
+        // 3. All-disabled row: Compose 1.4.0 outline @ 0.12 borders, secondary_container selected fill,
+        //    on_surface @ 0.38 ink, and exact Porter-Duff SrcOver z-index seam compositing:
+        //    - sep_0 (Disabled Selected z=5 | Disabled Unselected z=0) -> over_srgb(secondary_container, outline, 0.12)
+        //    - sep_1 (Disabled Unselected z=0 | Disabled Unselected z=0) -> outline @ (0.12 + 0.12 * 0.88 = 0.2256)
+        let dg = root.child("all_dis")
+        let d0 = material.segmented_button_item_id(dg, 0u64)
+        let d1 = material.segmented_button_item_id(dg, 1u64)
+        let .Some(d0_ix) = w.slab.shown.find(d0.child("pill")) else { assert false; return }
+        let .Some(d1_ix) = w.slab.shown.find(d1.child("pill")) else { assert false; return }
+        let .Some(d0_r) = rect_of(w.slab.shown, d0.child("pill")) else { assert false; return }
+        let .Some(d1_r) = rect_of(w.slab.shown, d1.child("pill")) else { assert false; return }
+        let .Some(dsep0_ix) = w.slab.shown.find(dg.child("sep_0")) else { assert false; return }
+        let .Some(dsep1_ix) = w.slab.shown.find(dg.child("sep_1")) else { assert false; return }
+        let dis_sel_seam = ui.Color.over_srgb(
+            scheme.secondary_container, scheme.outline, material.surface.DISABLED_CONTAINER_ALPHA,
+        )
+        let dis_ink = material.surface.disabled_content(scheme)
+        assert w.slab.shown.style[d0_ix].bg == .Some(scheme.secondary_container)
+        assert w.slab.shown.style[d0_ix].color == .Some(dis_ink)
+        assert w.slab.shown.style[d1_ix].bg == .Some(ui.Color.clear())
+        assert w.slab.shown.style[d1_ix].color == .Some(dis_ink)
+        assert w.slab.shown.style[dsep0_ix].bg == .Some(dis_sel_seam)
+        let .Some(sep1_bg) = w.slab.shown.style[dsep1_ix].bg else { assert false; return }
+        assert std.f32.abs(sep1_bg.a - 0.2256) < 0.0005
+        assert std.f32.abs(sep1_bg.r - scheme.outline.r) < 0.005
+        assert std.f32.abs(sep1_bg.g - scheme.outline.g) < 0.005
+        assert std.f32.abs(sep1_bg.b - scheme.outline.b) < 0.005
+        let .Some(dk0) = find_segment_border_ink(quads, d0_r) else { assert false; return }
+        let .Some(dk1) = find_segment_border_ink(quads, d1_r) else { assert false; return }
+        assert std.f32.abs(dk0[3] - 0.12) < 0.02 && std.f32.abs(dk1[3] - 0.12) < 0.02
+    }
+}
+
+priv fn draw_mixed_disabled_selected_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+    v.col("mix_root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        // Row A: Enabled Day, Enabled Week (selected when single_ix == 1), Disabled Locked (always selected).
+        // Tests both:
+        // - single_ix == 99 (ONLY Disabled Locked selected): Unselected Enabled Week (z=0) beside Disabled Selected Locked (z=5) -> Locked wins seam!
+        // - single_ix == 1 (Week & Locked both selected): equal z=5 -> later child Locked wins seam at rest, pressed Week (z=6) wins seam while pressed!
+        let items_a: [material.SegmentedButtonItem; 3] = [
+            material.SegmentedButtonItem { label: "Day", selected: s.single_ix == 0u64 },
+            material.SegmentedButtonItem { label: "Week", selected: s.single_ix == 1u64 },
+            material.SegmentedButtonItem { label: "Locked", selected: true, disabled: true },
+        ]
+        material.press_segmented_button_row(
+            mut v, "mixed_row", items_a,
+            material.SegmentedButtonStyle {},
+            s.press, wrap_single,
+        )
+
+        // Row B: Disabled Selected (index 0, z=5) beside Enabled Selected (index 1, z=5):
+        // equal z-index -> later child (index 1, Enabled Selected) paints full `outline` on top of seam!
+        let items_b: [material.SegmentedButtonItem; 2] = [
+            material.SegmentedButtonItem { label: "Fixed", selected: true, disabled: true },
+            material.SegmentedButtonItem { label: "Active", selected: true, disabled: false },
+        ]
+        material.segmented_button_row(
+            mut v, "tie_enabled_wins", items_b,
+            material.SegmentedButtonStyle {},
+        ) { i => .Direct(.Single(i)) }
+    }
+}
+
+priv fn draw_mixed_disabled_selected(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_mixed_disabled_selected_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_mixed_disabled_selected_themed(s, mut v) }
+    }
+}
+
+test "mixed enabled and disabled-selected segments match Compose 1.4.0 per-segment borders and z-index seam compositing in Dark and Light" {
+    let polarities = [true, false]
+    for dark in polarities {
+        let scheme = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let dis_sel_seam = ui.Color.over_srgb(
+            scheme.secondary_container, scheme.outline, material.surface.DISABLED_CONTAINER_ALPHA,
+        )
+
+        // Case A: ONLY disabled terminal segment `Locked` is selected (single_ix == 99).
+        // Unselected enabled `Week` (z=0) next to Disabled Selected `Locked` (z=5):
+        // Compose paints `Locked`'s opaque `secondary_container` + `outline @ 0.12` on top -> NOT full `outline`!
+        let s_only_dis = Harness { dark, single_ix: 99u64 }
+        let w = ui.Scene.open<Msg>(384, 520.0, 220.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s_only_dis, mut sh, ui.OutlineText {}, draw_mixed_disabled_selected)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 520.0, 220.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0
+
+        let root = ui.key("mix_root")
+        let mr = root.child("mixed_row")
+        let i0 = material.segmented_button_item_id(mr, 0u64)
+        let i1 = material.segmented_button_item_id(mr, 1u64)
+        let i2 = material.segmented_button_item_id(mr, 2u64)
+        let .Some(p0) = rect_of(w.slab.shown, i0.child("pill")) else { assert false; return }
+        let .Some(p1) = rect_of(w.slab.shown, i1.child("pill")) else { assert false; return }
+        let .Some(p2) = rect_of(w.slab.shown, i2.child("pill")) else { assert false; return }
+        let .Some(ix2) = w.slab.shown.find(i2.child("pill")) else { assert false; return }
+        assert w.slab.shown.style[ix2].bg == .Some(scheme.secondary_container)
+        assert w.slab.shown.style[ix2].color == .Some(material.surface.disabled_content(scheme))
+
+        // sep_0 (Enabled Day | Enabled Week) -> full `outline`; sep_1 (Unselected Enabled Week z=0 | Disabled Selected Locked z=5) -> `over_srgb(secondary_container, outline, 0.12)`!
+        let .Some(sep0_ix) = w.slab.shown.find(mr.child("sep_0")) else { assert false; return }
+        let .Some(sep1_ix) = w.slab.shown.find(mr.child("sep_1")) else { assert false; return }
+        assert w.slab.shown.style[sep0_ix].bg == .Some(scheme.outline)
+        assert w.slab.shown.style[sep1_ix].bg == .Some(dis_sel_seam)
+        assert w.slab.shown.style[sep1_ix].bg != .Some(scheme.outline)
+
+        // Row B equal z-index tie (Disabled Selected index 0 z=5 | Enabled Selected index 1 z=5): later child wins -> full `outline`!
+        let .Some(tie_sep_ix) = w.slab.shown.find(root.child("tie_enabled_wins").child("sep_0")) else { assert false; return }
+        assert w.slab.shown.style[tie_sep_ix].bg == .Some(scheme.outline)
+
+        // Verify per-segment 1pt border quads in `fb.quads`: enabled = full outline, disabled terminal = outline @ 0.12, no 2pt border anywhere!
+        let fb = ui.engine.FrameBuffers.empty()
+        fb.ensure_for(w.slab.v.decl, w.slab.shown)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+        let quads = fb.quads.view_of()
+        for q in quads {
+            let b = std.simd.f16x4.to_array(q.border)
+            assert b[0].to_f32() <= 1.05
+        }
+        let .Some(k0) = find_segment_border_ink(quads, p0) else { assert false; return }
+        let .Some(k1) = find_segment_border_ink(quads, p1) else { assert false; return }
+        let .Some(k2) = find_segment_border_ink(quads, p2) else { assert false; return }
+        assert k0[3] > 0.95 && k1[3] > 0.95
+        assert std.f32.abs(k2[3] - 0.12) < 0.02
+        assert std.f32.abs(k2[0] / k2[3] - k0[0]) < 0.01
+        assert std.f32.abs(k2[1] / k2[3] - k0[1]) < 0.01
+        assert std.f32.abs(k2[2] / k2[3] - k0[2]) < 0.01
+
+        // Case B: Enabled `Week` (index 1, z=5) AND Disabled `Locked` (index 2, z=5) BOTH selected:
+        // At rest (equal z=5), later child `Locked` wins seam (`dis_sel_seam`);
+        // live keyboard focus on `Week` (z=6 > 5) lifts `Week` on top (`scheme.outline`),
+        // blurring `Week` restores `Locked` (`dis_sel_seam`), and active pointer press (z=6 > 5)
+        // lifts `Week` on top (`scheme.outline`)!
+        let s_both = Harness { dark, single_ix: 1u64 }
+        let _ = w.step_with(s_both, mut sh, ui.OutlineText {}, draw_mixed_disabled_selected)
+        let .Some(sep1_tie) = w.slab.shown.find(mr.child("sep_1")) else { assert false; return }
+        assert w.slab.shown.style[sep1_tie].bg == .Some(dis_sel_seam)
+
+        // Real Scene keyboard focus onto `Week` (index 1) -> `Press.is_focused(i1)` -> z=6 > 5 -> full `outline`!
+        w.input_with(mut s_both, .Focus { id: i1 }, draw_mixed_disabled_selected, on_harness)
+        assert s_both.press.is_focused(i1)
+        let _ = w.step_with(s_both, mut sh, ui.OutlineText {}, draw_mixed_disabled_selected)
+        let .Some(sep1_focus) = w.slab.shown.find(mr.child("sep_1")) else { assert false; return }
+        assert w.slab.shown.style[sep1_focus].bg == .Some(scheme.outline)
+
+        // Moving keyboard focus to `Day` (index 0) blurs `Week` -> seam returns to `dis_sel_seam`!
+        w.input_with(mut s_both, .Focus { id: i0 }, draw_mixed_disabled_selected, on_harness)
+        assert !s_both.press.is_focused(i1) && s_both.press.is_focused(i0)
+        let _ = w.step_with(s_both, mut sh, ui.OutlineText {}, draw_mixed_disabled_selected)
+        let .Some(sep1_blur) = w.slab.shown.find(mr.child("sep_1")) else { assert false; return }
+        assert w.slab.shown.style[sep1_blur].bg == .Some(dis_sel_seam)
+
+        // Real Tab traversal from `Day` (index 0) onto `Week` (index 1) also lifts `Week` (z=6 > 5) to full `outline`!
+        w.input_with(mut s_both, .Key { key: .Tab }, draw_mixed_disabled_selected, on_harness)
+        assert s_both.press.is_focused(i1)
+        let _ = w.step_with(s_both, mut sh, ui.OutlineText {}, draw_mixed_disabled_selected)
+        let .Some(sep1_tab) = w.slab.shown.find(mr.child("sep_1")) else { assert false; return }
+        assert w.slab.shown.style[sep1_tab].bg == .Some(scheme.outline)
+
+        // Clear focus back to `Day`, then verify pointer press on `Week` (z=6 > 5) lifts seam to `outline`.
+        w.input_with(mut s_both, .Focus { id: i0 }, draw_mixed_disabled_selected, on_harness)
+        let _ = w.step_with(s_both, mut sh, ui.OutlineText {}, draw_mixed_disabled_selected)
+        w.input_with(mut s_both, .Down { x: p1.x + p1.w * 0.5, y: p1.y + p1.h * 0.5 }, draw_mixed_disabled_selected, on_harness)
+        let _ = w.step_with(s_both, mut sh, ui.OutlineText {}, draw_mixed_disabled_selected)
+        let .Some(sep1_press) = w.slab.shown.find(mr.child("sep_1")) else { assert false; return }
+        assert w.slab.shown.style[sep1_press].bg == .Some(scheme.outline)
+    }
+}
+
+test "single-select and multi-select toggle cleanly, expose Role.Button + aria-pressed, and respect disabled" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 640.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let root = ui.key("root")
+    let sg = root.child("single")
+    let s0 = material.segmented_button_item_id(sg, 0u64)
+    let s1 = material.segmented_button_item_id(sg, 1u64)
+    let s3 = material.segmented_button_item_id(sg, 3u64)
+
+    let .Some(sem0) = w.a11y.node(s0) else { assert false; return }
+    let .Some(sem1) = w.a11y.node(s1) else { assert false; return }
+    let .Some(sem3) = w.a11y.node(s3) else { assert false; return }
+    assert sem0.role is .Button && (sem0.flags & ui.SELECTABLE) != 0u8 && (sem0.flags & ui.SELECTED) != 0u8
+    assert sem1.role is .Button && (sem1.flags & ui.SELECTABLE) != 0u8 && (sem1.flags & ui.SELECTED) == 0u8
+    assert sem3.role is .Button && (sem3.flags & ui.DISABLED) != 0u8 && (sem3.flags & ui.SELECTABLE) != 0u8
+
+    // Activate segment 1 -> single_ix moves 0 -> 1 and aria-pressed swaps cleanly.
+    w.input_with(mut s, .Activate { id: s1 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert s.single_ix == 1u64
+    let .Some(sem0_off) = w.a11y.node(s0) else { assert false; return }
+    let .Some(sem1_on) = w.a11y.node(s1) else { assert false; return }
+    assert (sem0_off.flags & ui.SELECTED) == 0u8
+    assert (sem1_on.flags & ui.SELECTED) != 0u8
+
+    // Disabled segment 3 drops both pointer taps and keyboard Activate.
+    let .Some(r3) = rect_of(w.slab.shown, s3) else { assert false; return }
+    w.input_with(mut s, .Down { x: r3.x + r3.w * 0.5, y: r3.y + r3.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: r3.x + r3.w * 0.5, y: r3.y + r3.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: s3 }, draw_harness, on_harness)
+    assert s.single_ix == 1u64
+
+    // Multi-select allows multiple segments selected simultaneously.
+    let mg = root.child("multi")
+    let m0 = material.segmented_button_item_id(mg, 0u64)
+    let m1 = material.segmented_button_item_id(mg, 1u64)
+    let m2 = material.segmented_button_item_id(mg, 2u64)
+    w.input_with(mut s, .Activate { id: m1 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert s.multi_0 && s.multi_1 && s.multi_2
+    let .Some(sm0) = w.a11y.node(m0) else { assert false; return }
+    let .Some(sm1) = w.a11y.node(m1) else { assert false; return }
+    let .Some(sm2) = w.a11y.node(m2) else { assert false; return }
+    assert (sm0.flags & ui.SELECTED) != 0u8
+    assert (sm1.flags & ui.SELECTED) != 0u8
+    assert (sm2.flags & ui.SELECTED) != 0u8
+}
+
+test "mid-flight FastEffects color cross-fade (RGB-fringe-safe) and FastSpatial checkmark reveal animate smoothly without width jitter" {
+    let s = Harness { dark: false }
+    let w = ui.Scene.open<Msg>(512, 640.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let scheme = material.color.ColorScheme.baseline_light()
+    let root = ui.key("root")
+    let sg = root.child("single")
+    let s0 = material.segmented_button_item_id(sg, 0u64)
+    let s1 = material.segmented_button_item_id(sg, 1u64)
+    let p0_id = s0.child("pill")
+    let p1_id = s1.child("pill")
+
+    // Capture resting widths and checkmark presence before toggling.
+    let .Some(row_r0) = rect_of(w.slab.shown, sg) else { assert false; return }
+    let .Some(chk0_init) = rect_of(w.slab.shown, p0_id.child("content").child("check_slot")) else { assert false; return }
+    assert chk0_init.w > 18.0
+    assert w.slab.shown.find(p1_id.child("content").child("check_slot")) is .None
+
+    // Select segment 1 (deselecting segment 0).
+    w.input_with(mut s, .Activate { id: s1 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Mid-flight at 32ms:
+    // 1. Both bg and fg are true intermediates AND bg preserves exact secondary_container RGB (zero black fringe!).
+    // 2. Segment 1 checkmark slot is mid-expansion (0 < w < full), segment 0 checkmark slot is mid-retraction!
+    // 3. Total row width stays bit-exact (zero layout jitter).
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(row_mid) = rect_of(w.slab.shown, sg) else { assert false; return }
+    assert std.f32.abs(row_mid.w - row_r0.w) < 0.01
+
+    let .Some(ix1_mid) = w.slab.shown.find(p1_id) else { assert false; return }
+    let .Some(bg1_mid) = w.slab.shown.style[ix1_mid].bg else { assert false; return }
+    let .Some(fg1_mid) = w.slab.shown.style[ix1_mid].color else { assert false; return }
+    assert bg1_mid.a > 0.1 && bg1_mid.a < 0.95
+    assert std.f32.abs(bg1_mid.r - scheme.secondary_container.r) < 0.01
+    assert std.f32.abs(bg1_mid.g - scheme.secondary_container.g) < 0.01
+    assert std.f32.abs(bg1_mid.b - scheme.secondary_container.b) < 0.01
+    assert fg1_mid != scheme.on_surface && fg1_mid != scheme.on_secondary_container
+
+    let .Some(chk1_mid) = rect_of(w.slab.shown, p1_id.child("content").child("check_slot")) else { assert false; return }
+    let .Some(chk0_mid) = rect_of(w.slab.shown, p0_id.child("content").child("check_slot")) else { assert false; return }
+    assert chk1_mid.w > 1.0 && chk1_mid.w < chk0_init.w - 1.0
+    assert chk0_mid.w > 1.0 && chk0_mid.w < chk0_init.w - 1.0
+
+    // Settled at 600ms: segment 1 has exact secondary_container + full 18pt checkmark, segment 0 is clear with no checkmark.
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(ix0_end) = w.slab.shown.find(p0_id) else { assert false; return }
+    let .Some(ix1_end) = w.slab.shown.find(p1_id) else { assert false; return }
+    assert w.slab.shown.style[ix0_end].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[ix0_end].color == .Some(scheme.on_surface)
+    assert w.slab.shown.style[ix1_end].bg == .Some(scheme.secondary_container)
+    assert w.slab.shown.style[ix1_end].color == .Some(scheme.on_secondary_container)
+    assert w.slab.shown.find(p0_id.child("content").child("check_slot")) is .None
+    let .Some(chk1_end) = rect_of(w.slab.shown, p1_id.child("content").child("check_slot").child("check")) else { assert false; return }
+    assert std.f32.abs(chk1_end.w - 18.0) < 0.05 && std.f32.abs(chk1_end.h - 18.0) < 0.05
+
+    // Also verify custom-icon segment ("icon_morph") smoothly cross-fades custom icon <-> Check without width shift.
+    let ig = root.child("icon_morph")
+    let im0 = material.segmented_button_item_id(ig, 0u64)
+    let im1 = material.segmented_button_item_id(ig, 1u64)
+    let .Some(ir_before) = rect_of(w.slab.shown, ig) else { assert false; return }
+    w.input_with(mut s, .Activate { id: im1 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 632_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ir_mid) = rect_of(w.slab.shown, ig) else { assert false; return }
+    assert std.f32.abs(ir_mid.w - ir_before.w) < 0.01
+    let .Some(im0_mid) = w.slab.shown.find(im0.child("pill")) else { assert false; return }
+    let .Some(im1_mid) = w.slab.shown.find(im1.child("pill")) else { assert false; return }
+    let .Some(im0_bg) = w.slab.shown.style[im0_mid].bg else { assert false; return }
+    let .Some(im1_bg) = w.slab.shown.style[im1_mid].bg else { assert false; return }
+    assert im0_bg.a > 0.05 && im0_bg.a < 0.95 && im1_bg.a > 0.05 && im1_bg.a < 0.95
+    // Icon canvas stays fixed 18x18 throughout the morph.
+    let .Some(ic1_r) = rect_of(w.slab.shown, im1.child("pill").child("content").child("icon")) else { assert false; return }
+    assert ic1_r.w == 18.0 && ic1_r.h == 18.0
+}
+
+priv fn draw_rtl_segmented(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0), direction: .RightToLeft })
+        v.col("rtl_root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            let items: [material.SegmentedButtonItem; 3] = [
+                material.SegmentedButtonItem { label: "Start", selected: s.single_ix == 0u64 },
+                material.SegmentedButtonItem { label: "Middle", selected: s.single_ix == 1u64 },
+                material.SegmentedButtonItem { label: "End", selected: s.single_ix == 2u64 },
+            ]
+            material.press_segmented_button_row(
+                mut v, "rtl_seg", items,
+                material.SegmentedButtonStyle {},
+                s.press, wrap_single,
+            )
+        }
+    }
+}
+
+test "RTL segmented button mirrors outer capsule radii, positions item 0 on physical right, and keeps ripple physical" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 520.0, 140.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_segmented)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 520.0, 140.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    let sg = ui.key("rtl_root").child("rtl_seg")
+    let i0 = material.segmented_button_item_id(sg, 0u64)
+    let i1 = material.segmented_button_item_id(sg, 1u64)
+    let i2 = material.segmented_button_item_id(sg, 2u64)
+    let .Some(r0) = rect_of(w.slab.shown, i0.child("pill")) else { assert false; return }
+    let .Some(r1) = rect_of(w.slab.shown, i1.child("pill")) else { assert false; return }
+    let .Some(r2) = rect_of(w.slab.shown, i2.child("pill")) else { assert false; return }
+    // Under RTL, logical start (item 0) sits on physical right, logical end (item 2) on physical left.
+    assert r0.x > r1.x && r1.x > r2.x
+
+    let .Some(ix0) = w.slab.shown.find(i0.child("pill")) else { assert false; return }
+    let .Some(ix1) = w.slab.shown.find(i1.child("pill")) else { assert false; return }
+    let .Some(ix2) = w.slab.shown.find(i2.child("pill")) else { assert false; return }
+    let .Some(rad0) = w.slab.shown.style[ix0].radii else { assert false; return }
+    let .Some(rad2) = w.slab.shown.style[ix2].radii else { assert false; return }
+    assert rad0.tl == 0.0 && rad0.bl == 0.0 && rad0.tr == 20.0 && rad0.br == 20.0
+    assert w.slab.shown.style[ix1].corners is .Sharp
+    assert rad2.tl == 20.0 && rad2.bl == 20.0 && rad2.tr == 0.0 && rad2.br == 0.0
+
+    // Leading checkmark on selected item 0 sits to the physical RIGHT of its label under RTL.
+    let .Some(chk_r) = rect_of(w.slab.shown, i0.child("pill").child("content").child("check_slot")) else { assert false; return }
+    let .Some(lbl_r) = rect_of(w.slab.shown, i0.child("pill").child("content").child("label")) else { assert false; return }
+    assert chk_r.x > lbl_r.x
+
+    // Pressing near physical left edge of item 0 anchors ripple on physical left (never mirrored).
+    w.input_with(mut s, .Down { x: r0.x + 8.0, y: r0.y + r0.h * 0.5 }, draw_rtl_segmented, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_segmented)
+    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_rtl_segmented, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_segmented)
+    let .Some(rip_r) = rect_of(w.slab.shown, i0.child("pill").child("ripple_wrap").child("ripple")) else { assert false; return }
+    let rip_cx = rip_r.x + rip_r.w * 0.5
+    assert rip_cx < r0.x + r0.w * 0.45
+}
+
+test "press_segmented_button_row emits clipped ripple, upholds single-state-layer invariant through fade-out, and activates from 48pt touch margin" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 640.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let sg = ui.key("root").child("single")
+    let i1 = material.segmented_button_item_id(sg, 1u64)
+    let p1 = i1.child("pill")
+    let rip_id = p1.child("ripple_wrap").child("ripple")
+
+    let .Some(hit_r) = rect_of(w.slab.shown, i1) else { assert false; return }
+    let .Some(pill_r) = rect_of(w.slab.shown, p1) else { assert false; return }
+    assert hit_r.h == 48.0 && pill_r.h == 40.0 && pill_r.y > hit_r.y + 3.0
+
+    // Press inside top 4pt touch margin (outside visual 40pt pill) -> tracks press and clips ripple.
+    let tx = hit_r.x + hit_r.w * 0.5
+    let ty = hit_r.y + 2.0
+    w.input_with(mut s, .Down { x: tx, y: ty }, draw_harness, on_harness)
+    assert s.press.is_pressed(i1)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(ix_down) = w.slab.shown.find(p1) else { assert false; return }
+    assert w.slab.shown.style[ix_down].clip_children
+    assert w.slab.shown.style[ix_down].hover_bg == .Some(ui.Color.clear())
+    assert w.slab.shown.find(rip_id) is .Some(_)
+
+    // Release inside activates segment 1, clears active press, and keeps hover suppressed during fade-out!
+    w.input_with(mut s, .Up { x: tx, y: ty }, draw_harness, on_harness)
+    assert !s.press.is_pressed(i1)
+    assert s.single_ix == 1u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    w.input_with(mut s, .Tick { now_ns: 96_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix_fade) = w.slab.shown.find(p1) else { assert false; return }
+    // Single-state-layer invariant: hover_bg equals current base bg throughout fade-out.
+    assert w.slab.shown.style[ix_fade].hover_bg == w.slab.shown.style[ix_fade].bg
+    assert w.slab.shown.find(rip_id) is .Some(_)
+
+    // After fade-out completes, ripple node disappears and hover_bg restores HOVER_ALPHA over secondary_container.
+    w.input_with(mut s, .Tick { now_ns: 2_000_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix_rest) = w.slab.shown.find(p1) else { assert false; return }
+    let expected_hover = material.surface.state_layer(
+        scheme.secondary_container, scheme.on_secondary_container, material.surface.HOVER_ALPHA,
+    )
+    assert w.slab.shown.style[ix_rest].hover_bg == .Some(expected_hover)
+    assert w.slab.shown.find(rip_id) is .None
+
+    // Pointer down then up OUTSIDE segment 2 cancels press without changing selection.
+    let i2 = material.segmented_button_item_id(sg, 2u64)
+    let .Some(r2) = rect_of(w.slab.shown, i2) else { assert false; return }
+    w.input_with(mut s, .Down { x: r2.x + r2.w * 0.5, y: r2.y + r2.h * 0.5 }, draw_harness, on_harness)
+    assert s.press.is_pressed(i2)
+    w.input_with(mut s, .Up { x: r2.x + r2.w + 80.0, y: r2.y + r2.h + 80.0 }, draw_harness, on_harness)
+    assert !s.press.is_pressed(i2)
+    assert s.single_ix == 1u64
+}
+
+priv fn draw_edge_cases(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineLight } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+        v.col("edge_root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+            let empty_items: [material.SegmentedButtonItem; 0] = []
+            material.segmented_button_row(
+                mut v, "empty", empty_items, material.SegmentedButtonStyle {},
+            ) { i => .Direct(.Single(i)) }
+
+            let solo_items: [material.SegmentedButtonItem; 1] = [
+                material.SegmentedButtonItem { label: "Only", selected: true },
+            ]
+            material.segmented_button_row(
+                mut v, "solo", solo_items, material.SegmentedButtonStyle {},
+            ) { i => .Direct(.Single(i)) }
+
+            let icon_only_items: [material.SegmentedButtonItem; 2] = [
+                material.SegmentedButtonItem { label: "", icon: .Some(.Star), selected: s.single_ix == 0u64 },
+                material.SegmentedButtonItem { label: "", icon: .Some(.Favorite), selected: s.single_ix == 1u64 },
+            ]
+            material.segmented_button_row(
+                mut v, "icon_only", icon_only_items, material.SegmentedButtonStyle { show_checkmark: false },
+            ) { i => .Direct(.Single(i)) }
+        }
+    }
+}
+
+test "empty, single-item, and icon-only segmented button rows lay out cleanly with 0 lint findings" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 400.0, 260.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_edge_cases)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 400.0, 260.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    let root = ui.key("edge_root")
+    // Empty row emits no children.
+    assert w.slab.shown.find(material.segmented_button_item_id(root.child("empty"), 0u64)) is .None
+
+    // Single-item row rounds all 4 corners to 20pt, emits 1pt capsule border, and emits no vertical separator.
+    let solo = root.child("solo")
+    let solo_p = material.segmented_button_item_id(solo, 0u64).child("pill")
+    let .Some(solo_ix) = w.slab.shown.find(solo_p) else { assert false; return }
+    assert w.slab.shown.style[solo_ix].radius == 20.0 && w.slab.shown.style[solo_ix].radii is .None
+    let .Some(solo_b) = w.slab.shown.find(solo_p.child("border")) else { assert false; return }
+    assert w.slab.shown.style[solo_b].border_w == 1.0 && w.slab.shown.style[solo_b].radius == 20.0
+    assert w.slab.shown.find(solo.child("sep_0")) is .None
+
+    // Icon-only row meets >= 48x48 touch targets.
+    let io0 = material.segmented_button_item_id(root.child("icon_only"), 0u64)
+    let .Some(io_r) = rect_of(w.slab.shown, io0) else { assert false; return }
+    assert io_r.w >= 48.0 && io_r.h == 48.0
+}
+
+test "inset focus_for binds cleanly and emits unclipped, unoccluded focus rings even beside adjacent opaque selected segments" {
+    let polarities = [true, false]
+    for dark in polarities {
+        // Week (index 1) is selected (opaque secondary_container); focus Day (index 0) beside it!
+        let s = Harness { dark, single_ix: 1u64, compact_ix: 1u64 }
+        let w = ui.Scene.open<Msg>(512, 640.0, 420.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let root = ui.key("root")
+        let sg = root.child("single")
+        let i0 = material.segmented_button_item_id(sg, 0u64)
+        let i1 = material.segmented_button_item_id(sg, 1u64)
+        let i3 = material.segmented_button_item_id(sg, 3u64)
+
+        let .Some(fa0_ix) = w.slab.shown.find(i0.child("pill").child("focus_wrap").child("focus_anchor")) else { assert false; return }
+        let .Some(fa1_ix) = w.slab.shown.find(i1.child("pill").child("focus_wrap").child("focus_anchor")) else { assert false; return }
+        assert w.slab.shown.style[fa0_ix].focus_for == i0
+        assert w.slab.shown.style[fa1_ix].focus_for == i1
+        assert w.slab.shown.find(i3.child("pill").child("focus_wrap")) is .None
+
+        // 1. Focus Day (index 0) directly beside opaque selected Week (index 1) -> zero sibling occlusion on all 4 edges!
+        let .Some(p0_r) = rect_of(w.slab.shown, i0.child("pill")) else { assert false; return }
+        assert_segment_focus_unoccluded(mut w, s, mut sh, draw_harness, dark, 640.0, 420.0, i0, p0_r)
+
+        // 2. Focus selected Week (index 1) -> zero sibling occlusion!
+        let .Some(p1_r) = rect_of(w.slab.shown, i1.child("pill")) else { assert false; return }
+        assert_segment_focus_unoccluded(mut w, s, mut sh, draw_harness, dark, 640.0, 420.0, i1, p1_r)
+
+        // 3. Focus compact (min_touch_target: false) Low (index 0) beside selected Med (index 1) -> zero occlusion!
+        let cg = root.child("compact")
+        let c0 = material.segmented_button_item_id(cg, 0u64)
+        let .Some(c0_r) = rect_of(w.slab.shown, c0) else { assert false; return }
+        assert_segment_focus_unoccluded(mut w, s, mut sh, draw_harness, dark, 640.0, 420.0, c0, c0_r)
+    }
+}
+
+test "warm-frame segmented button draw allocates zero heap memory (settled and mid-transition)" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 640.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Trigger selection + checkmark + color + icon morph springs before measuring warm frames.
+    let root = ui.key("root")
+    w.input_with(mut s, .Activate { id: material.segmented_button_item_id(root.child("single"), 2u64) }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: material.segmented_button_item_id(root.child("icon_morph"), 1u64) }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}

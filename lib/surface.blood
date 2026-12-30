@@ -326,11 +326,13 @@ pub fn disabled_content(scheme: material.color.ColorScheme) -> ui.Color {
     scheme.on_surface.with_alpha(DISABLED_CONTENT_ALPHA)
 }
 
-/// Low-level pointer press lifecycle event recorded by interactive surfaces and buttons.
+/// Low-level pointer press and focus lifecycle event recorded by interactive surfaces and buttons.
 @derive(Copy, Eq)
 pub enum PressEvent {
     Down { id: ui.Id, x: f32, y: f32, w: f32, h: f32, time_ns: u64 = 0u64 }
     Release { id: ui.Id, time_ns: u64 = 0u64 }
+    Focus { id: ui.Id }
+    Blur { id: ui.Id }
 }
 
 /// Unified message envelope pairing pointer press/ripple tracking with activation `A`.
@@ -345,12 +347,13 @@ pub enum PressAction<A> {
     Activate(A)
 }
 
-/// Lightweight per-screen press and ripple tracker (one `Press` in `Model` serves any
+/// Lightweight per-screen press, focus, and ripple tracker (one `Press` in `Model` serves any
 /// number of interactive surfaces, buttons, cards, chips, list items, or nav items).
 @derive(Copy, Eq)
 pub struct Press {
     pub active: ui.Id = ui.NO_KEY
     pub ripple: ui.Id = ui.NO_KEY
+    pub focused: ui.Id = ui.NO_KEY
     pub x: f32 = 0.0
     pub y: f32 = 0.0
     pub w: f32 = 0.0
@@ -408,6 +411,14 @@ pub fn Press.apply(mut p: Press, ev: PressEvent) {
                 }
             }
         }
+        .Focus { id } => {
+            p.focused = id
+        }
+        .Blur { id } => {
+            if p.focused == id {
+                p.focused = ui.NO_KEY
+            }
+        }
     }
 }
 
@@ -422,6 +433,12 @@ pub fn Press.release(mut p: Press) {
 @budget(max_heap_allocs: 0)
 pub fn Press.is_pressed(p: Press, id: ui.Id) -> bool {
     !id.is_none() && p.active == id
+}
+
+/// True while `id` holds keyboard focus (tracked via `PressEvent.Focus` / `.Blur`).
+@budget(max_heap_allocs: 0)
+pub fn Press.is_focused(p: Press, id: ui.Id) -> bool {
+    !id.is_none() && p.focused == id
 }
 
 /// True while `id` owns the most recent ripple origin.
@@ -681,16 +698,16 @@ pub fn ripple_overlay<Msg>(
     paint_ripple(mut v, id, press, ripple, color)
 }
 
-/// Attaches masked pointer press/release/cancel routing to the just-declared container `id`,
-/// emitting `PressAction.Press` on pointer down / outside-up / cancel and
-/// `PressAction.Activate(action)` on inside-bounds release.
+/// Attaches masked pointer press/release/cancel and keyboard focus/blur routing to the
+/// just-declared container `id`, emitting `PressAction.Press` on pointer down / outside-up /
+/// cancel / focus / blur and `PressAction.Activate(action)` on inside-bounds release.
 pub fn attach_press<Msg, A: std.Clone>(
     mut v: ui.View<Msg>,
     id: ui.Id,
     on_action: fn(move PressAction<A>) -> Msg,
     move action: A,
 ) {
-    let mask = ui.InputMask.of(.Down).with(.Up).with(.Cancel)
+    let mask = ui.InputMask.of(.Down).with(.Up).with(.Cancel).with(.Focus).with(.Blur)
     v.on_input_masked(mask) { move e =>
         match e.kind {
             .Down { button: .Left, .. } => .Send(on_action(.Press(.Down {
@@ -710,6 +727,8 @@ pub fn attach_press<Msg, A: std.Clone>(
                 }
             }
             .Cancel => .Send(on_action(.Press(.Release { id, time_ns: e.time_ns })))
+            .Focus => .Send(on_action(.Press(.Focus { id })))
+            .Blur => .Send(on_action(.Press(.Blur { id })))
             _ => .Pass
         }
     }

@@ -8,7 +8,7 @@
 namespace material.demo
 
 priv const SEED_COUNT: u64 = 5u64
-priv const SHAPE_COUNT: u64 = 13u64
+priv const SHAPE_COUNT: u64 = 35u64
 priv const ICON_SIZE_COUNT: u64 = 6u64
 priv const ICON_TINT_COUNT: u64 = 5u64
 
@@ -33,16 +33,17 @@ pub enum Page {
     Actions
     Progress
     Selection
+    Containment
 }
 
 @budget(max_heap_allocs: 0)
-pub fn Page.all() -> [Page; 10] {
-    [.Home, .Color, .Typography, .MotionShapes, .Surfaces, .Icons, .Buttons, .Actions, .Progress, .Selection]
+pub fn Page.all() -> [Page; 11] {
+    [.Home, .Color, .Typography, .MotionShapes, .Surfaces, .Icons, .Buttons, .Actions, .Progress, .Selection, .Containment]
 }
 
 /// Five primary destinations for the Compact bottom Navigation Bar per M3's 3–5 item rule
 /// (all remaining pages remain 1-tap reachable from Home's overview cards, Compact modal
-/// `More Sections`, global `'1'`..`'0'` shortcuts, and `?page=<slug>` deep links).
+/// `More Sections`, global `'1'`..`'0'`/`'c'` shortcuts, and `?page=<slug>` deep links).
 @budget(max_heap_allocs: 0)
 pub fn Page.bar_pages() -> [Page; 5] {
     [.Home, .Color, .Buttons, .Progress, .Selection]
@@ -52,7 +53,7 @@ pub fn Page.bar_pages() -> [Page; 5] {
 pub fn Page.in_bar(p: Page) -> bool {
     match p {
         .Home | .Color | .Buttons | .Progress | .Selection => true
-        .Typography | .MotionShapes | .Surfaces | .Icons | .Actions => false
+        .Typography | .MotionShapes | .Surfaces | .Icons | .Actions | .Containment => false
     }
 }
 
@@ -69,6 +70,7 @@ pub fn Page.label(p: Page) -> str {
         .Actions => "Actions & FABs"
         .Progress => "Progress"
         .Selection => "Selection"
+        .Containment => "Containment & Chips"
     }
 }
 
@@ -85,6 +87,7 @@ pub fn Page.short_label(p: Page) -> str {
         .Actions => "Actions"
         .Progress => "Progress"
         .Selection => "Select"
+        .Containment => "Cards"
     }
 }
 
@@ -103,6 +106,7 @@ pub fn Page.compact_title(p: Page) -> str {
         .Actions => "Actions"
         .Progress => "Progress"
         .Selection => "Selection"
+        .Containment => "Cards"
     }
 }
 
@@ -119,6 +123,7 @@ pub fn Page.key(p: Page) -> str {
         .Actions => "nav_actions"
         .Progress => "nav_progress"
         .Selection => "nav_selection"
+        .Containment => "nav_containment"
     }
 }
 
@@ -135,6 +140,7 @@ pub fn Page.wrap_key(p: Page) -> str {
         .Actions => "nav_actions_wrap"
         .Progress => "nav_progress_wrap"
         .Selection => "nav_selection_wrap"
+        .Containment => "nav_containment_wrap"
     }
 }
 
@@ -151,6 +157,7 @@ pub fn Page.page_key(p: Page) -> str {
         .Actions => "page_actions"
         .Progress => "page_progress"
         .Selection => "page_selection"
+        .Containment => "page_containment"
     }
 }
 
@@ -169,6 +176,7 @@ pub fn Page.body_key(p: Page) -> str {
         .Actions => "body_actions"
         .Progress => "body_progress"
         .Selection => "body_selection"
+        .Containment => "body_containment"
     }
 }
 
@@ -185,6 +193,7 @@ pub fn Page.icon(p: Page) -> material.icon.Icon {
         .Actions => .Add
         .Progress => .Motion
         .Selection => .Check
+        .Containment => .Star
     }
 }
 
@@ -242,6 +251,18 @@ pub enum Action {
     ToggleSelectionCheck { index: u64 }
     ToggleSelectionCheckError
     SelectRadio { index: u64 }
+    SelectSegSingle { index: u64 }
+    ToggleSegMulti { index: u64 }
+    TapCard
+    AddBadge { delta: u64 }
+    SetBadge { value: u64 }
+    SelectListItem { index: u64 }
+    ToggleListSwitch
+    TapChip
+    ToggleFilterChip { index: u64 }
+    ToggleInputChip { index: u64 }
+    DismissInputChip { index: u64 }
+    RestoreInputChips
 }
 
 @derive(Copy, Eq)
@@ -392,8 +413,8 @@ pub struct Model {
     pub rtl: bool = false
     pub type_filter: TypeFilter = .SideBySide
     pub type_counter: u64 = 1248u64
-    pub shape_a: u64 = 12u64
-    pub shape_b: u64 = 10u64
+    pub shape_a: u64 = 25u64
+    pub shape_b: u64 = 19u64
     pub morph_forward: bool = false
     pub spring_active: bool = false
     pub surface_taps: u64 = 0u64
@@ -427,6 +448,16 @@ pub struct Model {
     pub sel_checks: [bool; 3] = [true, true, false]
     pub sel_check_error: bool = false
     pub sel_radio: u64 = 0u64
+    pub seg_single: u64 = 1u64
+    pub seg_multi: [bool; 3] = [true, false, true]
+    pub card_taps: u64 = 0u64
+    pub badge_count: u64 = 7u64
+    pub list_selected: u64 = 0u64
+    pub list_switch: bool = true
+    pub chip_taps: u64 = 0u64
+    pub filter_chips: [bool; 3] = [true, false, true]
+    pub input_selected: [bool; 3] = [true, false, false]
+    pub input_visible: [bool; 3] = [true, true, true]
     pub press: material.surface.Press = material.surface.Press {}
     pub scheme: material.color.ColorScheme = material.color.ColorScheme.from_seed(
         material.color.BASELINE_SEED,
@@ -865,7 +896,7 @@ priv fn draw_top_bar(
     let bar_h = s.density.adjust_height(if is_compact { 56.0 } else { 64.0 }, 48.0)
     let pad_x = material.layout.pane_margin(wc)
 
-    // Register global '1'..'9' + '0' page shortcuts (always mounted in the top bar so they work
+    // Register global '1'..'9', '0', and 'c' page shortcuts (always mounted in the top bar so they work
     // across all viewport sizes, including short 680x320 rails and Compact 320/390x728).
     v.key(.Char { ch: '1' }, ui.Mods {}, .Direct(.SetPage { page: .Home }))
     v.key(.Char { ch: '2' }, ui.Mods {}, .Direct(.SetPage { page: .Color }))
@@ -877,13 +908,24 @@ priv fn draw_top_bar(
     v.key(.Char { ch: '8' }, ui.Mods {}, .Direct(.SetPage { page: .Actions }))
     v.key(.Char { ch: '9' }, ui.Mods {}, .Direct(.SetPage { page: .Progress }))
     v.key(.Char { ch: '0' }, ui.Mods {}, .Direct(.SetPage { page: .Selection }))
+    v.key(.Char { ch: 'c' }, ui.Mods {}, .Direct(.SetPage { page: .Containment }))
 
     let bar_st = v.style(ui.Style { bg: .Some(c.surface) })
     let div_st = v.style(ui.Style { bg: .Some(c.outline_variant) })
     let title_role: material.typography.TypeRole = if narrow_bar { .TitleMedium } else { .TitleLarge }
     let title_font = ty.emphasized(title_role).font()
     let title_st = v.style(ty.emphasized(title_role).apply(ui.Style { color: .Some(c.on_surface) }))
-    let display_title = if main_w < 350.0 { s.page.compact_title() } else { s.page.label() }
+    let display_title = if main_w < 350.0 {
+        s.page.compact_title()
+    } else if is_compact {
+        match s.page {
+            .Containment => "Containment"
+            .Surfaces => "Surfaces"
+            _ => s.page.label()
+        }
+    } else {
+        s.page.label()
+    }
 
     // Measure exact title, summary pill, and action-button widths so `theme_pill` is shown
     // only when `main_w` has comfortable headroom and long titles ("Elevation & Surfaces")
@@ -1087,6 +1129,11 @@ priv fn draw_settings_pane(
                         material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Add), fill: true, min_touch_target: true },
                         s.press, wrap_interact, .OpenPageFromDrawer { page: .Actions },
                     )
+                    material.press_toggle_button(
+                        mut v, "mp_containment", "Cards", s.page is .Containment,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Star), fill: true, min_touch_target: true },
+                        s.press, wrap_interact, .OpenPageFromDrawer { page: .Containment },
+                    )
                 }
             }
         }
@@ -1263,6 +1310,7 @@ priv fn draw_active_page(
         .Actions => draw_page_actions(s, content_wc, mut v)
         .Progress => draw_page_progress(s, content_wc, mut v)
         .Selection => draw_page_selection(s, content_wc, mut v)
+        .Containment => draw_page_containment(s, content_wc, mut v)
     }
 }
 
@@ -1530,6 +1578,52 @@ priv fn apply_action(mut s: Model, action: Action, mut cmds: ui.Cmds<Msg>) {
             if index < 3u64 {
                 s.sel_radio = index
             }
+        }
+        .SelectSegSingle { index } => {
+            s.seg_single = index % 3u64
+        }
+        .ToggleSegMulti { index } => {
+            let ix = index % 3u64
+            s.seg_multi[ix] = !s.seg_multi[ix]
+        }
+        .TapCard => {
+            s.card_taps += 1u64
+        }
+        .AddBadge { delta } => {
+            s.badge_count = s.badge_count.saturating_add(delta)
+        }
+        .SetBadge { value } => {
+            s.badge_count = value
+        }
+        .SelectListItem { index } => {
+            if index < 2u64 {
+                s.list_selected = index
+            }
+        }
+        .ToggleListSwitch => {
+            s.list_switch = !s.list_switch
+        }
+        .TapChip => {
+            s.chip_taps += 1u64
+        }
+        .ToggleFilterChip { index } => {
+            let ix = index % 3u64
+            s.filter_chips[ix] = !s.filter_chips[ix]
+            s.chip_taps += 1u64
+        }
+        .ToggleInputChip { index } => {
+            let ix = index % 3u64
+            s.input_selected[ix] = !s.input_selected[ix]
+            s.chip_taps += 1u64
+        }
+        .DismissInputChip { index } => {
+            let ix = index % 3u64
+            s.input_visible[ix] = false
+        }
+        .RestoreInputChips => {
+            s.input_visible[0] = true
+            s.input_visible[1] = true
+            s.input_visible[2] = true
         }
     }
 }

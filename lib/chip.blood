@@ -1,0 +1,1281 @@
+/// Material 3 Chips (Assist, Filter, Input, Suggestion) matching
+/// `androidx.compose.material3:material3:1.4.0` (`Chip.kt`) built on `material.Theme`,
+/// `material.typography`, `material.surface`, `material.icon`, `material.motion`,
+/// and `material.shape`.
+///
+/// Implements:
+/// - All four M3 chip families: Assist (flat & elevated), Filter (flat & elevated,
+///   selectable), Input (flat, selectable & independently dismissible), and Suggestion
+///   (flat & elevated).
+/// - Exact M3 1.4.0 geometry & tokens: `32.0` pt visual height wrapped to `48.0` pt
+///   vertical touch target (`min_touch_target: true`), `ShapeToken.Small` (`8.0` pt)
+///   resolved via `Theme.shapes()`, `LabelLarge` (`14` pt Medium) typography, `18.0` pt
+///   leading/trailing icons, `16.0` pt edge padding without icon / `8.0` pt on icon side
+///   with `8.0` pt icon-to-label gap, `1.0` pt `outline_variant` flat border, two-layer
+///   `Level1` shadow (`Shadow.pair_for_level`) on Elevated chips, and M3 disabled tokens
+///   (`0.12` container/outline, `0.38` content).
+/// - Micro-motion parity: transparent-RGB-fringe-safe `FastEffects` spring cross-fades
+///   on Filter & Input chip selection (`bg`, `fg`, `border`, `border_w`), smooth
+///   `FastSpatial` leading `Icon.Check` reveal/retract (or custom-icon swap) on Filter
+///   chips, single-state-layer clipped circular press ripples (`sample_ripple` /
+///   `paint_ripple` with pill-local coordinates inside the 48 pt wrapper), `focus_for`
+///   bound to the visible 32 pt pill (and independently to the trailing Close button on
+///   Input chips), RTL mirroring, `Role.Button` + `SELECTABLE`/`SELECTED`/`DISABLED`
+///   semantics, `Style.transition: .Inherit`, and zero warm-frame heap allocations.
+namespace material
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Material 3 1.4.0 Chip Geometry Tokens
+// ---------------------------------------------------------------------------
+
+/// Visual container height of a Material 3 chip in logical points (`32.0` pt).
+pub const CHIP_HEIGHT: f32 = 32.0
+
+/// Leading and trailing icon optical size inside a Material 3 chip (`18.0` pt).
+pub const CHIP_ICON_SIZE: f32 = material.icon.SIZE_COMPACT
+
+/// Flat chip outline stroke width (`1.0` pt).
+pub const CHIP_BORDER_W: f32 = 1.0
+
+/// Outer horizontal padding on a chip edge without an icon (`16.0` pt).
+pub const CHIP_PAD_X: f32 = 16.0
+
+/// Outer horizontal padding on a chip edge carrying a leading or trailing icon (`8.0` pt).
+pub const CHIP_ICON_PAD_X: f32 = 8.0
+
+/// Horizontal spacing between a chip's icon and label (`8.0` pt).
+pub const CHIP_ICON_GAP: f32 = 8.0
+
+/// Circular visual state-layer / focus-ring diameter for the Input chip trailing Close button (`24.0` pt).
+pub const CHIP_DISMISS_BTN_SIZE: f32 = 24.0
+
+/// Independent hit-target width for the Input chip trailing Close button (`34.0` pt = `8 + 18 + 8` pt,
+/// centering the `24` pt circular state layer and `18` pt Close icon `17.0` pt from the trailing edge).
+pub const CHIP_DISMISS_HIT_W: f32 = CHIP_ICON_GAP + CHIP_ICON_SIZE + CHIP_ICON_PAD_X
+
+priv const CHIP_REVEAL_EPS: f32 = 0.01
+
+// ---------------------------------------------------------------------------
+// 2. Public Configuration, Events & Geometry Helpers
+// ---------------------------------------------------------------------------
+
+/// Resolves the Material 3 chip corner radius (`ShapeToken.Small` = `8.0` pt baseline)
+/// against `shapes` (`Theme.shapes()`).
+@budget(max_heap_allocs: 0)
+pub fn chip_radius_for(shapes: material.shape.Shapes) -> f32 {
+    shapes.get(.Small).resolve(CHIP_HEIGHT, CHIP_HEIGHT).tl
+}
+
+/// Resolves the baseline Material 3 chip corner radius (`8.0` pt).
+@budget(max_heap_allocs: 0)
+pub fn chip_radius() -> f32 {
+    chip_radius_for(material.shape.Shapes.baseline())
+}
+
+/// Configuration for Assist and Suggestion chips (`assist_chip`, `press_assist_chip`,
+/// `suggestion_chip`, `press_suggestion_chip`).
+@derive(Copy, Eq)
+pub struct ChipStyle {
+    /// Renders an elevated chip (`surface_container_low` + two-layer `Level1` shadow, no border)
+    /// instead of a flat outlined chip (`1.0` pt `outline_variant` border).
+    pub elevated: bool = false
+    /// Optional leading `18.0` pt Material Symbol icon.
+    pub icon: Option<material.icon.Icon> = .None
+    pub disabled: bool = false
+    /// Enforces M3's `48.0` pt vertical touch target around the `32.0` pt visual pill (`true` by default).
+    pub min_touch_target: bool = true
+}
+
+/// Configuration for Filter chips (`filter_chip`, `press_filter_chip`).
+@derive(Copy, Eq)
+pub struct FilterChipStyle {
+    /// Renders an elevated Filter chip (`surface_container_low` unselected / `secondary_container`
+    /// selected + two-layer `Level1` shadow) instead of a flat Filter chip.
+    pub elevated: bool = false
+    /// Optional leading `18.0` pt Material Symbol icon.
+    pub icon: Option<material.icon.Icon> = .None
+    /// Smoothly reveals `Icon.Check` when selected (`true` by default), or swaps `icon -> Check`
+    /// when a custom leading `icon` is also provided.
+    pub show_checkmark: bool = true
+    pub disabled: bool = false
+    /// Enforces M3's `48.0` pt vertical touch target around the `32.0` pt visual pill (`true` by default).
+    pub min_touch_target: bool = true
+}
+
+/// Configuration for Input chips (`input_chip`, `press_input_chip`).
+@derive(Copy, Eq)
+pub struct InputChipStyle {
+    /// Optional leading `18.0` pt Material Symbol icon.
+    pub icon: Option<material.icon.Icon> = .None
+    /// Selected state (`secondary_container` / `on_secondary_container`, `0.0` pt border, `aria-pressed`).
+    pub selected: bool = false
+    /// Emits an independent trailing `Icon.Close` dismiss button (`true` by default).
+    pub dismissible: bool = true
+    pub disabled: bool = false
+    /// Enforces M3's `48.0` pt vertical touch target around the `32.0` pt visual pill (`true` by default).
+    pub min_touch_target: bool = true
+}
+
+/// Interaction event emitted by `material.input_chip` and `material.press_input_chip`.
+@derive(Copy, Eq, Hash, Show)
+pub enum InputChipEvent {
+    /// User activated the main chip pill to toggle or select it.
+    Select
+    /// User activated the trailing `Close` dismiss button to remove the chip.
+    Dismiss
+}
+
+/// Canonical `ui.Id` of the main chip-selection target inside an `input_chip` / `press_input_chip`.
+@budget(max_heap_allocs: 0)
+pub fn input_chip_select_id(chip_id: ui.Id) -> ui.Id {
+    chip_id.child("select")
+}
+
+/// Canonical `ui.Id` of the trailing Close dismiss target inside a dismissible
+/// `input_chip` / `press_input_chip`.
+@budget(max_heap_allocs: 0)
+pub fn input_chip_dismiss_id(chip_id: ui.Id) -> ui.Id {
+    chip_id.child("dismiss_wrap").child("dismiss")
+}
+
+// ---------------------------------------------------------------------------
+// 3. Color Resolution & Fringe-Safe Blending (M3 1.4.0 Token Parity)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv enum ChipFamily {
+    Assist
+    Filter
+    Input
+    Suggestion
+}
+
+@derive(Eq)
+priv struct ChipColors {
+    bg: ui.Color
+    label_fg: ui.Color
+    leading_icon_fg: ui.Color
+    trailing_icon_fg: ui.Color
+    state_layer: ui.Color
+    border: ui.Color
+    border_w: f32
+    elevation: material.surface.Elevation
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_chip_colors(
+    c: material.color.ColorScheme,
+    family: ChipFamily,
+    elevated: bool,
+    selected: bool,
+    disabled: bool,
+) -> ChipColors {
+    if disabled {
+        let dis_fg = material.surface.disabled_content(c)
+        let dis_c = material.surface.disabled_container(c)
+        let has_fill = elevated || selected
+        return ChipColors {
+            bg: if has_fill { dis_c } else { ui.Color.clear() }
+            label_fg: dis_fg
+            leading_icon_fg: dis_fg
+            trailing_icon_fg: dis_fg
+            state_layer: ui.Color.clear()
+            border: if has_fill { ui.Color.clear() } else { dis_c }
+            border_w: if has_fill { 0.0 } else { CHIP_BORDER_W }
+            elevation: .Level0
+        }
+    }
+    let elev: material.surface.Elevation = if elevated { .Level1 } else { .Level0 }
+    match family {
+        .Assist => ChipColors {
+            bg: if elevated { material.surface.surface_at(c, .Level1) } else { ui.Color.clear() }
+            label_fg: c.on_surface
+            leading_icon_fg: c.primary
+            trailing_icon_fg: c.primary
+            state_layer: c.on_surface
+            border: if elevated { ui.Color.clear() } else { c.outline_variant }
+            border_w: if elevated { 0.0 } else { CHIP_BORDER_W }
+            elevation: elev
+        }
+        .Suggestion => ChipColors {
+            bg: if elevated { material.surface.surface_at(c, .Level1) } else { ui.Color.clear() }
+            label_fg: c.on_surface_variant
+            leading_icon_fg: c.primary
+            trailing_icon_fg: c.on_surface_variant
+            state_layer: c.on_surface_variant
+            border: if elevated { ui.Color.clear() } else { c.outline_variant }
+            border_w: if elevated { 0.0 } else { CHIP_BORDER_W }
+            elevation: elev
+        }
+        .Filter => if selected {
+            ChipColors {
+                bg: c.secondary_container
+                label_fg: c.on_secondary_container
+                leading_icon_fg: c.on_secondary_container
+                trailing_icon_fg: c.on_secondary_container
+                state_layer: c.on_secondary_container
+                border: ui.Color.clear()
+                border_w: 0.0
+                elevation: elev
+            }
+        } else {
+            ChipColors {
+                bg: if elevated { material.surface.surface_at(c, .Level1) } else { ui.Color.clear() }
+                label_fg: c.on_surface_variant
+                leading_icon_fg: c.primary
+                trailing_icon_fg: c.on_surface_variant
+                state_layer: c.on_surface_variant
+                border: if elevated { ui.Color.clear() } else { c.outline_variant }
+                border_w: if elevated { 0.0 } else { CHIP_BORDER_W }
+                elevation: elev
+            }
+        }
+        .Input => if selected {
+            ChipColors {
+                bg: c.secondary_container
+                label_fg: c.on_secondary_container
+                leading_icon_fg: c.primary
+                trailing_icon_fg: c.on_secondary_container
+                state_layer: c.on_secondary_container
+                border: ui.Color.clear()
+                border_w: 0.0
+                elevation: .Level0
+            }
+        } else {
+            ChipColors {
+                bg: ui.Color.clear()
+                label_fg: c.on_surface_variant
+                leading_icon_fg: c.on_surface_variant
+                trailing_icon_fg: c.on_surface_variant
+                state_layer: c.on_surface_variant
+                border: c.outline_variant
+                border_w: CHIP_BORDER_W
+                elevation: .Level0
+            }
+        }
+    }
+}
+
+/// Transparent-RGB-fringe-safe sRGB color blend preserving bit-exact endpoints.
+@budget(max_heap_allocs: 0)
+priv fn mix_chip_color(off: ui.Color, on: ui.Color, t: f32) -> ui.Color {
+    let u = std.num.clamp<f32>(t, 0.0, 1.0)
+    if u <= 0.001 { return off }
+    if u >= 0.999 { return on }
+    if off.a <= 0.0 && on.a > 0.0 {
+        return ui.Color.mix_srgb(on.with_alpha(0.0), on, u)
+    }
+    if on.a <= 0.0 && off.a > 0.0 {
+        return ui.Color.mix_srgb(off, off.with_alpha(0.0), u)
+    }
+    ui.Color.mix_srgb(off, on, u)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn blend_chip_colors(off: ChipColors, on: ChipColors, t: f32) -> ChipColors {
+    let u = std.num.clamp<f32>(t, 0.0, 1.0)
+    if u <= 0.001 { return off }
+    if u >= 0.999 { return on }
+    let bw = off.border_w + (on.border_w - off.border_w) * u
+    ChipColors {
+        bg: mix_chip_color(off.bg, on.bg, u)
+        label_fg: mix_chip_color(off.label_fg, on.label_fg, u)
+        leading_icon_fg: mix_chip_color(off.leading_icon_fg, on.leading_icon_fg, u)
+        trailing_icon_fg: mix_chip_color(off.trailing_icon_fg, on.trailing_icon_fg, u)
+        state_layer: mix_chip_color(off.state_layer, on.state_layer, u)
+        border: mix_chip_color(off.border, on.border, u)
+        border_w: if bw > 0.01 { bw } else { 0.0 }
+        elevation: if u >= 0.5 { on.elevation } else { off.elevation }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn chip_a11y_flags(selectable: bool, selected: bool, disabled: bool) -> u8 {
+    let dis: u8 = if disabled { ui.DISABLED } else { 0u8 }
+    let sel: u8 = if selectable {
+        if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    } else {
+        0u8
+    }
+    dis | sel
+}
+
+// ---------------------------------------------------------------------------
+// 4. Micro-Motion Sampling & Progressive Checkmark Painter
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct ChipMotion {
+    fx: f32
+    check_t: f32
+}
+
+priv fn sample_chip_motion<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    selected: bool,
+    with_check: bool,
+    mo: material.motion.MotionScheme,
+) -> ChipMotion {
+    let target: f32 = if selected { 1.0 } else { 0.0 }
+    let fx: f32 = target
+    let chk: f32 = if with_check { target } else { 0.0 }
+    let fx_tok = mo.token(.FastEffects)
+    let sp_tok = mo.token(.FastSpatial)
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        fx = std.num.clamp<f32>(sv.spring("chip_fx", target, fx_tok), 0.0, 1.0)
+        if with_check {
+            chk = std.num.clamp<f32>(sv.spring("chip_chk", target, sp_tok), 0.0, 1.0)
+        }
+    }
+    ChipMotion { fx, check_t: chk }
+}
+
+/// Paints a progressive left-to-right M3 `Icon.Check` polyline (`(4.5, 12.5) -> (9.5, 17.5)
+/// -> (19.5, 7.0)` on the 24×24 Material Symbols optical grid), scaled to fit inside
+/// `[0, box_w] × [0, box_h]` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+priv fn paint_chip_check(mut c: ui.canvas.Ctx, box_w: f32, box_h: f32, progress: f32, ink: ui.Color) {
+    if !std.f32.is_finite(ink.a) || !(ink.a > 0.0) { return }
+    let u = std.num.clamp<f32>(progress, 0.0, 1.0)
+    if !(u > CHIP_REVEAL_EPS) { return }
+    let size = std.num.min<f32>(box_w, box_h)
+    if !(size > 0.5) { return }
+    let sw = material.icon.resolve_stroke_w(size, 0.0)
+    if !(sw > 0.0) { return }
+
+    let ox = (box_w - size) * 0.5
+    let oy = (box_h - size) * 0.5
+    let s = size / material.icon.GRID
+
+    let x0 = ox + 4.5 * s
+    let y0 = oy + 12.5 * s
+    let x1 = ox + 9.5 * s
+    let y1 = oy + 17.5 * s
+    let x2 = ox + 19.5 * s
+    let y2 = oy + 7.0 * s
+
+    let dx1 = x1 - x0
+    let dy1 = y1 - y0
+    let len1 = std.f32.sqrt(dx1 * dx1 + dy1 * dy1)
+    let dx2 = x2 - x1
+    let dy2 = y2 - y1
+    let len2 = std.f32.sqrt(dx2 * dx2 + dy2 * dy2)
+    let total = len1 + len2
+    if !(total > 0.001) { return }
+
+    let draw_len = total * u
+    if !(draw_len > 0.05) { return }
+    let st = ui.canvas.StrokeStyle { width: sw, ink, caps: ui.CAP_ROUND }
+    let p0 = ui.canvas.Pt.new(x0, y0)
+    if draw_len <= len1 {
+        let f = std.num.clamp<f32>(draw_len / len1, 0.0, 1.0)
+        c.line(p0, ui.canvas.Pt.new(x0 + dx1 * f, y0 + dy1 * f), st)
+        return
+    }
+    let p1 = ui.canvas.Pt.new(x1, y1)
+    c.line(p0, p1, st)
+    let rem = draw_len - len1
+    if rem > 0.05 && len2 > 0.001 {
+        let f = std.num.clamp<f32>(rem / len2, 0.0, 1.0)
+        c.line(p1, ui.canvas.Pt.new(x1 + dx2 * f, y1 + dy2 * f), st)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Shared Layout Geometry & Content Rendering
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv enum LeadingSlot {
+    /// No leading icon in any state.
+    None
+    /// Static leading icon (`Assist`, `Suggestion`, `Input`, or `Filter` with `show_checkmark: false`).
+    Static(material.icon.Icon)
+    /// Filter chip expanding/retracting `Icon.Check` from `0.0` to `18.0` pt (`reveal in [0, 1]`).
+    RevealCheck(f32)
+    /// Filter chip swapping custom `icon <-> Icon.Check` in a fixed `18.0` pt slot (`reveal in [0, 1]`).
+    SwapCheck { icon: material.icon.Icon, reveal: f32 }
+}
+
+@derive(Copy)
+priv struct ChipGeometry {
+    text_w: f32
+    lead_pad: f32
+    trail_pad: f32
+    slot_w: f32
+    gap: f32
+    vis_w: f32
+    hit_w: f32
+    hit_h: f32
+    needs_wrap: bool
+}
+
+priv fn compute_chip_geometry<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    font: ui.Font,
+    leading: LeadingSlot,
+    trailing_dismiss: bool,
+    min_touch_target: bool,
+) -> ChipGeometry {
+    let raw_w = v.measure_text(label, font)
+    // Reserve explicit horizontal headroom so wider host/Canvas 2D `LabelLarge` fonts
+    // never clip glyphs inside the 32 pt chip pill.
+    let text_w = std.f32.ceil(raw_w * 1.12 + 4.0)
+    let (lead_pad, slot_w, gap): (f32, f32, f32) = match leading {
+        .None => (CHIP_PAD_X, 0.0, 0.0)
+        .Static(_) | .SwapCheck { .. } => (CHIP_ICON_PAD_X, CHIP_ICON_SIZE, CHIP_ICON_GAP)
+        .RevealCheck(r) => {
+            let u = std.num.clamp<f32>(r, 0.0, 1.0)
+            (
+                CHIP_PAD_X - (CHIP_PAD_X - CHIP_ICON_PAD_X) * u,
+                CHIP_ICON_SIZE * u,
+                CHIP_ICON_GAP * u,
+            )
+        }
+    }
+    let trail_pad: f32 = if trailing_dismiss { CHIP_DISMISS_HIT_W } else { CHIP_PAD_X }
+    let vis_w = std.f32.ceil(std.num.max<f32>(lead_pad + slot_w + gap + text_w + trail_pad, CHIP_HEIGHT))
+    let needs_wrap = min_touch_target
+    let hit_w = if min_touch_target { std.num.max<f32>(vis_w, MIN_TOUCH_TARGET) } else { vis_w }
+    let hit_h = if min_touch_target { MIN_TOUCH_TARGET } else { CHIP_HEIGHT }
+    ChipGeometry { text_w, lead_pad, trail_pad, slot_w, gap, vis_w, hit_w, hit_h, needs_wrap }
+}
+
+priv fn draw_chip_leading<Msg>(
+    mut v: ui.View<Msg>,
+    leading: LeadingSlot,
+    slot_w: f32,
+    icon_fg: ui.Color,
+) {
+    match leading {
+        .None => {}
+        .Static(ic) => {
+            material.icon.draw(mut v, "icon", ic, CHIP_ICON_SIZE, icon_fg)
+        }
+        .RevealCheck(r) => {
+            let u = std.num.clamp<f32>(r, 0.0, 1.0)
+            if u > CHIP_REVEAL_EPS && slot_w > 0.5 {
+                let ink = icon_fg.with_alpha(icon_fg.a * u)
+                v.canvas_static("icon", ui.Size { w: slot_w, h: CHIP_ICON_SIZE }) { mut c =>
+                    paint_chip_check(mut c, slot_w, CHIP_ICON_SIZE, u, ink)
+                }
+                v.decorative()
+            }
+        }
+        .SwapCheck { icon, reveal } => {
+            let u = std.num.clamp<f32>(reveal, 0.0, 1.0)
+            if icon == .Check {
+                material.icon.draw(mut v, "icon", .Check, CHIP_ICON_SIZE, icon_fg)
+            } else if u <= CHIP_REVEAL_EPS {
+                material.icon.draw(mut v, "icon", icon, CHIP_ICON_SIZE, icon_fg)
+            } else if u >= 1.0 - CHIP_REVEAL_EPS {
+                material.icon.draw(mut v, "icon", .Check, CHIP_ICON_SIZE, icon_fg)
+            } else {
+                let mirror = icon.mirrors_in_rtl() && v.rtl()
+                let old_a = icon_fg.a * (1.0 - u)
+                let new_a = icon_fg.a * u
+                v.canvas_static("icon", ui.Size { w: CHIP_ICON_SIZE, h: CHIP_ICON_SIZE }) { mut c =>
+                    if old_a > 0.01 {
+                        material.icon.paint_into(
+                            mut c, icon, CHIP_ICON_SIZE, icon_fg.with_alpha(old_a), 0.0, mirror,
+                        )
+                    }
+                    if new_a > 0.01 {
+                        paint_chip_check(mut c, CHIP_ICON_SIZE, CHIP_ICON_SIZE, u, icon_fg.with_alpha(new_a))
+                    }
+                }
+                v.decorative()
+            }
+        }
+    }
+}
+
+priv fn draw_chip_content<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    font: ui.Font,
+    geo: ChipGeometry,
+    leading: LeadingSlot,
+    rc: ChipColors,
+) {
+    let label_st = v.style(ui.Style { font, color: .Some(rc.label_fg) })
+    let has_leading = geo.slot_w > 0.5 && !(leading is .None)
+    let row_st = v.style(ui.Style {
+        pad: ui.Insets { left: geo.lead_pad, top: 0.0, right: geo.trail_pad, bottom: 0.0, specified: true }
+    })
+    v.row("content", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: row_st
+        gap: if has_leading { geo.gap } else { 0.0 }
+        align: .Center
+        justify: .Start
+    }) { mut v =>
+        v.decorative()
+        if has_leading {
+            draw_chip_leading(mut v, leading, geo.slot_w, rc.leading_icon_fg)
+        }
+        v.text_box("label", label, .Fixed { pt: geo.text_w }, .Hug, label_st)
+        v.decorative()
+    }
+}
+
+/// Computes hover and pressed background fills upholding M3's single-state-layer invariant:
+/// suppresses hover/pressed state layers while disabled or while a press ripple is active/fading.
+@budget(max_heap_allocs: 0)
+priv fn chip_state_colors(
+    rc: ChipColors,
+    disabled: bool,
+    pressable: bool,
+    ripple_active: bool,
+) -> (Option<ui.Color>, Option<ui.Color>) {
+    if disabled {
+        return (.None, .None)
+    }
+    if pressable && ripple_active {
+        return (.Some(rc.bg), .Some(rc.bg))
+    }
+    let press_alpha = if pressable { material.surface.FOCUS_ALPHA } else { material.surface.PRESSED_ALPHA }
+    (
+        .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)),
+        .Some(material.surface.state_layer(rc.bg, rc.state_layer, press_alpha)),
+    )
+}
+
+/// Translates outer touch-wrapper pointer coordinates into visual `vis_w × CHIP_HEIGHT` pill coordinates.
+@budget(max_heap_allocs: 0)
+priv fn chip_local_press(press: material.surface.Press, vis_w: f32) -> material.surface.Press {
+    let dx = std.num.max<f32>((press.w - vis_w) * 0.5, 0.0)
+    let dy = std.num.max<f32>((press.h - CHIP_HEIGHT) * 0.5, 0.0)
+    material.surface.Press {
+        x: std.num.clamp<f32>(press.x - dx, 0.0, vis_w)
+        y: std.num.clamp<f32>(press.y - dy, 0.0, CHIP_HEIGHT)
+        w: vis_w
+        h: CHIP_HEIGHT
+        ..press
+    }
+}
+
+/// Renders the visual `vis_w × 32` pt chip pill (flat or two-layer `Level1` elevated shadow),
+/// optional clipped press ripple, and leading-icon + label content.
+priv fn draw_chip_pill<Msg>(
+    mut v: ui.View<Msg>,
+    pill_key: str,
+    owner: ui.Id,
+    label: str,
+    font: ui.Font,
+    radius: f32,
+    geo: ChipGeometry,
+    leading: LeadingSlot,
+    rc: ChipColors,
+    dark: bool,
+    disabled: bool,
+    inherit_hover: bool,
+    pressable: bool,
+    local_press: material.surface.Press,
+    ripple: material.surface.RippleState,
+    mark_decorative: bool,
+) {
+    let (hover_bg, pressed_bg) = chip_state_colors(rc, disabled, pressable, ripple.active)
+    let shadows = if disabled {
+        material.surface.ShadowPair.none()
+    } else {
+        material.surface.Shadow.pair_for_level(rc.elevation, dark)
+    }
+    let focus_id = if disabled { ui.NO_KEY } else { owner }
+
+    if shadows.ambient.alpha > 0.0 {
+        let amb_st = v.style(shadows.ambient.apply(ui.Style {
+            bg: .None
+            hover_bg: .None
+            pressed_bg: .None
+            border_w: 0.0
+            border: .None
+            radius
+            corners: .Rounded
+            clip_children: false
+            pad: ui.Insets.zero()
+            focus_for: focus_id
+        }))
+        let face_st = v.style(shadows.key.apply(ui.Style {
+            bg: .Some(rc.bg)
+            hover_bg
+            pressed_bg
+            color: .Some(rc.label_fg)
+            border_w: rc.border_w
+            border: if rc.border_w > 0.0 { .Some(rc.border) } else { .None }
+            radius
+            corners: .Rounded
+            clip_children: true
+            pad: ui.Insets.zero()
+            inherit_hover: !disabled
+        }))
+        let pg: ui.Group = v.open_stack(pill_key, ui.Box {
+            w: .Fixed { pt: geo.vis_w }
+            h: .Fixed { pt: CHIP_HEIGHT }
+            style: amb_st
+        })
+        defer v.end(move pg)
+        if mark_decorative { v.decorative() }
+        let fg_grp: ui.Group = v.open_stack("face", ui.Box {
+            w: .Fill
+            h: .Fill
+            style: face_st
+        })
+        defer v.end(move fg_grp)
+        v.decorative()
+        if pressable && !disabled {
+            material.surface.paint_ripple(mut v, owner, local_press, ripple, rc.state_layer)
+        }
+        draw_chip_content(mut v, label, font, geo, leading, rc)
+        return
+    }
+
+    let pill_st = v.style(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(rc.label_fg)
+        border_w: rc.border_w
+        border: if rc.border_w > 0.0 { .Some(rc.border) } else { .None }
+        radius
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: inherit_hover && !disabled
+        focus_for: focus_id
+    })
+    let pg: ui.Group = v.open_stack(pill_key, ui.Box {
+        w: .Fixed { pt: geo.vis_w }
+        h: .Fixed { pt: CHIP_HEIGHT }
+        style: pill_st
+    })
+    defer v.end(move pg)
+    if mark_decorative { v.decorative() }
+    if pressable && !disabled {
+        material.surface.paint_ripple(mut v, owner, local_press, ripple, rc.state_layer)
+    }
+    draw_chip_content(mut v, label, font, geo, leading, rc)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Standard Chip Drivers (Assist, Filter, Suggestion)
+// ---------------------------------------------------------------------------
+
+priv fn draw_stateless_chip<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    font: ui.Font,
+    radius: f32,
+    leading: LeadingSlot,
+    rc: ChipColors,
+    dark: bool,
+    disabled: bool,
+    min_touch_target: bool,
+    selectable: bool,
+    selected: bool,
+    move msg: Msg,
+) {
+    let geo = compute_chip_geometry(mut v, label, font, leading, false, min_touch_target)
+    let id = v.scope_id().child(key)
+    let flags = chip_a11y_flags(selectable, selected, disabled)
+    if geo.needs_wrap {
+        {
+            let g: ui.Group = v.open_row(key, ui.Box {
+                w: .Fixed { pt: geo.hit_w }
+                h: .Fixed { pt: geo.hit_h }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move g)
+            draw_chip_pill(
+                mut v, "pill", id, label, font, radius, geo, leading, rc, dark, disabled,
+                true, false, material.surface.Press {}, material.surface.RippleState {}, true,
+            )
+        }
+        v.on_click(move msg)
+        v.describe_label(label)
+        if flags != 0u8 { v.describe(flags, "") }
+        return
+    }
+    {
+        draw_chip_pill(
+            mut v, key, id, label, font, radius, geo, leading, rc, dark, disabled,
+            false, false, material.surface.Press {}, material.surface.RippleState {}, false,
+        )
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    if flags != 0u8 { v.describe(flags, "") }
+}
+
+priv fn draw_pressable_chip<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    font: ui.Font,
+    radius: f32,
+    leading: LeadingSlot,
+    rc: ChipColors,
+    dark: bool,
+    disabled: bool,
+    min_touch_target: bool,
+    selectable: bool,
+    selected: bool,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let geo = compute_chip_geometry(mut v, label, font, leading, false, min_touch_target)
+    let id = v.scope_id().child(key)
+    let eff_press = if disabled { material.surface.Press {} } else { press }
+    let ripple = material.surface.sample_ripple(mut v, key, eff_press)
+    let flags = chip_a11y_flags(selectable, selected, disabled)
+
+    if geo.needs_wrap {
+        let local_press = chip_local_press(eff_press, geo.vis_w)
+        {
+            let g: ui.Group = v.open_row(key, ui.Box {
+                w: .Fixed { pt: geo.hit_w }
+                h: .Fixed { pt: geo.hit_h }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move g)
+            draw_chip_pill(
+                mut v, "pill", id, label, font, radius, geo, leading, rc, dark, disabled,
+                true, !disabled, local_press, ripple, true,
+            )
+        }
+        if disabled {
+            v.on_click(on_action(.Activate(move action)))
+            v.describe_label(label)
+            v.describe(flags, "")
+            return
+        }
+        v.on_click(on_action(.Activate(action.clone())))
+        v.describe_label(label)
+        if flags != 0u8 { v.describe(flags, "") }
+        material.surface.attach_press(mut v, id, on_action, move action)
+        return
+    }
+
+    {
+        draw_chip_pill(
+            mut v, key, id, label, font, radius, geo, leading, rc, dark, disabled,
+            false, !disabled, eff_press, ripple, false,
+        )
+    }
+    if disabled {
+        v.on_click(on_action(.Activate(move action)))
+        v.describe_label(label)
+        v.describe(flags, "")
+        return
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    v.describe_label(label)
+    if flags != 0u8 { v.describe(flags, "") }
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn filter_leading_slot(spec: FilterChipStyle, check_t: f32) -> LeadingSlot {
+    match spec.icon {
+        .Some(ic) => if spec.show_checkmark {
+            .SwapCheck { icon: ic, reveal: check_t }
+        } else {
+            .Static(ic)
+        }
+        .None => if spec.show_checkmark {
+            .RevealCheck(check_t)
+        } else {
+            .None
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Public Assist, Filter & Suggestion Chip Entrypoints
+// ---------------------------------------------------------------------------
+
+/// Emits a Material 3 Assist chip (flat outlined or elevated `Level1` with two-layer shadows,
+/// `on_surface` label, `primary` leading icon) with zero extra model state.
+pub fn assist_chip<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    spec: ChipStyle,
+    move msg: Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let font = ty.get(.LabelLarge).font_aligned(.Center)
+    let radius = chip_radius_for(sh)
+    let rc = resolve_chip_colors(c, .Assist, spec.elevated, false, spec.disabled)
+    let leading: LeadingSlot = match spec.icon {
+        .Some(ic) => .Static(ic)
+        .None => .None
+    }
+    draw_stateless_chip(
+        mut v, key, label, font, radius, leading, rc, c.is_dark(),
+        spec.disabled, spec.min_touch_target, false, false, move msg,
+    )
+}
+
+/// Emits a pressable Material 3 Assist chip with single-state-layer clipped circular ripples
+/// via `material.surface.PressAction<A>`.
+pub fn press_assist_chip<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    spec: ChipStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let c = Theme.colors()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let font = ty.get(.LabelLarge).font_aligned(.Center)
+    let radius = chip_radius_for(sh)
+    let rc = resolve_chip_colors(c, .Assist, spec.elevated, false, spec.disabled)
+    let leading: LeadingSlot = match spec.icon {
+        .Some(ic) => .Static(ic)
+        .None => .None
+    }
+    draw_pressable_chip(
+        mut v, key, label, font, radius, leading, rc, c.is_dark(),
+        spec.disabled, spec.min_touch_target, false, false, press, on_action, move action,
+    )
+}
+
+/// Emits a Material 3 Suggestion chip (flat outlined or elevated `Level1` with two-layer
+/// shadows, `on_surface_variant` label, `primary` leading icon) with zero extra model state.
+pub fn suggestion_chip<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    spec: ChipStyle,
+    move msg: Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let font = ty.get(.LabelLarge).font_aligned(.Center)
+    let radius = chip_radius_for(sh)
+    let rc = resolve_chip_colors(c, .Suggestion, spec.elevated, false, spec.disabled)
+    let leading: LeadingSlot = match spec.icon {
+        .Some(ic) => .Static(ic)
+        .None => .None
+    }
+    draw_stateless_chip(
+        mut v, key, label, font, radius, leading, rc, c.is_dark(),
+        spec.disabled, spec.min_touch_target, false, false, move msg,
+    )
+}
+
+/// Emits a pressable Material 3 Suggestion chip with single-state-layer clipped circular
+/// ripples via `material.surface.PressAction<A>`.
+pub fn press_suggestion_chip<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    spec: ChipStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let c = Theme.colors()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let font = ty.get(.LabelLarge).font_aligned(.Center)
+    let radius = chip_radius_for(sh)
+    let rc = resolve_chip_colors(c, .Suggestion, spec.elevated, false, spec.disabled)
+    let leading: LeadingSlot = match spec.icon {
+        .Some(ic) => .Static(ic)
+        .None => .None
+    }
+    draw_pressable_chip(
+        mut v, key, label, font, radius, leading, rc, c.is_dark(),
+        spec.disabled, spec.min_touch_target, false, false, press, on_action, move action,
+    )
+}
+
+/// Emits a Material 3 Filter chip with smooth `FastEffects` container/ink/border cross-fade
+/// and `FastSpatial` leading `Icon.Check` reveal/retract (or custom icon swap) on selection.
+pub fn filter_chip<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    selected: bool,
+    spec: FilterChipStyle,
+    move msg: Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let font = ty.get(.LabelLarge).font_aligned(.Center)
+    let radius = chip_radius_for(sh)
+    let cm = sample_chip_motion(mut v, key, selected, spec.show_checkmark, mo)
+    let check_t = if spec.disabled { if selected { 1.0 } else { 0.0 } } else { cm.check_t }
+    let leading = filter_leading_slot(spec, check_t)
+    let rc = if spec.disabled {
+        resolve_chip_colors(c, .Filter, spec.elevated, selected, true)
+    } else {
+        let off = resolve_chip_colors(c, .Filter, spec.elevated, false, false)
+        let on = resolve_chip_colors(c, .Filter, spec.elevated, true, false)
+        blend_chip_colors(off, on, cm.fx)
+    }
+    draw_stateless_chip(
+        mut v, key, label, font, radius, leading, rc, c.is_dark(),
+        spec.disabled, spec.min_touch_target, true, selected, move msg,
+    )
+}
+
+/// Emits a pressable Material 3 Filter chip combining `FastEffects` color cross-fade,
+/// `FastSpatial` checkmark reveal/retract, and single-state-layer clipped circular ripples
+/// via `material.surface.PressAction<A>`.
+pub fn press_filter_chip<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    selected: bool,
+    spec: FilterChipStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let font = ty.get(.LabelLarge).font_aligned(.Center)
+    let radius = chip_radius_for(sh)
+    let cm = sample_chip_motion(mut v, key, selected, spec.show_checkmark, mo)
+    let check_t = if spec.disabled { if selected { 1.0 } else { 0.0 } } else { cm.check_t }
+    let leading = filter_leading_slot(spec, check_t)
+    let rc = if spec.disabled {
+        resolve_chip_colors(c, .Filter, spec.elevated, selected, true)
+    } else {
+        let off = resolve_chip_colors(c, .Filter, spec.elevated, false, false)
+        let on = resolve_chip_colors(c, .Filter, spec.elevated, true, false)
+        blend_chip_colors(off, on, cm.fx)
+    }
+    draw_pressable_chip(
+        mut v, key, label, font, radius, leading, rc, c.is_dark(),
+        spec.disabled, spec.min_touch_target, true, selected, press, on_action, move action,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 8. Input Chip (Independent Select & Trailing Close Dismiss Targets)
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn dismiss_local_press(press: material.surface.Press) -> material.surface.Press {
+    let dx = std.num.max<f32>((press.w - CHIP_DISMISS_BTN_SIZE) * 0.5, 0.0)
+    let dy = std.num.max<f32>((press.h - CHIP_DISMISS_BTN_SIZE) * 0.5, 0.0)
+    material.surface.Press {
+        x: std.num.clamp<f32>(press.x - dx, 0.0, CHIP_DISMISS_BTN_SIZE)
+        y: std.num.clamp<f32>(press.y - dy, 0.0, CHIP_DISMISS_BTN_SIZE)
+        w: CHIP_DISMISS_BTN_SIZE
+        h: CHIP_DISMISS_BTN_SIZE
+        ..press
+    }
+}
+
+priv fn draw_dismiss_visual<Msg>(
+    mut v: ui.View<Msg>,
+    dismiss_id: ui.Id,
+    ink: ui.Color,
+    disabled: bool,
+    pressable: bool,
+    eff_press: material.surface.Press,
+    ripple: material.surface.RippleState,
+) {
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if disabled {
+        (.None, .None)
+    } else if pressable && ripple.active {
+        (.Some(ui.Color.clear()), .Some(ui.Color.clear()))
+    } else {
+        let pa = if pressable { material.surface.FOCUS_ALPHA } else { material.surface.PRESSED_ALPHA }
+        (.Some(ink.with_alpha(material.surface.HOVER_ALPHA)), .Some(ink.with_alpha(pa)))
+    }
+    let btn_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg
+        pressed_bg
+        corners: .Circle
+        clip_children: true
+        inherit_hover: !disabled
+        focus_for: if disabled { ui.NO_KEY } else { dismiss_id }
+    })
+    let bg_grp: ui.Group = v.open_stack("btn", ui.Box {
+        w: .Fixed { pt: CHIP_DISMISS_BTN_SIZE }
+        h: .Fixed { pt: CHIP_DISMISS_BTN_SIZE }
+        style: btn_st
+    })
+    defer v.end(move bg_grp)
+    v.decorative()
+    if pressable && !disabled {
+        let local_p = dismiss_local_press(eff_press)
+        material.surface.paint_ripple(mut v, dismiss_id, local_p, ripple, ink)
+    }
+    v.row("icon_center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        material.icon.draw(mut v, "icon", .Close, CHIP_ICON_SIZE, ink)
+    }
+}
+
+/// Emits a Material 3 Input chip with smooth `FastEffects` selection cross-fade and, when
+/// `spec.dismissible` is `true`, an independent trailing `Close` button with its own hit
+/// target, circular state layer, `Role.Button` accessibility, and `focus_for` focus ring.
+///
+/// Interactive child keys under `key` are `input_chip_select_id` (`"select"`) and, when
+/// `spec.dismissible` is `true`, `input_chip_dismiss_id` (`"dismiss_wrap"/"dismiss"`).
+pub fn input_chip<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    spec: InputChipStyle,
+    on_event: (InputChipEvent) -> Msg,
+    dismiss_label: str = "Remove",
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let font = ty.get(.LabelLarge).font_aligned(.Center)
+    let radius = chip_radius_for(sh)
+    let cm = sample_chip_motion(mut v, key, spec.selected, false, mo)
+    let rc = if spec.disabled {
+        resolve_chip_colors(c, .Input, false, spec.selected, true)
+    } else {
+        let off = resolve_chip_colors(c, .Input, false, false, false)
+        let on = resolve_chip_colors(c, .Input, false, true, false)
+        blend_chip_colors(off, on, cm.fx)
+    }
+    let leading: LeadingSlot = match spec.icon {
+        .Some(ic) => .Static(ic)
+        .None => .None
+    }
+    let geo = compute_chip_geometry(mut v, label, font, leading, spec.dismissible, spec.min_touch_target)
+    let flags = chip_a11y_flags(true, spec.selected, spec.disabled)
+    let end_inset = std.num.max<f32>((geo.hit_w - geo.vis_w) * 0.5, 0.0)
+
+    let outer: ui.Group = v.open_stack(key, ui.Box {
+        w: .Fixed { pt: geo.hit_w }
+        h: .Fixed { pt: geo.hit_h }
+    })
+    defer v.end(move outer)
+
+    // 1. Main chip-selection hit target wrapping the centered 32 pt visual pill.
+    let select_id = v.scope_id().child("select")
+    {
+        let sg: ui.Group = v.open_row("select", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move sg)
+        draw_chip_pill(
+            mut v, "pill", select_id, label, font, radius, geo, leading, rc, c.is_dark(),
+            spec.disabled, true, false, material.surface.Press {}, material.surface.RippleState {}, true,
+        )
+    }
+    v.on_click(on_event(.Select))
+    v.describe_label(label)
+    if flags != 0u8 { v.describe(flags, "") }
+
+    // 2. Independent trailing Close dismiss target layered at logical end (mirrors in RTL).
+    if spec.dismissible {
+        let wrap_st = if end_inset > 0.0 {
+            v.style(ui.Style {
+                pad: ui.Insets { left: 0.0, top: 0.0, right: end_inset, bottom: 0.0, specified: true }
+            })
+        } else {
+            ui.StyleId.none()
+        }
+        let dw: ui.Group = v.open_row("dismiss_wrap", ui.Box {
+            w: .Fill
+            h: .Fill
+            style: wrap_st
+            align: .Center
+            justify: .End
+        })
+        defer v.end(move dw)
+        let dismiss_id = v.scope_id().child("dismiss")
+        {
+            let dg: ui.Group = v.open_row("dismiss", ui.Box {
+                w: .Fixed { pt: CHIP_DISMISS_HIT_W }
+                h: .Fixed { pt: geo.hit_h }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move dg)
+            draw_dismiss_visual(
+                mut v, dismiss_id, rc.trailing_icon_fg, spec.disabled, false,
+                material.surface.Press {}, material.surface.RippleState {},
+            )
+        }
+        v.on_click(on_event(.Dismiss))
+        v.describe_label(dismiss_label)
+        if spec.disabled { v.describe(ui.DISABLED, "") }
+    }
+}
+
+priv fn draw_press_input_chip<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    spec: InputChipStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move sel_action: A,
+    move dis_action: A,
+    dismiss_label: str,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let font = ty.get(.LabelLarge).font_aligned(.Center)
+    let radius = chip_radius_for(sh)
+    let cm = sample_chip_motion(mut v, key, spec.selected, false, mo)
+    let rc = if spec.disabled {
+        resolve_chip_colors(c, .Input, false, spec.selected, true)
+    } else {
+        let off = resolve_chip_colors(c, .Input, false, false, false)
+        let on = resolve_chip_colors(c, .Input, false, true, false)
+        blend_chip_colors(off, on, cm.fx)
+    }
+    let leading: LeadingSlot = match spec.icon {
+        .Some(ic) => .Static(ic)
+        .None => .None
+    }
+    let geo = compute_chip_geometry(mut v, label, font, leading, spec.dismissible, spec.min_touch_target)
+    let flags = chip_a11y_flags(true, spec.selected, spec.disabled)
+    let end_inset = std.num.max<f32>((geo.hit_w - geo.vis_w) * 0.5, 0.0)
+    let eff_press = if spec.disabled { material.surface.Press {} } else { press }
+
+    let outer: ui.Group = v.open_stack(key, ui.Box {
+        w: .Fixed { pt: geo.hit_w }
+        h: .Fixed { pt: geo.hit_h }
+    })
+    defer v.end(move outer)
+
+    // 1. Main chip-selection hit target with pill-local clipped ripple.
+    let select_id = v.scope_id().child("select")
+    let select_ripple = material.surface.sample_ripple(mut v, "select", eff_press)
+    let local_sel_press = chip_local_press(eff_press, geo.vis_w)
+    {
+        let sg: ui.Group = v.open_row("select", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move sg)
+        draw_chip_pill(
+            mut v, "pill", select_id, label, font, radius, geo, leading, rc, c.is_dark(),
+            spec.disabled, true, !spec.disabled, local_sel_press, select_ripple, true,
+        )
+    }
+    if spec.disabled {
+        v.on_click(on_action(.Activate(move sel_action)))
+        v.describe_label(label)
+        v.describe(flags, "")
+    } else {
+        v.on_click(on_action(.Activate(sel_action.clone())))
+        v.describe_label(label)
+        if flags != 0u8 { v.describe(flags, "") }
+        material.surface.attach_press(mut v, select_id, on_action, move sel_action)
+    }
+
+    // 2. Independent trailing Close dismiss target with circular 24×24 ripple & focus_for.
+    if spec.dismissible {
+        let wrap_st = if end_inset > 0.0 {
+            v.style(ui.Style {
+                pad: ui.Insets { left: 0.0, top: 0.0, right: end_inset, bottom: 0.0, specified: true }
+            })
+        } else {
+            ui.StyleId.none()
+        }
+        let dw: ui.Group = v.open_row("dismiss_wrap", ui.Box {
+            w: .Fill
+            h: .Fill
+            style: wrap_st
+            align: .Center
+            justify: .End
+        })
+        defer v.end(move dw)
+        let dismiss_id = v.scope_id().child("dismiss")
+        let dismiss_ripple = material.surface.sample_ripple(mut v, "dismiss", eff_press)
+        {
+            let dg: ui.Group = v.open_row("dismiss", ui.Box {
+                w: .Fixed { pt: CHIP_DISMISS_HIT_W }
+                h: .Fixed { pt: geo.hit_h }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move dg)
+            draw_dismiss_visual(
+                mut v, dismiss_id, rc.trailing_icon_fg, spec.disabled, !spec.disabled,
+                eff_press, dismiss_ripple,
+            )
+        }
+        if spec.disabled {
+            v.on_click(on_action(.Activate(move dis_action)))
+            v.describe_label(dismiss_label)
+            v.describe(ui.DISABLED, "")
+        } else {
+            v.on_click(on_action(.Activate(dis_action.clone())))
+            v.describe_label(dismiss_label)
+            material.surface.attach_press(mut v, dismiss_id, on_action, move dis_action)
+        }
+    } else {
+        let _ = move dis_action
+    }
+}
+
+/// Emits a pressable Material 3 Input chip with independent single-state-layer clipped
+/// circular ripples, hit targets, and `focus_for` bindings for BOTH chip selection
+/// (`InputChipEvent.Select`) and the trailing `Close` dismiss button (`InputChipEvent.Dismiss`).
+pub fn press_input_chip<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    spec: InputChipStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<InputChipEvent>) -> Msg,
+    dismiss_label: str = "Remove",
+) needs { Theme } {
+    draw_press_input_chip(
+        mut v, key, label, spec, press, on_action, .Select, .Dismiss, dismiss_label,
+    )
+}
+
+/// Emits a pressable Material 3 Input chip routing selection (`on_select`) and trailing Close
+/// dismissal (`on_dismiss`) through a shared `PressAction<A>` handler (convenient when
+/// rendering multiple Input chips in one screen or list without per-chip wrapper functions).
+pub fn press_input_chip_with<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    spec: InputChipStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move on_select: A,
+    move on_dismiss: A,
+    dismiss_label: str = "Remove",
+) needs { Theme } {
+    draw_press_input_chip(
+        mut v, key, label, spec, press, on_action, move on_select, move on_dismiss, dismiss_label,
+    )
+}
