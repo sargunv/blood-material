@@ -1,6 +1,26 @@
 /// Color page: live Dynamic Color & tonal role swatch showcase.
 namespace material.demo
 
+/// Picks a WCAG AA (`>= 4.5:1`) ink color over `fill`, preferring the active theme's
+/// `on_surface` / `surface` roles and falling back to pure white/black only for mid-tones.
+@budget(max_heap_allocs: 0)
+pub fn legible_swatch_ink(c: material.color.ColorScheme, fill: ui.Color) -> ui.Color {
+    let cr_on = material.color.contrast_ratio(fill, c.on_surface)
+    let cr_sf = material.color.contrast_ratio(fill, c.surface)
+    let best_theme = if cr_on >= cr_sf { c.on_surface } else { c.surface }
+    let best_cr = if cr_on >= cr_sf { cr_on } else { cr_sf }
+    if best_cr >= 4.5 {
+        return best_theme
+    }
+    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+    let black = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+    if material.color.contrast_ratio(fill, white) >= material.color.contrast_ratio(fill, black) {
+        white
+    } else {
+        black
+    }
+}
+
 priv fn draw_role_swatch(
     mut v: ui.View<Msg>,
     key: str,
@@ -41,7 +61,11 @@ pub fn draw_page_color(s: Model, wc: material.layout.WidthClass, mut v: ui.View<
     draw_section_heading(
         mut v, "color_hdr",
         "Dynamic Color System",
-        "Pure-Blood CAM16 & HCT tonal palettes generating 40+ accessible roles across 5 dynamic variants and 3 contrast tiers.",
+        if is_compact {
+            "CAM16 & HCT palettes · 40+ accessible roles."
+        } else {
+            "Pure-Blood CAM16 & HCT palettes · 40+ roles across 5 variants & 3 contrasts."
+        },
     )
 
     // Quick seed & variant bar
@@ -69,7 +93,7 @@ pub fn draw_page_color(s: Model, wc: material.layout.WidthClass, mut v: ui.View<
                     }
                     material.press_toggle_button(
                         mut v, key, seed_name(i), s.seed_index == i,
-                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                         s.press, wrap_interact, .SetSeed { index: i },
                     )
                 }
@@ -77,27 +101,27 @@ pub fn draw_page_color(s: Model, wc: material.layout.WidthClass, mut v: ui.View<
             v.grid("var_pick", ui.Box { w: .Fill, gap: 8.0 }, ctrl_cols) { mut v =>
                 material.press_toggle_button(
                     mut v, "cp_v0", "Expressive", s.variant is .Expressive,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                     s.press, wrap_interact, .SetVariant { variant: .Expressive },
                 )
                 material.press_toggle_button(
                     mut v, "cp_v1", "TonalSpot", s.variant is .TonalSpot,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                     s.press, wrap_interact, .SetVariant { variant: .TonalSpot },
                 )
                 material.press_toggle_button(
                     mut v, "cp_v2", "Vibrant", s.variant is .Vibrant,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                     s.press, wrap_interact, .SetVariant { variant: .Vibrant },
                 )
                 material.press_toggle_button(
                     mut v, "cp_v3", "Neutral", s.variant is .Neutral,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                     s.press, wrap_interact, .SetVariant { variant: .Neutral },
                 )
                 material.press_toggle_button(
                     mut v, "cp_v4", "Fidelity", s.variant is .Fidelity,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                     s.press, wrap_interact, .SetVariant { variant: .Fidelity },
                 )
             }
@@ -110,22 +134,22 @@ pub fn draw_page_color(s: Model, wc: material.layout.WidthClass, mut v: ui.View<
         draw_role_swatch(mut v, "r_pri", "Primary", c.primary, c.on_primary, false)
         draw_role_swatch(mut v, "r_onp", "On Primary", c.on_primary, c.primary, true)
         draw_role_swatch(mut v, "r_pc", "Primary Cont.", c.primary_container, c.on_primary_container, false)
-        draw_role_swatch(mut v, "r_onpc", "On Pri. Cont.", c.on_primary_container, c.primary_container, false)
+        draw_role_swatch(mut v, "r_onpc", "On Pri. Cont.", c.on_primary_container, c.primary_container, true)
 
         draw_role_swatch(mut v, "r_sec", "Secondary", c.secondary, c.on_secondary, false)
         draw_role_swatch(mut v, "r_ons", "On Secondary", c.on_secondary, c.secondary, true)
         draw_role_swatch(mut v, "r_sc", "Secondary Cont.", c.secondary_container, c.on_secondary_container, false)
-        draw_role_swatch(mut v, "r_onsc", "On Sec. Cont.", c.on_secondary_container, c.secondary_container, false)
+        draw_role_swatch(mut v, "r_onsc", "On Sec. Cont.", c.on_secondary_container, c.secondary_container, true)
 
         draw_role_swatch(mut v, "r_ter", "Tertiary", c.tertiary, c.on_tertiary, false)
         draw_role_swatch(mut v, "r_ont", "On Tertiary", c.on_tertiary, c.tertiary, true)
         draw_role_swatch(mut v, "r_tc", "Tertiary Cont.", c.tertiary_container, c.on_tertiary_container, false)
-        draw_role_swatch(mut v, "r_ontc", "On Ter. Cont.", c.on_tertiary_container, c.tertiary_container, false)
+        draw_role_swatch(mut v, "r_ontc", "On Ter. Cont.", c.on_tertiary_container, c.tertiary_container, true)
 
         draw_role_swatch(mut v, "r_err", "Error", c.error, c.on_error, false)
         draw_role_swatch(mut v, "r_one", "On Error", c.on_error, c.error, true)
         draw_role_swatch(mut v, "r_ec", "Error Cont.", c.error_container, c.on_error_container, false)
-        draw_role_swatch(mut v, "r_onec", "On Err. Cont.", c.on_error_container, c.error_container, false)
+        draw_role_swatch(mut v, "r_onec", "On Err. Cont.", c.on_error_container, c.error_container, true)
     }
 
     // Surface Hierarchy Roles
@@ -145,12 +169,12 @@ pub fn draw_page_color(s: Model, wc: material.layout.WidthClass, mut v: ui.View<
     draw_section_heading(mut v, "inv_hdr", "Inverse, Outline & Fixed Accent Roles", "")
     v.grid("inv_grid", ui.Box { w: .Fill, gap: 10.0 }, cols) { mut v =>
         draw_role_swatch(mut v, "i_surf", "Inverse Surface", c.inverse_surface, c.inverse_on_surface, false)
-        draw_role_swatch(mut v, "i_pri", "Inverse Primary", c.inverse_primary, c.on_primary_container, false)
-        draw_role_swatch(mut v, "o_out", "Outline", c.outline, c.surface, false)
-        draw_role_swatch(mut v, "o_var", "Outline Variant", c.outline_variant, c.on_surface, true)
+        draw_role_swatch(mut v, "i_pri", "Inverse Primary", c.inverse_primary, c.inverse_surface, false)
+        draw_role_swatch(mut v, "o_out", "Outline", c.outline, legible_swatch_ink(c, c.outline), false)
+        draw_role_swatch(mut v, "o_var", "Outline Variant", c.outline_variant, legible_swatch_ink(c, c.outline_variant), true)
         draw_role_swatch(mut v, "f_pri", "Primary Fixed", c.primary_fixed, c.on_primary_fixed, false)
         draw_role_swatch(mut v, "f_sec", "Secondary Fixed", c.secondary_fixed, c.on_secondary_fixed, false)
         draw_role_swatch(mut v, "f_ter", "Tertiary Fixed", c.tertiary_fixed, c.on_tertiary_fixed, false)
-        draw_role_swatch(mut v, "o_var_txt", "On Surface Var.", c.on_surface_variant, c.surface, false)
+        draw_role_swatch(mut v, "o_var_txt", "On Surface Var.", c.on_surface_variant, legible_swatch_ink(c, c.on_surface_variant), false)
     }
 }

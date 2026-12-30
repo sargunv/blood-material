@@ -236,12 +236,13 @@ test "paint_into emits bounded non-empty strokes with zero drops and zero heap a
     }
     assert std.perf.heap_allocs() == a0
 
-    // Invalid size, non-finite origin, and transparent ink emit zero strokes and zero drops.
+    // Invalid size, non-finite origin, and transparent / NaN-alpha ink emit zero strokes and zero drops.
     let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 24.0, 24.0), 0u64)
     material.icon.paint_into(mut c, .Home, 0.0, ink)
     material.icon.paint_into(mut c, .Home, -12.0, ink)
     material.icon.paint_into(mut c, .Home, 0.0 / 0.0, ink)
     material.icon.paint_into(mut c, .Home, 24.0, ui.Color.clear())
+    material.icon.paint_into(mut c, .Home, 24.0, ink.with_alpha(0.0 / 0.0))
     material.icon.paint_at(mut c, .Home, ui.canvas.Pt.new(0.0 / 0.0, 0.0), 24.0, ink)
     assert c.len() == 0u64 && c.dropped() == 0u64
 }
@@ -316,10 +317,11 @@ test "decorative icons are hidden from a11y while labeled icons expose semantic 
     assert w.a11y.node(root.child("row0").child("Home")) is .None
     assert w.a11y.node(a11y_row.child("dec_spec")) is .None
 
-    // Semantic icon via `draw_spec` with non-empty label is present with its accessible name.
+    // Semantic icon via `draw_spec` with non-empty label exposes `Role.Image` with its accessible name.
     let sem_id = a11y_row.child("sem_spec")
-    assert w.a11y.node(sem_id) is .Some(_)
-    assert w.a11y.speak(sem_id) == "Theme settings, group"
+    let .Some(sem_node) = w.a11y.node(sem_id) else { assert false; return }
+    assert sem_node.role is ui.engine.Role.Image
+    assert w.a11y.speak(sem_id) == "Theme settings, image"
 
     // Clickable icon-only button speaks its label while its decorative icon stays hidden.
     assert w.a11y.speak(a11y_row.child("icon_btn")) == "Reload theme, button"
@@ -420,4 +422,88 @@ test "icons work inside View.memo and warm frames allocate zero heap memory" {
     }
     let after2 = std.perf.heap_allocs()
     assert after2 == before2
+}
+
+test "directional icons mirror automatically under RTL while non-directional icons stay unmirrored" {
+    assert material.icon.Icon.ArrowBack.mirrors_in_rtl()
+    assert material.icon.Icon.ChevronRight.mirrors_in_rtl()
+    assert !material.icon.Icon.Home.mirrors_in_rtl()
+    assert !material.icon.Icon.Search.mirrors_in_rtl()
+    assert !material.icon.Icon.Check.mirrors_in_rtl()
+
+    let ink = ui.Color.srgb(230u8, 224u8, 233u8, 1.0)
+    let w_ltr = ui.Scene.open<IconMsg>(64u64, 200.0, 60.0)
+    let w_rtl = ui.Scene.open<IconMsg>(64u64, 200.0, 60.0)
+    w_ltr.prefer(.Instant)
+    w_rtl.prefer(.Instant)
+    let sh = ui.FakeShell {}
+
+    let _ = w_ltr.step_with(0u64, mut sh, ui.OutlineText {}, |_s, mut v| {
+        let st = v.style(ui.Style { direction: .LeftToRight })
+        v.row("root", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+            material.icon.draw(mut v, "chev", .ChevronRight, 24.0, ink)
+            material.icon.draw(mut v, "back", .ArrowBack, 24.0, ink)
+            material.icon.draw(mut v, "home", .Home, 24.0, ink)
+            material.icon.draw(mut v, "search", .Search, 24.0, ink)
+            material.icon.draw_spec(
+                mut v, "chev_nomir", .ChevronRight,
+                material.icon.IconSpec { size_pt: 24.0, auto_mirror: false },
+                ink,
+            )
+        }
+    })
+    let _ = w_rtl.step_with(0u64, mut sh, ui.OutlineText {}, |_s, mut v| {
+        let st = v.style(ui.Style { direction: .RightToLeft })
+        v.row("root", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+            material.icon.draw(mut v, "chev", .ChevronRight, 24.0, ink)
+            material.icon.draw(mut v, "back", .ArrowBack, 24.0, ink)
+            material.icon.draw(mut v, "home", .Home, 24.0, ink)
+            material.icon.draw(mut v, "search", .Search, 24.0, ink)
+            material.icon.draw_spec(
+                mut v, "chev_nomir", .ChevronRight,
+                material.icon.IconSpec { size_pt: 24.0, auto_mirror: false },
+                ink,
+            )
+        }
+    })
+
+    // Canvas local stroke coordinates (`ctrl[0]` = x0, `end_w[0]` = x2):
+    // Canvas 0: ChevronRight -> LTR first line (9, 6)->(15, 12), RTL mirrored (15, 6)->(9, 12).
+    let s0_ltr = w_ltr.slab.v.decl.strokes[w_ltr.slab.v.decl.canvases[0u64].from.to_u64()]
+    let s0_rtl = w_rtl.slab.v.decl.strokes[w_rtl.slab.v.decl.canvases[0u64].from.to_u64()]
+    let c0_ltr = std.simd.f32x4.to_array(s0_ltr.ctrl)
+    let e0_ltr = std.simd.f32x4.to_array(s0_ltr.end_w)
+    let c0_rtl = std.simd.f32x4.to_array(s0_rtl.ctrl)
+    let e0_rtl = std.simd.f32x4.to_array(s0_rtl.end_w)
+    assert std.f32.abs(c0_ltr[0u64] - 9.0) < 0.01 && std.f32.abs(e0_ltr[0u64] - 15.0) < 0.01
+    assert std.f32.abs(c0_rtl[0u64] - 15.0) < 0.01 && std.f32.abs(e0_rtl[0u64] - 9.0) < 0.01
+
+    // Canvas 1: ArrowBack -> LTR shaft (19.5, 12)->(5, 12), RTL mirrored (4.5, 12)->(19, 12).
+    let s1_ltr = w_ltr.slab.v.decl.strokes[w_ltr.slab.v.decl.canvases[1u64].from.to_u64()]
+    let s1_rtl = w_rtl.slab.v.decl.strokes[w_rtl.slab.v.decl.canvases[1u64].from.to_u64()]
+    let c1_ltr = std.simd.f32x4.to_array(s1_ltr.ctrl)
+    let e1_ltr = std.simd.f32x4.to_array(s1_ltr.end_w)
+    let c1_rtl = std.simd.f32x4.to_array(s1_rtl.ctrl)
+    let e1_rtl = std.simd.f32x4.to_array(s1_rtl.end_w)
+    assert std.f32.abs(c1_ltr[0u64] - 19.5) < 0.01 && std.f32.abs(e1_ltr[0u64] - 5.0) < 0.01
+    assert std.f32.abs(c1_rtl[0u64] - 4.5) < 0.01 && std.f32.abs(e1_rtl[0u64] - 19.0) < 0.01
+
+    // Canvas 2 & 3: Home & Search stay unmirrored in RTL.
+    let s2_ltr = w_ltr.slab.v.decl.strokes[w_ltr.slab.v.decl.canvases[2u64].from.to_u64()]
+    let s2_rtl = w_rtl.slab.v.decl.strokes[w_rtl.slab.v.decl.canvases[2u64].from.to_u64()]
+    assert std.simd.f32x4.to_array(s2_ltr.ctrl)[0u64] == std.simd.f32x4.to_array(s2_rtl.ctrl)[0u64]
+    assert std.simd.f32x4.to_array(s2_ltr.end_w)[0u64] == std.simd.f32x4.to_array(s2_rtl.end_w)[0u64]
+    let c3_ltr = std.simd.f32x4.to_array(w_ltr.slab.v.decl.strokes[w_ltr.slab.v.decl.canvases[3u64].from.to_u64()].ctrl)
+    let c3_rtl = std.simd.f32x4.to_array(w_rtl.slab.v.decl.strokes[w_rtl.slab.v.decl.canvases[3u64].from.to_u64()].ctrl)
+    assert c3_ltr[0u64] == c3_rtl[0u64]
+
+    // Canvas 4: `auto_mirror: false` opts out of RTL mirroring even for ChevronRight.
+    let s4_rtl = w_rtl.slab.v.decl.strokes[w_rtl.slab.v.decl.canvases[4u64].from.to_u64()]
+    assert std.f32.abs(std.simd.f32x4.to_array(s4_rtl.ctrl)[0u64] - 9.0) < 0.01
+    assert std.f32.abs(std.simd.f32x4.to_array(s4_rtl.end_w)[0u64] - 15.0) < 0.01
+
+    // Explicit `paint_into(..., mirror: true)` on an arc-bearing icon (Refresh) stays in-bounds & finite.
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 24.0, 24.0), 0u64)
+    material.icon.paint_into(mut c, .Refresh, 24.0, ink, 0.0, true)
+    assert c.len() == 3u64 && c.dropped() == 0u64
 }

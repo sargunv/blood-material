@@ -79,6 +79,16 @@ priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Th
                 material.ToggleButtonStyle { variant: .Tonal, disabled: true },
                 .Direct(.Disabled),
             )
+            material.toggle_button(
+                mut v, "tg_dis_out_on", "Out on", true,
+                material.ToggleButtonStyle { variant: .Outlined, disabled: true },
+                .Direct(.Disabled),
+            )
+            material.toggle_button(
+                mut v, "tg_dis_out_off", "Out off", false,
+                material.ToggleButtonStyle { variant: .Outlined, disabled: true },
+                .Direct(.Disabled),
+            )
         }
         v.row("pressable", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             material.press_button(
@@ -165,6 +175,11 @@ test "M3E button size metrics, typography roles, and resting/toggle corner radii
     assert material.ButtonSize.Medium.metrics().height == 56.0
     assert material.ButtonSize.Large.metrics().height == 96.0
     assert material.ButtonSize.ExtraLarge.metrics().height == 136.0
+    assert material.ButtonSize.ExtraSmall.metrics().icon_gap == 4.0
+    assert material.ButtonSize.Small.metrics().icon_gap == 8.0
+    assert material.ButtonSize.Medium.metrics().icon_gap == 8.0
+    assert material.ButtonSize.Large.metrics().icon_gap == 12.0
+    assert material.ButtonSize.ExtraLarge.metrics().icon_gap == 16.0
 
     assert material.ButtonSize.ExtraSmall.type_role() == .LabelLarge
     assert material.ButtonSize.Small.type_role() == .LabelLarge
@@ -210,23 +225,30 @@ test "all 5 variants, 5 sizes, and icon buttons lay out cleanly with zero lint f
 
         let root = ui.key("root")
         let sizes = root.child("sizes")
-        let .Some(r_xs) = rect_of(w.slab.shown, sizes.child("xs")) else { assert false; return }
-        let .Some(r_sm) = rect_of(w.slab.shown, sizes.child("sm")) else { assert false; return }
+        let .Some(r_xs_hit) = rect_of(w.slab.shown, sizes.child("xs")) else { assert false; return }
+        let .Some(r_xs) = rect_of(w.slab.shown, sizes.child("xs").child("pill")) else { assert false; return }
+        let .Some(r_sm_hit) = rect_of(w.slab.shown, sizes.child("sm")) else { assert false; return }
+        let .Some(r_sm) = rect_of(w.slab.shown, sizes.child("sm").child("pill")) else { assert false; return }
         let .Some(r_md) = rect_of(w.slab.shown, sizes.child("md")) else { assert false; return }
         let .Some(r_lg) = rect_of(w.slab.shown, sizes.child("lg")) else { assert false; return }
         let .Some(r_xl) = rect_of(w.slab.shown, sizes.child("xl")) else { assert false; return }
+        // XS (32pt) & Small (40pt) get 48x48 min touch targets while preserving exact visual pill sizes.
+        assert r_xs_hit.w >= 48.0 && r_xs_hit.h == 48.0
+        assert r_sm_hit.w >= 48.0 && r_sm_hit.h == 48.0
         assert r_xs.h == 32.0 && r_sm.h == 40.0 && r_md.h == 56.0 && r_lg.h == 96.0 && r_xl.h == 136.0
         assert r_xs.w >= 32.0 && r_sm.w >= 40.0 && r_md.w >= 56.0 && r_lg.w >= 96.0 && r_xl.w >= 136.0
 
-        // Icon-only button is square (40x40) with accessible label preserved.
+        // Icon-only Small button has 48x48 hit target around a 40x40 square pill with accessible label preserved.
         let pressable = root.child("pressable")
         let icon_only_id = pressable.child("pb_icon_only")
-        let .Some(io_r) = rect_of(w.slab.shown, icon_only_id) else { assert false; return }
+        let .Some(io_hit) = rect_of(w.slab.shown, icon_only_id) else { assert false; return }
+        let .Some(io_r) = rect_of(w.slab.shown, icon_only_id.child("pill")) else { assert false; return }
+        assert io_hit.w == 48.0 && io_hit.h == 48.0
         assert io_r.w == 40.0 && io_r.h == 40.0
         assert w.a11y.speak(icon_only_id) == "Settings, button"
 
         // Leading-icon buttons emit strokes and stay wider than height.
-        let .Some(ic_r) = rect_of(w.slab.shown, pressable.child("pb_icon")) else { assert false; return }
+        let .Some(ic_r) = rect_of(w.slab.shown, pressable.child("pb_icon").child("pill")) else { assert false; return }
         assert ic_r.h == 40.0 && ic_r.w > 40.0
         assert w.slab.v.decl.strokes.len() > 0u64
 
@@ -236,14 +258,16 @@ test "all 5 variants, 5 sizes, and icon buttons lay out cleanly with zero lint f
             material.color.ColorScheme.baseline_light()
         }
         let variants = root.child("variants")
-        let .Some(fi) = w.slab.shown.find(variants.child("filled")) else { assert false; return }
-        let .Some(ti) = w.slab.shown.find(variants.child("tonal")) else { assert false; return }
-        let .Some(ei) = w.slab.shown.find(variants.child("elevated")) else { assert false; return }
-        let .Some(oi) = w.slab.shown.find(variants.child("outlined")) else { assert false; return }
-        let .Some(txi) = w.slab.shown.find(variants.child("text")) else { assert false; return }
+        let .Some(fi) = w.slab.shown.find(variants.child("filled").child("pill")) else { assert false; return }
+        let .Some(ti) = w.slab.shown.find(variants.child("tonal").child("pill")) else { assert false; return }
+        let .Some(ei) = w.slab.shown.find(variants.child("elevated").child("pill")) else { assert false; return }
+        let .Some(oi) = w.slab.shown.find(variants.child("outlined").child("pill")) else { assert false; return }
+        let .Some(txi) = w.slab.shown.find(variants.child("text").child("pill")) else { assert false; return }
 
         assert w.slab.shown.style[fi].bg == .Some(scheme.primary)
         assert w.slab.shown.style[fi].color == .Some(scheme.on_primary)
+        assert w.slab.shown.style[fi].transition is .Inherit
+        assert w.slab.shown.style[fi].inherit_hover
         assert w.slab.shown.style[ti].bg == .Some(scheme.secondary_container)
         assert w.slab.shown.style[ei].bg == .Some(scheme.surface_container_low)
         assert w.slab.shown.style[ei].shadow_alpha > 0.0
@@ -256,7 +280,7 @@ test "all 5 variants, 5 sizes, and icon buttons lay out cleanly with zero lint f
     }
 }
 
-test "toggle buttons morph radius and expose Switch role with CHECKED flag; disabled drops routes" {
+test "toggle buttons morph radius and expose Button role with SELECTABLE/SELECTED; disabled keeps Button role and drops routes" {
     let s = Harness {}
     let w = ui.Scene.open<Msg>(512, 1100.0, 520.0)
     let sh = ui.FakeShell {}
@@ -267,44 +291,48 @@ test "toggle buttons morph radius and expose Switch role with CHECKED flag; disa
     let tg_round = toggles.child("tg_round")
     let tg_square = toggles.child("tg_square")
     let tg_dis = toggles.child("tg_dis")
+    let tg_dis_out_on = toggles.child("tg_dis_out_on")
+    let tg_dis_out_off = toggles.child("tg_dis_out_off")
     let dis_filled = root.child("variants").child("dis_filled")
 
-    let .Some(r_ix0) = w.slab.shown.find(tg_round) else { assert false; return }
+    let .Some(r_ix0) = w.slab.shown.find(tg_round.child("pill")) else { assert false; return }
     assert w.slab.shown.style[r_ix0].radius == 20.0
     let .Some(sem0) = w.a11y.node(tg_round) else { assert false; return }
-    assert sem0.role is .Switch && (sem0.flags & ui.CHECKED) == 0u8
+    assert sem0.role is .Button
+    assert (sem0.flags & ui.SELECTABLE) != 0u8 && (sem0.flags & ui.SELECTED) == 0u8
 
     // Activate toggle -> radius target morphs Round (20) -> Square (12), springs mid-flight, and settles.
     w.input_with(mut s, .Activate { id: tg_round }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     assert s.checked_round
     let .Some(sem1) = w.a11y.node(tg_round) else { assert false; return }
-    assert sem1.role is .Switch && (sem1.flags & ui.CHECKED) != 0u8
+    assert sem1.role is .Button
+    assert (sem1.flags & ui.SELECTABLE) != 0u8 && (sem1.flags & ui.SELECTED) != 0u8
 
     // Mid-flight after 32ms: presented radius is actively springing between 20 and 12.
     w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
-    let .Some(r_mid) = w.slab.shown.find(tg_round) else { assert false; return }
+    let .Some(r_mid) = w.slab.shown.find(tg_round.child("pill")) else { assert false; return }
     assert w.slab.shown.style[r_mid].radius < 20.0
 
     // Settled after 800ms: presented radius lands at 12.0.
     w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
-    let .Some(r_ix1) = w.slab.shown.find(tg_round) else { assert false; return }
+    let .Some(r_ix1) = w.slab.shown.find(tg_round.child("pill")) else { assert false; return }
     assert std.f32.abs(w.slab.shown.style[r_ix1].radius - 12.0) < 0.05
 
     // Square toggle starts checked (Round 20) -> unchecking morphs to Square (12).
-    let .Some(sq_ix0) = w.slab.shown.find(tg_square) else { assert false; return }
+    let .Some(sq_ix0) = w.slab.shown.find(tg_square.child("pill")) else { assert false; return }
     assert std.f32.abs(w.slab.shown.style[sq_ix0].radius - 20.0) < 0.05
     w.input_with(mut s, .Activate { id: tg_square }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     w.input_with(mut s, .Tick { now_ns: 1_600_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     assert !s.checked_square
-    let .Some(sq_ix1) = w.slab.shown.find(tg_square) else { assert false; return }
+    let .Some(sq_ix1) = w.slab.shown.find(tg_square.child("pill")) else { assert false; return }
     assert std.f32.abs(w.slab.shown.style[sq_ix1].radius - 12.0) < 0.05
 
-    // Disabled buttons drop routes, ignore clicks & Activate, and expose ui.DISABLED.
+    // Disabled buttons keep Role.Button, drop clicks & Activate, and expose ui.DISABLED.
     let .Some(dis_r) = rect_of(w.slab.shown, dis_filled) else { assert false; return }
     w.input_with(mut s, .Down { x: dis_r.x + dis_r.w * 0.5, y: dis_r.y + dis_r.h * 0.5 }, draw_harness, on_harness)
     w.input_with(mut s, .Up { x: dis_r.x + dis_r.w * 0.5, y: dis_r.y + dis_r.h * 0.5 }, draw_harness, on_harness)
@@ -313,10 +341,23 @@ test "toggle buttons morph radius and expose Switch role with CHECKED flag; disa
     assert s.disabled_hits == 0
 
     let .Some(dis_sem) = w.a11y.node(dis_filled) else { assert false; return }
-    assert (dis_sem.flags & ui.DISABLED) != 0u8
+    assert dis_sem.role is .Button && (dis_sem.flags & ui.DISABLED) != 0u8
     let .Some(tdis_sem) = w.a11y.node(tg_dis) else { assert false; return }
+    assert tdis_sem.role is .Button
     assert (tdis_sem.flags & ui.DISABLED) != 0u8
-    assert (tdis_sem.flags & ui.CHECKED) != 0u8
+    assert (tdis_sem.flags & ui.SELECTABLE) != 0u8 && (tdis_sem.flags & ui.SELECTED) != 0u8
+
+    // Disabled checked Outlined toggle uses filled disabled container (not hollow border);
+    // disabled unchecked Outlined keeps hollow border.
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let dis_bg = material.surface.disabled_container(scheme)
+    let .Some(out_on_ix) = w.slab.shown.find(tg_dis_out_on.child("pill")) else { assert false; return }
+    let .Some(out_off_ix) = w.slab.shown.find(tg_dis_out_off.child("pill")) else { assert false; return }
+    assert w.slab.shown.style[out_on_ix].bg == .Some(dis_bg)
+    assert w.slab.shown.style[out_on_ix].border_w == 0.0
+    assert w.slab.shown.style[out_off_ix].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[out_off_ix].border == .Some(dis_bg)
+    assert w.slab.shown.style[out_off_ix].border_w == 1.0
 }
 
 test "press_button morphs corner radius on press, emits clipped circular ripple, and auto-releases via Press.route" {
@@ -331,6 +372,7 @@ test "press_button morphs corner radius on press, emits clipped circular ripple,
     let pb_r = w.slab.shown.presented[pb_ix0]
     assert pb_r.h == 56.0
     assert w.slab.shown.style[pb_ix0].radius == 28.0
+    assert w.slab.shown.style[pb_ix0].transition is .Inherit
     assert w.slab.shown.style[pb_ix0].clip_children
     assert w.slab.shown.find(ripple_id) is .None
 
@@ -367,9 +409,27 @@ test "press_button morphs corner radius on press, emits clipped circular ripple,
     // Pointer down then up INSIDE button fires click and auto-releases press via Press.route.
     w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
     assert s.press.is_pressed(pb_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 700_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     w.input_with(mut s, .Up { x: cx, y: cy }, draw_harness, on_harness)
     assert !s.press.is_pressed(pb_id)
     assert s.clicks == 1 && s.last_tag == 20
+
+    // During post-release ripple fade-out, hover_bg stays suppressed to base bg (single-state-layer invariant)
+    // and restores HOVER_ALPHA once fade-out completes.
+    w.input_with(mut s, .Tick { now_ns: 732_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(pb_fade) = w.slab.shown.find(pb_id) else { assert false; return }
+    assert w.slab.shown.style[pb_fade].hover_bg == .Some(scheme.primary)
+    assert w.slab.shown.find(ripple_id) is .Some(_)
+
+    w.input_with(mut s, .Tick { now_ns: 2_200_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(pb_rest) = w.slab.shown.find(pb_id) else { assert false; return }
+    let expected_hover = material.surface.state_layer(scheme.primary, scheme.on_primary, material.surface.HOVER_ALPHA)
+    assert w.slab.shown.style[pb_rest].hover_bg == .Some(expected_hover)
+    assert w.slab.shown.find(ripple_id) is .None
 
     // Keyboard / a11y Activate works on press_button and icon buttons.
     w.input_with(mut s, .Activate { id: pb_id }, draw_harness, on_harness)
@@ -428,21 +488,119 @@ test "buttons resolve shapes via Theme.shapes() and fonts via Theme.typography()
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme)
 
     let sq_id = ui.key("custom").child("sq")
+    let sq_pill = sq_id.child("pill")
     let st_id = ui.key("custom").child("st")
-    let .Some(ix0) = w.slab.shown.find(sq_id) else { assert false; return }
+    let st_pill = st_id.child("pill")
+    let .Some(ix0) = w.slab.shown.find(sq_pill) else { assert false; return }
     assert w.slab.shown.style[ix0].radius == 6.0
 
-    let .Some(st_ix) = w.slab.shown.find(st_id) else { assert false; return }
+    let .Some(st_ix) = w.slab.shown.find(st_pill) else { assert false; return }
     assert w.slab.shown.style[st_ix].font.size_pt == 15.0
     assert w.slab.shown.style[st_ix].font.face == ui.FACE_BOLD
 
-    let r = w.slab.shown.presented[ix0]
+    let .Some(r) = rect_of(w.slab.shown, sq_id) else { assert false; return }
     w.input_with(mut s, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw_custom_theme, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme)
     w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_custom_theme, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme)
-    let .Some(ix1) = w.slab.shown.find(sq_id) else { assert false; return }
+    let .Some(ix1) = w.slab.shown.find(sq_pill) else { assert false; return }
     assert std.f32.abs(w.slab.shown.style[ix1].radius - 4.0) < 0.05
+}
+
+priv fn draw_touch_and_rtl(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+        v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+            v.row("dense", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                material.press_button(
+                    mut v, "xs_touch", "XS",
+                    material.ButtonStyle { variant: .Filled, size: .ExtraSmall },
+                    s.press, wrap_interact, .Click { tag: 50 },
+                )
+                material.button(
+                    mut v, "xs_optout", "Dense",
+                    material.ButtonStyle { variant: .Tonal, size: .ExtraSmall, min_touch_target: false },
+                    .Direct(.Click { tag: 51 }),
+                )
+                material.toggle_button(
+                    mut v, "sm_optout", "Chip", true,
+                    material.ToggleButtonStyle { variant: .Outlined, size: .Small, min_touch_target: false },
+                    .Direct(.Toggle { tag: 1 }),
+                )
+            }
+            let rtl_st = v.style(ui.Style { direction: .RightToLeft })
+            v.row("rtl_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: rtl_st }) { mut v =>
+                material.press_button(
+                    mut v, "rtl_icon_btn", "Favorite",
+                    material.ButtonStyle { variant: .Tonal, size: .Small, icon: .Some(.Favorite) },
+                    s.press, wrap_interact, .Click { tag: 52 },
+                )
+            }
+        }
+    }
+}
+
+test "min_touch_target activates from outer 48x48 margin, supports opt-out, and RTL leading-icon stays balanced" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 480.0, 220.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_touch_and_rtl)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 220.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    let root = ui.key("root")
+    let dense = root.child("dense")
+    let xs_hit_id = dense.child("xs_touch")
+    let .Some(xs_hit) = rect_of(w.slab.shown, xs_hit_id) else { assert false; return }
+    let .Some(xs_pill) = rect_of(w.slab.shown, xs_hit_id.child("pill")) else { assert false; return }
+    assert xs_hit.w >= 48.0 && xs_hit.h == 48.0
+    assert xs_pill.h == 32.0
+    assert xs_pill.y > xs_hit.y + 4.0
+
+    // Clicking inside the top 8pt touch margin (outside the 32pt visual pill) activates & ripples cleanly!
+    w.input_with(mut s, .Down { x: xs_hit.x + xs_hit.w * 0.5, y: xs_hit.y + 2.0 }, draw_touch_and_rtl, on_harness)
+    assert s.press.is_pressed(xs_hit_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_touch_and_rtl)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_touch_and_rtl, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_touch_and_rtl)
+    let ripple_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 220.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert ripple_findings.len() == 0
+    w.input_with(mut s, .Up { x: xs_hit.x + xs_hit.w * 0.5, y: xs_hit.y + 2.0 }, draw_touch_and_rtl, on_harness)
+    assert s.clicks == 1 && s.last_tag == 50
+
+    // min_touch_target: false keeps exact visual height (32pt / 40pt) with no wrapper node.
+    let .Some(opt_xs) = rect_of(w.slab.shown, dense.child("xs_optout")) else { assert false; return }
+    let .Some(opt_sm) = rect_of(w.slab.shown, dense.child("sm_optout")) else { assert false; return }
+    assert opt_xs.h == 32.0 && opt_sm.h == 40.0
+    assert w.slab.shown.find(dense.child("xs_optout").child("pill")) is .None
+
+    // RTL leading-icon button reflects icon to the right of label cleanly, and pressing near
+    // physical left edge centers the ripple on the physical left side (never mirrored).
+    let rtl_btn_id = root.child("rtl_row").child("rtl_icon_btn")
+    let rtl_pill_id = rtl_btn_id.child("pill")
+    let rtl_content = rtl_pill_id.child("content")
+    let .Some(ic_r) = rect_of(w.slab.shown, rtl_content.child("icon")) else { assert false; return }
+    let .Some(lb_r) = rect_of(w.slab.shown, rtl_content.child("label")) else { assert false; return }
+    assert ic_r.x > lb_r.x
+
+    let .Some(rtl_r) = rect_of(w.slab.shown, rtl_btn_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: rtl_r.x + 10.0, y: rtl_r.y + rtl_r.h * 0.5 }, draw_touch_and_rtl, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_touch_and_rtl)
+    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_touch_and_rtl, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_touch_and_rtl)
+    let .Some(rip_r) = rect_of(w.slab.shown, rtl_pill_id.child("ripple_wrap").child("ripple")) else { assert false; return }
+    let rip_cx = rip_r.x + rip_r.w * 0.5
+    assert rip_cx < rtl_r.x + rtl_r.w * 0.45
 }
 
 test "warm-frame button draw allocates zero heap memory" {

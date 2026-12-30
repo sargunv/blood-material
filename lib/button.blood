@@ -11,6 +11,9 @@
 /// with zero warm-frame heap allocations.
 namespace material
 
+/// Minimum accessible touch target size (pt) per Material 3 accessibility guidelines.
+pub const MIN_TOUCH_TARGET: f32 = 48.0
+
 /// Visual emphasis variant for standard M3E buttons.
 @derive(Copy, Eq, Hash, Show)
 pub enum ButtonVariant {
@@ -92,7 +95,7 @@ pub fn ButtonSize.metrics(size: ButtonSize) -> ButtonMetrics {
             font_pt: ts.size_pt
             face: ts.face
             icon_size: material.icon.SIZE_SMALL
-            icon_gap: 8.0
+            icon_gap: 4.0
             square_radius: material.shape.RADIUS_MEDIUM
             pressed_radius: material.shape.RADIUS_SMALL
             outline_w: 1.0
@@ -226,6 +229,10 @@ pub struct ButtonStyle {
     pub icon_only: bool = false
     pub disabled: bool = false
     pub fill: bool = false
+    /// Enforces M3's 48×48 pt minimum touch target on `ExtraSmall` (32 pt) and `Small`
+    /// (40 pt) buttons via a transparent centered hit wrapper (`true` by default). Set
+    /// `false` in dense desktop toolbars or compact control strips.
+    pub min_touch_target: bool = true
 }
 
 /// Configuration for `material.toggle_button` and `material.press_toggle_button`.
@@ -241,6 +248,10 @@ pub struct ToggleButtonStyle {
     pub icon_only: bool = false
     pub disabled: bool = false
     pub fill: bool = false
+    /// Enforces M3's 48×48 pt minimum touch target on `ExtraSmall` (32 pt) and `Small`
+    /// (40 pt) toggle buttons via a transparent centered hit wrapper (`true` by default).
+    /// Set `false` in dense desktop toolbars or compact control strips.
+    pub min_touch_target: bool = true
 }
 
 priv struct ResolvedColors {
@@ -315,11 +326,11 @@ priv fn resolve_toggle_colors(
         let dis_fg = material.surface.disabled_content(c)
         let dis_bg = material.surface.disabled_container(c)
         return match variant {
-            .Outlined => ResolvedColors {
+            .Outlined if !checked => ResolvedColors {
                 bg: ui.Color.clear(), fg: dis_fg, state_layer: ui.Color.clear(),
                 border: dis_bg, border_w: outline_w, elevation: .Level0,
             }
-            .Filled | .Tonal | .Elevated => ResolvedColors {
+            .Outlined | .Filled | .Tonal | .Elevated => ResolvedColors {
                 bg: dis_bg, fg: dis_fg, state_layer: ui.Color.clear(),
                 border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
             }
@@ -377,10 +388,55 @@ priv fn resolve_toggle_colors(
     }
 }
 
-/// Computes an unclipped button width from measured label text, optional leading icon,
-/// and M3E horizontal padding, leaving headroom for platform sans-serif fonts wider than
-/// `OutlineText`.
-priv fn button_width<Msg>(
+/// Computes accessibility flags for a standard or toggle button (`Role.Button` with
+/// WAI-ARIA `aria-pressed` via `SELECTABLE`/`SELECTED` for toggles, and `DISABLED` when
+/// disabled).
+@budget(max_heap_allocs: 0)
+priv fn button_a11y_flags(is_toggle: bool, checked: bool, disabled: bool) -> u8 {
+    let dis: u8 = if disabled { ui.DISABLED } else { 0u8 }
+    let tog: u8 = if is_toggle {
+        if checked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    } else {
+        0u8
+    }
+    dis | tog
+}
+
+/// Measured leading-icon + label layout tokens, shared by width calculation and content drawing
+/// so font-width compensation stays in one single source of truth.
+@derive(Copy)
+priv struct IconLabelLayout {
+    text_w: f32
+    lead_pad: f32
+    gap: f32
+}
+
+priv fn measure_icon_label<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    font: ui.Font,
+    m: ButtonMetrics,
+) -> IconLabelLayout {
+    let raw_w = v.measure_text(label, font)
+    let text_w = std.f32.ceil(raw_w * 1.08 + 4.0)
+    let lead_pad = std.num.max<f32>((text_w - raw_w * 0.94) * 0.5, 0.0)
+    let gap = std.num.max<f32>(m.icon_gap - lead_pad, 2.0)
+    IconLabelLayout { text_w, lead_pad, gap }
+}
+
+/// Visual pill dimensions and optional 48×48 touch-target hit wrapper geometry,
+/// computed once and shared across disabled, stateless, and pressable buttons.
+@derive(Copy)
+priv struct ButtonGeometry {
+    vis_w_pt: f32
+    vis_w: ui.Sizing
+    vis_h: ui.Sizing
+    hit_w: ui.Sizing
+    hit_h: ui.Sizing
+    needs_wrap: bool
+}
+
+priv fn compute_button_geometry<Msg>(
     mut v: ui.View<Msg>,
     label: str,
     font: ui.Font,
@@ -388,22 +444,30 @@ priv fn button_width<Msg>(
     icon: Option<material.icon.Icon>,
     icon_only: bool,
     fill: bool,
-) -> ui.Sizing {
-    if fill { return .Fill }
-    if icon is .Some(_) && icon_only {
-        return .Fixed { pt: m.height }
-    }
-    let raw_w = v.measure_text(label, font)
-    let want = match icon {
-        .Some(_) => {
-            let text_w = std.f32.ceil(raw_w * 1.08 + 4.0)
-            let lead_pad = std.num.max<f32>((text_w - raw_w * 0.94) * 0.5, 0.0)
-            let gap = std.num.max<f32>(m.icon_gap - lead_pad, 2.0)
-            std.num.max<f32>(lead_pad + m.icon_size + gap + text_w + 2.0 * m.pad_x, m.height)
+    min_touch_target: bool,
+) -> ButtonGeometry {
+    let vis_w_pt: f32 = if fill {
+        0.0
+    } else if icon is .Some(_) && icon_only {
+        m.height
+    } else {
+        match icon {
+            .Some(_) => {
+                let il = measure_icon_label(mut v, label, font, m)
+                std.f32.ceil(std.num.max<f32>(il.lead_pad + m.icon_size + il.gap + il.text_w + 2.0 * m.pad_x, m.height))
+            }
+            .None => {
+                let raw_w = v.measure_text(label, font)
+                std.f32.ceil(std.num.max<f32>(raw_w * 1.16 + 2.0 * m.pad_x, m.height))
+            }
         }
-        .None => std.num.max<f32>(raw_w * 1.16 + 2.0 * m.pad_x, m.height)
     }
-    .Fixed { pt: std.f32.ceil(want) }
+    let vis_w: ui.Sizing = if fill { .Fill } else { .Fixed { pt: vis_w_pt } }
+    let vis_h: ui.Sizing = .Fixed { pt: m.height }
+    let needs_wrap = min_touch_target && (m.height < MIN_TOUCH_TARGET || (!fill && vis_w_pt < MIN_TOUCH_TARGET))
+    let hit_w: ui.Sizing = if fill { .Fill } else { .Fixed { pt: std.num.max<f32>(vis_w_pt, MIN_TOUCH_TARGET) } }
+    let hit_h: ui.Sizing = .Fixed { pt: std.num.max<f32>(m.height, MIN_TOUCH_TARGET) }
+    ButtonGeometry { vis_w_pt, vis_w, vis_h, hit_w, hit_h, needs_wrap }
 }
 
 /// Renders the button interior (either centered text, centered icon+label row,
@@ -426,24 +490,23 @@ priv fn draw_button_content<Msg>(
             }
         }
         .Some(ic) => {
-            let raw_w = v.measure_text(label, font)
-            let text_w = std.f32.ceil(raw_w * 1.08 + 4.0)
-            let lead_pad = std.num.max<f32>((text_w - raw_w * 0.94) * 0.5, 0.0)
-            let gap = std.num.max<f32>(m.icon_gap - lead_pad, 2.0)
+            let il = measure_icon_label(mut v, label, font, m)
+            // `pkg/ui` reflects direct `Row` children across the container box under RTL,
+            // so logical start padding in `pad.left` balances the icon side in both LTR and RTL.
             let row_st = v.style(ui.Style {
-                pad: ui.Insets { left: lead_pad, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+                pad: ui.Insets { left: il.lead_pad, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
             })
             v.row("content", ui.Box {
                 w: .Fill
                 h: .Fill
                 style: row_st
-                gap
+                gap: il.gap
                 align: .Center
                 justify: .Center
             }) { mut v =>
                 v.decorative()
                 material.icon.draw(mut v, "icon", ic, m.icon_size, fg)
-                v.text_box("label", label, .Fixed { pt: text_w }, .Hug, label_st)
+                v.text_box("label", label, .Fixed { pt: il.text_w }, .Hug, label_st)
                 v.decorative()
             }
         }
@@ -465,29 +528,50 @@ priv fn draw_disabled_button<Msg>(
     icon: Option<material.icon.Icon>,
     icon_only: bool,
     fill: bool,
+    min_touch_target: bool,
     is_toggle: bool,
     checked: bool,
+    move msg: Msg,
 ) {
-    let w = button_width(mut v, label, font, m, icon, icon_only, fill)
+    let geo = compute_button_geometry(mut v, label, font, m, icon, icon_only, fill, min_touch_target)
+    let flags = button_a11y_flags(is_toggle, checked, true)
     let box_st = v.style(ui.Style {
         bg: .Some(rc.bg)
+        hover_bg: .None
+        pressed_bg: .None
+        color: .Some(rc.fg)
         border_w: rc.border_w
         border: if rc.border_w > 0.0 { .Some(rc.border) } else { .None }
         radius
         corners: .Rounded
         pad: ui.Insets.zero()
     })
-    v.stack(key, ui.Box { style: box_st, w, h: .Fixed { pt: m.height } }) { mut v =>
-        v.describe_label(label)
-        if is_toggle {
-            v.describe_switch(checked)
+    if geo.needs_wrap {
+        {
+            let g: ui.Group = v.open_row(key, ui.Box { w: geo.hit_w, h: geo.hit_h, align: .Center, justify: .Center })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box { w: geo.vis_w, h: geo.vis_h, style: box_st })
+            defer v.end(move pg)
+            v.decorative()
+            provide { material.surface.ContentColor.Of(rc.fg) } {
+                draw_button_content(mut v, label, font, m, icon, icon_only)
+            }
         }
-        let flags = if is_toggle && checked { ui.DISABLED | ui.CHECKED } else { ui.DISABLED }
+        v.on_click(move msg)
+        v.describe_label(label)
         v.describe(flags, "")
+        return
+    }
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box { style: box_st, w: geo.vis_w, h: geo.vis_h })
+        defer v.end(move g)
         provide { material.surface.ContentColor.Of(rc.fg) } {
             draw_button_content(mut v, label, font, m, icon, icon_only)
         }
     }
+    v.on_click(move msg)
+    v.describe_label(label)
+    v.describe(flags, "")
 }
 
 priv fn draw_stateless_button<Msg>(
@@ -503,16 +587,25 @@ priv fn draw_stateless_button<Msg>(
     icon: Option<material.icon.Icon>,
     icon_only: bool,
     fill: bool,
+    min_touch_target: bool,
     is_toggle: bool,
     checked: bool,
     move msg: Msg,
 ) {
-    let w = button_width(mut v, label, font, m, icon, icon_only, fill)
+    let geo = compute_button_geometry(mut v, label, font, m, icon, icon_only, fill, min_touch_target)
     let hover_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)
     let pressed_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.PRESSED_ALPHA)
     let sh = material.surface.Shadow.for_level(rc.elevation, dark)
     let id = v.scope_id().child(key)
-    let transition = if is_toggle { mo.transition(.FastSpatial) } else { mo.transition(.FastEffects) }
+    let flags = button_a11y_flags(is_toggle, checked, false)
+    // Drive toggle corner-radius morphing via `View.spring` while keeping `Style.transition`
+    // at `.Inherit` so buttons never accidentally opt into FLIP X/Y layout sliding or
+    // underdamped RGB overshoot on `bg`.
+    let eff_radius = if is_toggle {
+        std.num.max<f32>(v.spring(key, radius, mo.token(.FastSpatial)), 0.0)
+    } else {
+        radius
+    }
     let st = v.style(sh.apply(ui.Style {
         font
         bg: .Some(rc.bg)
@@ -521,29 +614,43 @@ priv fn draw_stateless_button<Msg>(
         color: .Some(rc.fg)
         border_w: rc.border_w
         border: if rc.border_w > 0.0 { .Some(rc.border) } else { .None }
-        radius
+        radius: eff_radius
         corners: .Rounded
         pad: ui.Insets.zero()
-        transition
+        inherit_hover: geo.needs_wrap
         focus_for: id
     }))
-    if icon is .None {
-        v.button_box(key, label, w, .Fixed { pt: m.height }, st, move msg)
-        if is_toggle {
-            v.describe_switch(checked)
+    if geo.needs_wrap {
+        {
+            let g: ui.Group = v.open_row(key, ui.Box { w: geo.hit_w, h: geo.hit_h, align: .Center, justify: .Center })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box { w: geo.vis_w, h: geo.vis_h, style: st })
+            defer v.end(move pg)
+            v.decorative()
+            provide { material.surface.ContentColor.Of(rc.fg) } {
+                draw_button_content(mut v, label, font, m, icon, icon_only)
+            }
         }
-        return
-    }
-    v.stack(key, ui.Box { w, h: .Fixed { pt: m.height }, style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_label(label)
-        if is_toggle {
-            v.describe_switch(checked)
-        }
+        if flags != 0u8 { v.describe(flags, "") }
+        return
+    }
+    if icon is .None {
+        v.button_box(key, label, geo.vis_w, geo.vis_h, st, move msg)
+        if flags != 0u8 { v.describe(flags, "") }
+        return
+    }
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box { w: geo.vis_w, h: geo.vis_h, style: st })
+        defer v.end(move g)
         provide { material.surface.ContentColor.Of(rc.fg) } {
             draw_button_content(mut v, label, font, m, icon, icon_only)
         }
     }
+    v.on_click(move msg)
+    v.describe_label(label)
+    if flags != 0u8 { v.describe(flags, "") }
 }
 
 priv fn draw_pressable_button<Msg, A: std.Clone>(
@@ -560,22 +667,26 @@ priv fn draw_pressable_button<Msg, A: std.Clone>(
     icon: Option<material.icon.Icon>,
     icon_only: bool,
     fill: bool,
+    min_touch_target: bool,
     is_toggle: bool,
     checked: bool,
     press: material.surface.Press,
     on_action: fn(move material.surface.PressAction<A>) -> Msg,
     move action: A,
 ) needs { Theme } {
-    let w = button_width(mut v, label, font, m, icon, icon_only, fill)
+    let geo = compute_button_geometry(mut v, label, font, m, icon, icon_only, fill, min_touch_target)
     let id = v.scope_id().child(key)
     let pressed = press.is_pressed(id)
+    let ripple = material.surface.sample_ripple(mut v, key, press)
     let target_r = if pressed { pressed_radius } else { resting_radius }
+    let cur_r = std.num.max<f32>(v.spring(key, target_r, mo.token(.FastSpatial)), 0.0)
     let sh = material.surface.Shadow.for_level(rc.elevation, dark)
+    let flags = button_a11y_flags(is_toggle, checked, false)
 
     // Preserve M3's single-state-layer invariant (matching `material.surface.interactive_surface`):
-    // base `bg` on hover/pressed while pointer-pressed so `pkg/ui` never double-stacks under the
-    // 10% circular ripple; 8% hover / 10% keyboard-focus at rest.
-    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if pressed {
+    // keep `hover_bg`/`pressed_bg` at base `bg` both while pointer-pressed AND throughout the
+    // post-release ripple fade-out so an 8% hover fill never stacks underneath a fading ripple.
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
         (.Some(rc.bg), .Some(rc.bg))
     } else {
         (
@@ -584,6 +695,8 @@ priv fn draw_pressable_button<Msg, A: std.Clone>(
         )
     }
 
+    // Drive corner-radius morphing exclusively via `View.spring` and leave `Style.transition`
+    // at `.Inherit` so buttons never opt into unintended FLIP X/Y sliding or `bg` bounce.
     let box_st = v.style(sh.apply(ui.Style {
         bg: .Some(rc.bg)
         hover_bg
@@ -591,27 +704,54 @@ priv fn draw_pressable_button<Msg, A: std.Clone>(
         color: .Some(rc.fg)
         border_w: rc.border_w
         border: if rc.border_w > 0.0 { .Some(rc.border) } else { .None }
-        radius: target_r
+        radius: cur_r
         corners: .Rounded
         clip_children: true
         pad: ui.Insets.zero()
-        transition: mo.transition(.FastSpatial)
+        inherit_hover: geo.needs_wrap
         focus_for: id
     }))
 
+    if geo.needs_wrap {
+        let pw = if fill { press.w } else { geo.vis_w_pt }
+        let dx = if fill { 0.0 } else { std.num.max<f32>((press.w - geo.vis_w_pt) * 0.5, 0.0) }
+        let dy = std.num.max<f32>((press.h - m.height) * 0.5, 0.0)
+        let local_press = material.surface.Press {
+            x: std.num.clamp<f32>(press.x - dx, 0.0, pw)
+            y: std.num.clamp<f32>(press.y - dy, 0.0, m.height)
+            w: pw
+            h: m.height
+            ..press
+        }
+        {
+            let g: ui.Group = v.open_row(key, ui.Box { w: geo.hit_w, h: geo.hit_h, align: .Center, justify: .Center })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box { w: geo.vis_w, h: geo.vis_h, style: box_st })
+            defer v.end(move pg)
+            v.decorative()
+            material.surface.paint_ripple(mut v, id, local_press, ripple, rc.state_layer)
+            provide { material.surface.ContentColor.Of(rc.fg) } {
+                draw_button_content(mut v, label, font, m, icon, icon_only)
+            }
+        }
+        v.on_click(on_action(.Activate(action.clone())))
+        v.describe_label(label)
+        if flags != 0u8 { v.describe(flags, "") }
+        material.surface.attach_press(mut v, id, on_action, move action)
+        return
+    }
+
     {
-        let g: ui.Group = v.open_stack(key, ui.Box { style: box_st, w, h: .Fixed { pt: m.height } })
+        let g: ui.Group = v.open_stack(key, ui.Box { style: box_st, w: geo.vis_w, h: geo.vis_h })
         defer v.end(move g)
-        material.surface.ripple_overlay(mut v, id, press, rc.state_layer)
+        material.surface.paint_ripple(mut v, id, press, ripple, rc.state_layer)
         provide { material.surface.ContentColor.Of(rc.fg) } {
             draw_button_content(mut v, label, font, m, icon, icon_only)
         }
     }
     v.on_click(on_action(.Activate(action.clone())))
     v.describe_label(label)
-    if is_toggle {
-        v.describe_switch(checked)
-    }
+    if flags != 0u8 { v.describe(flags, "") }
     material.surface.attach_press(mut v, id, on_action, move action)
 }
 
@@ -632,15 +772,15 @@ pub fn button<Msg>(
     let radius = spec.size.resting_radius_for(spec.shape, sh)
     let rc = resolve_button_colors(c, spec.variant, m.outline_w, spec.disabled)
     if spec.disabled {
-        let _ = move msg
         draw_disabled_button(
-            mut v, key, label, font, m, radius, rc, spec.icon, spec.icon_only, spec.fill, false, false,
+            mut v, key, label, font, m, radius, rc,
+            spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, false, false, move msg,
         )
         return
     }
     draw_stateless_button(
         mut v, key, label, font, m, radius, rc, c.is_dark(), mo,
-        spec.icon, spec.icon_only, spec.fill, false, false, move msg,
+        spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, false, false, move msg,
     )
 }
 
@@ -688,15 +828,15 @@ pub fn toggle_button<Msg>(
     let radius = spec.size.toggle_radius_for(spec.shape, checked, sh)
     let rc = resolve_toggle_colors(c, spec.variant, checked, m.outline_w, spec.disabled)
     if spec.disabled {
-        let _ = move msg
         draw_disabled_button(
-            mut v, key, label, font, m, radius, rc, spec.icon, spec.icon_only, spec.fill, true, checked,
+            mut v, key, label, font, m, radius, rc,
+            spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, true, checked, move msg,
         )
         return
     }
     draw_stateless_button(
         mut v, key, label, font, m, radius, rc, c.is_dark(), mo,
-        spec.icon, spec.icon_only, spec.fill, true, checked, move msg,
+        spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, true, checked, move msg,
     )
 }
 
@@ -724,15 +864,16 @@ pub fn press_button<Msg, A: std.Clone>(
     let pressed_r = spec.size.pressed_radius_for(sh)
     let rc = resolve_button_colors(c, spec.variant, m.outline_w, spec.disabled)
     if spec.disabled {
-        let _ = move action
         draw_disabled_button(
-            mut v, key, label, font, m, radius, rc, spec.icon, spec.icon_only, spec.fill, false, false,
+            mut v, key, label, font, m, radius, rc,
+            spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, false, false,
+            on_action(.Activate(move action)),
         )
         return
     }
     draw_pressable_button(
         mut v, key, label, font, m, radius, pressed_r, rc, c.is_dark(), mo,
-        spec.icon, spec.icon_only, spec.fill, false, false,
+        spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, false, false,
         press, on_action, move action,
     )
 }
@@ -763,15 +904,16 @@ pub fn press_toggle_button<Msg, A: std.Clone>(
     let pressed_r = spec.size.pressed_radius_for(sh)
     let rc = resolve_toggle_colors(c, spec.variant, checked, m.outline_w, spec.disabled)
     if spec.disabled {
-        let _ = move action
         draw_disabled_button(
-            mut v, key, label, font, m, radius, rc, spec.icon, spec.icon_only, spec.fill, true, checked,
+            mut v, key, label, font, m, radius, rc,
+            spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, true, checked,
+            on_action(.Activate(move action)),
         )
         return
     }
     draw_pressable_button(
         mut v, key, label, font, m, radius, pressed_r, rc, c.is_dark(), mo,
-        spec.icon, spec.icon_only, spec.fill, true, checked,
+        spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, true, checked,
         press, on_action, move action,
     )
 }

@@ -171,8 +171,10 @@ pub fn MotionScheme.curve(m: MotionScheme, role: SpringRole, pref: ui.MotionPref
 /// Converts `role` into a `ui.Transition.Curve` for `ui.Style.transition`.
 ///
 /// `pkg/ui` automatically applies the window's active `ui.MotionPref` per animated
-/// property channel (`.Geometry` vs `.Fade`). Use an effects role on nodes that only
-/// animate color or opacity so those properties never overshoot.
+/// property channel (`.Geometry` vs `.Fade`). Note: in Blood `v0.0.26`, setting
+/// `Style.transition: .Curve(...)` also opts the node into FLIP X/Y layout sliding
+/// (tracked in `blood-material#1`); prefer `v.spring` for property-isolated animations
+/// (e.g. button corner morphs, pane reveal widths) and leave static containers at `.Inherit`.
 @budget(max_heap_allocs: 0)
 pub fn MotionScheme.transition(m: MotionScheme, role: SpringRole) -> ui.Transition {
     .Curve(m.spring(role))

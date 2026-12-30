@@ -72,8 +72,12 @@ pub fn draw_page_typography(s: Model, wc: material.layout.WidthClass, mut v: ui.
 
     draw_section_heading(
         mut v, "typo_hdr",
-        "Typography Scale & Editorial Treatments",
-        "All 15 Material 3 type roles mapped to portable ui.Font faces with Baseline vs M3E Emphasized comparison and tabular numerals.",
+        "Typography Scale",
+        if is_compact {
+            "15 M3 type roles · Baseline vs Emphasized."
+        } else {
+            "All 15 Material 3 type roles · Baseline vs Emphasized & tabular mono."
+        },
     )
 
     // Filter + Tabular Mono demo card
@@ -96,25 +100,26 @@ pub fn draw_page_typography(s: Model, wc: material.layout.WidthClass, mut v: ui.
                 material.press_toggle_button(
                     mut v, "tf_both", if is_compact { "Both" } else { "Side-by-Side" },
                     s.type_filter is .SideBySide,
-                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                     s.press, wrap_interact, .SetTypeFilter { filter: .SideBySide },
                 )
                 material.press_toggle_button(
                     mut v, "tf_base", "Baseline",
                     s.type_filter is .Baseline,
-                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                     s.press, wrap_interact, .SetTypeFilter { filter: .Baseline },
                 )
                 material.press_toggle_button(
                     mut v, "tf_emp", "Emphasized",
                     s.type_filter is .Emphasized,
-                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                     s.press, wrap_interact, .SetTypeFilter { filter: .Emphasized },
                 )
             }
             v.row("tab_row", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
                 v.col("tab_txt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                    v.text_box("tab_lbl", "Portable Tabular Numerals (tabular_mono)", .Fill, .Hug, cap_st)
+                    let tab_cap = if is_compact { "Tabular mono" } else { "Portable Tabular Numerals (tabular_mono)" }
+                    v.text_box("tab_lbl", tab_cap, .Fill, .Hug, cap_st)
                     v.text_box("tab_val", "${s.type_counter} pts", .Fill, .Hug, num_st)
                 }
                 material.press_button(
@@ -158,9 +163,16 @@ pub fn draw_page_typography(s: Model, wc: material.layout.WidthClass, mut v: ui.
                 let col_hdr_st = v.style(ty.get(.LabelSmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
 
                 v.col("r_col", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
-                    v.row("r_meta", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
-                        v.text_box("r_name", "${role.name()} · ${sz_i}/${lh_i} pt", .Fill, .Hug, meta_st)
-                        v.text_box("r_tag", "$kind · ${face_name(base.face)} / ${face_name(emp.face)}", .Hug, .Hug, tag_st)
+                    if is_compact {
+                        v.col("r_meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                            v.text_box("r_name", "${role.name()} · ${sz_i}/${lh_i} pt", .Fill, .Hug, meta_st)
+                            v.text_box("r_tag", "$kind · ${face_name(base.face)} / ${face_name(emp.face)}", .Fill, .Hug, tag_st)
+                        }
+                    } else {
+                        v.row("r_meta", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                            v.text_box("r_name", "${role.name()} · ${sz_i}/${lh_i} pt", .Fill, .Hug, meta_st)
+                            v.text_box("r_tag", "$kind · ${face_name(base.face)} / ${face_name(emp.face)}", .Hug, .Hug, tag_st)
+                        }
                     }
                     match s.type_filter {
                         .Baseline => {

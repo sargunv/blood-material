@@ -37,6 +37,13 @@ pub fn Page.all() -> [Page; 7] {
     [.Home, .Color, .Typography, .MotionShapes, .Surfaces, .Icons, .Buttons]
 }
 
+/// Five primary destinations for the Compact bottom Navigation Bar per M3's 3–5 item rule
+/// (`MotionShapes` and `Icons` remain directly reachable from Home's overview cards).
+@budget(max_heap_allocs: 0)
+pub fn Page.bar_pages() -> [Page; 5] {
+    [.Home, .Color, .Typography, .Surfaces, .Buttons]
+}
+
 @budget(max_heap_allocs: 0)
 pub fn Page.label(p: Page) -> str {
     match p {
@@ -77,6 +84,47 @@ pub fn Page.key(p: Page) -> str {
 }
 
 @budget(max_heap_allocs: 0)
+pub fn Page.wrap_key(p: Page) -> str {
+    match p {
+        .Home => "nav_home_wrap"
+        .Color => "nav_color_wrap"
+        .Typography => "nav_typography_wrap"
+        .MotionShapes => "nav_shapes_wrap"
+        .Surfaces => "nav_surfaces_wrap"
+        .Icons => "nav_icons_wrap"
+        .Buttons => "nav_buttons_wrap"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Page.page_key(p: Page) -> str {
+    match p {
+        .Home => "page_home"
+        .Color => "page_color"
+        .Typography => "page_typography"
+        .MotionShapes => "page_motion_shapes"
+        .Surfaces => "page_surfaces"
+        .Icons => "page_icons"
+        .Buttons => "page_buttons"
+    }
+}
+
+/// Unique scroll container key per page passed to `ScaffoldSpec.body_key` so switching
+/// pages resets the new page's scroll offset to `0.0`.
+@budget(max_heap_allocs: 0)
+pub fn Page.body_key(p: Page) -> str {
+    match p {
+        .Home => "body_home"
+        .Color => "body_color"
+        .Typography => "body_typography"
+        .MotionShapes => "body_motion_shapes"
+        .Surfaces => "body_surfaces"
+        .Icons => "body_icons"
+        .Buttons => "body_buttons"
+    }
+}
+
+@budget(max_heap_allocs: 0)
 pub fn Page.icon(p: Page) -> material.icon.Icon {
     match p {
         .Home => .Home
@@ -99,6 +147,7 @@ pub enum TypeFilter {
 @derive(Copy, Eq)
 pub enum Action {
     SetPage { page: Page }
+    OpenPageFromDrawer { page: Page }
     ToggleSettings
     CloseSettings
     SetBrightness { brightness: material.color.Brightness }
@@ -371,13 +420,11 @@ pub fn draw_pill_badge(
     fg: ui.Color,
 ) needs { material.Theme } {
     let ty = material.Theme.typography()
-    let mo = material.Theme.motion()
     let font = ty.get(.LabelMedium).font_aligned(.Center)
     let w = std.f32.ceil(v.measure_text(text, font) * 1.22 + 24.0)
     let box_st = v.style(ui.Style {
         bg: .Some(bg)
         corners: .Capsule
-        transition: mo.transition(.DefaultEffects)
     })
     let txt_st = v.style(ui.Style { font, color: .Some(fg) })
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, style: box_st }) { mut v =>
@@ -398,43 +445,55 @@ priv fn draw_nav_item(
     press: material.surface.Press,
 ) needs { material.Theme } {
     let c = material.Theme.colors()
+    let mo = material.Theme.motion()
     let sh = material.Theme.shapes()
     let ty = material.Theme.typography()
 
-    let pill_bg = if active { c.secondary_container } else { ui.Color.clear() }
     let icon_fg = if active { c.on_secondary_container } else { c.on_surface_variant }
     let text_fg = if active { c.on_surface } else { c.on_surface_variant }
     let flags = if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    let indicator_st = v.style(ui.Style {
+        bg: .Some(c.secondary_container)
+        corners: .Capsule
+        transition: mo.transition(.FastSpatial)
+    })
 
     match nav_kind {
         .ExpandedRail => {
             let item_h = density.adjust_height(48.0, 36.0)
             let label_style = if active { ty.emphasized(.LabelLarge) } else { ty.get(.LabelLarge) }
             let spec = material.surface.SurfaceSpec {
-                color: .Some(pill_bg)
+                color: .Some(ui.Color.clear())
                 content_color: .Some(icon_fg)
                 state_layer_color: .Some(c.on_surface)
                 shape: sh.full
             }
-            material.surface.interactive_surface(
-                mut v,
-                page.key(),
-                ui.Box { w: .Fill, h: .Fixed { pt: item_h }, pad: ui.Insets.xy(12.0, 0.0) },
-                spec,
-                press,
-                wrap_interact,
-                .SetPage { page },
-            ) { mut v, move fg =>
-                let txt_st = v.style(label_style.apply(ui.Style { color: .Some(fg) }))
-                v.row("row", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+            v.stack(page.wrap_key(), ui.Box { w: .Fill, h: .Fixed { pt: item_h } }) { mut v =>
+                if active {
+                    v.rect("indicator", ui.Box { w: .Fill, h: .Fill, style: indicator_st })
                     v.decorative()
-                    material.icon.draw(mut v, "ic", page.icon(), 20.0, fg)
-                    v.text_box("lbl", page.label(), .Fill, .Hug, txt_st)
-                    v.decorative()
+                    v.shared("nav_indicator")
                 }
+                material.surface.interactive_surface(
+                    mut v,
+                    page.key(),
+                    ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(12.0, 0.0) },
+                    spec,
+                    press,
+                    wrap_interact,
+                    .SetPage { page },
+                ) { mut v, move fg =>
+                    let txt_st = v.style(label_style.apply(ui.Style { color: .Some(fg) }))
+                    v.row("row", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                        v.decorative()
+                        material.icon.draw(mut v, "ic", page.icon(), 20.0, fg)
+                        v.text_box("lbl", page.label(), .Fill, .Hug, txt_st)
+                        v.decorative()
+                    }
+                }
+                v.describe_label(page.label())
+                v.describe(flags, "")
             }
-            v.describe_label(page.label())
-            v.describe(flags, "")
         }
         .Rail => {
             let item_h = density.adjust_height(58.0, 48.0)
@@ -445,79 +504,91 @@ priv fn draw_nav_item(
                 state_layer_color: .Some(c.on_surface)
                 shape: sh.large
             }
-            let pill_st = v.style(ui.Style {
-                bg: .Some(pill_bg)
-                corners: .Capsule
-            })
             let txt_st = v.style(label_style.apply_aligned(ui.Style { color: .Some(text_fg) }, .Center))
-            material.surface.interactive_surface(
-                mut v,
-                page.key(),
-                ui.Box { w: .Fill, h: .Fixed { pt: item_h } },
-                spec,
-                press,
-                wrap_interact,
-                .SetPage { page },
-            ) { mut v, move _fg =>
-                v.col("col", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
-                    v.decorative()
-                    v.row("pill", ui.Box {
-                        w: .Fixed { pt: 56.0 }
-                        h: .Fixed { pt: 32.0 }
-                        align: .Center
-                        justify: .Center
-                        style: pill_st
-                    }) { mut v =>
+            v.stack(page.wrap_key(), ui.Box { w: .Fill, h: .Fixed { pt: item_h } }) { mut v =>
+                if active {
+                    v.col("ind_col", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
                         v.decorative()
-                        material.icon.draw(mut v, "ic", page.icon(), 20.0, icon_fg)
+                        v.rect("indicator", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 32.0 }, style: indicator_st })
+                        v.decorative()
+                        v.shared("nav_indicator")
+                        v.spacer("ind_sp", .Fixed { pt: 0.0 }, .Fixed { pt: 16.0 })
                     }
-                    v.text_box("lbl", page.short_label(), .Fill, .Hug, txt_st)
-                    v.decorative()
                 }
+                material.surface.interactive_surface(
+                    mut v,
+                    page.key(),
+                    ui.Box { w: .Fill, h: .Fill },
+                    spec,
+                    press,
+                    wrap_interact,
+                    .SetPage { page },
+                ) { mut v, move _fg =>
+                    v.col("col", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.row("pill", ui.Box {
+                            w: .Fixed { pt: 56.0 }
+                            h: .Fixed { pt: 32.0 }
+                            align: .Center
+                            justify: .Center
+                        }) { mut v =>
+                            v.decorative()
+                            material.icon.draw(mut v, "ic", page.icon(), 20.0, icon_fg)
+                        }
+                        v.text_box("lbl", page.short_label(), .Fill, .Hug, txt_st)
+                        v.decorative()
+                    }
+                }
+                v.describe_label(page.label())
+                v.describe(flags, "")
             }
-            v.describe_label(page.label())
-            v.describe(flags, "")
         }
         .Bar => {
-            let label_style = if active { ty.emphasized(.LabelSmall) } else { ty.get(.LabelSmall) }
+            let label_style = if active { ty.emphasized(.LabelMedium) } else { ty.get(.LabelMedium) }
             let spec = material.surface.SurfaceSpec {
                 color: .Some(ui.Color.clear())
                 content_color: .Some(text_fg)
                 state_layer_color: .Some(c.on_surface)
                 shape: sh.medium
             }
-            let pill_st = v.style(ui.Style {
-                bg: .Some(pill_bg)
-                corners: .Capsule
-            })
             let txt_st = v.style(label_style.apply_aligned(ui.Style { color: .Some(text_fg) }, .Center))
-            material.surface.interactive_surface(
-                mut v,
-                page.key(),
-                ui.Box { w: .Fill, h: .Fixed { pt: 64.0 } },
-                spec,
-                press,
-                wrap_interact,
-                .SetPage { page },
-            ) { mut v, move _fg =>
-                v.col("col", ui.Box { w: .Fill, h: .Fill, gap: 3.0, align: .Center, justify: .Center }) { mut v =>
-                    v.decorative()
-                    v.row("pill", ui.Box {
-                        w: .Fixed { pt: 44.0 }
-                        h: .Fixed { pt: 28.0 }
-                        align: .Center
-                        justify: .Center
-                        style: pill_st
-                    }) { mut v =>
+            v.stack(page.wrap_key(), ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if active {
+                    v.col("ind_col", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
                         v.decorative()
-                        material.icon.draw(mut v, "ic", page.icon(), 18.0, icon_fg)
+                        v.rect("indicator", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 32.0 }, style: indicator_st })
+                        v.decorative()
+                        v.shared("nav_indicator")
+                        v.spacer("ind_sp", .Fixed { pt: 0.0 }, .Fixed { pt: 16.0 })
                     }
-                    v.text_box("lbl", page.short_label(), .Fill, .Hug, txt_st)
-                    v.decorative()
                 }
+                material.surface.interactive_surface(
+                    mut v,
+                    page.key(),
+                    ui.Box { w: .Fill, h: .Fill },
+                    spec,
+                    press,
+                    wrap_interact,
+                    .SetPage { page },
+                ) { mut v, move _fg =>
+                    v.col("col", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.row("pill", ui.Box {
+                            w: .Fixed { pt: 64.0 }
+                            h: .Fixed { pt: 32.0 }
+                            align: .Center
+                            justify: .Center
+                        }) { mut v =>
+                            v.decorative()
+                            material.icon.draw(mut v, "ic", page.icon(), material.icon.SIZE_DEFAULT, icon_fg)
+                        }
+                        v.text_box("lbl", page.short_label(), .Fill, .Hug, txt_st)
+                        v.decorative()
+                    }
+                }
+                v.describe_label(page.label())
+                v.describe(flags, "")
             }
-            v.describe_label(page.label())
-            v.describe(flags, "")
         }
     }
 }
@@ -533,15 +604,17 @@ priv fn draw_navigation(
 
     match nav_kind {
         .Bar => {
+            let bar_pages = Page.bar_pages()
             v.row("bar_items", ui.Box {
                 w: .Fill
-                h: .Hug
-                pad: ui.Insets.xy(4.0, 4.0)
-                gap: 2.0
+                h: .Fill
+                pad: ui.Insets.xy(8.0, 0.0)
+                gap: 4.0
                 align: .Center
             }) { mut v =>
-                for p in pages {
-                    draw_nav_item(mut v, p, s.page == p, .Bar, s.density, s.press)
+                for p in bar_pages {
+                    let active = s.page == p || (p is .Home && (s.page is .MotionShapes || s.page is .Icons))
+                    draw_nav_item(mut v, p, active, .Bar, s.density, s.press)
                 }
             }
         }
@@ -581,12 +654,18 @@ priv fn draw_navigation(
 
                 v.spacer("brand_sp", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
 
-                // Primary page links
-                for p in pages {
-                    draw_nav_item(mut v, p, s.page == p, nav_kind, s.density, s.press)
+                // Primary page links in a scrollable container so short windows (e.g. 680x320)
+                // can reach all 7 destinations cleanly.
+                v.scroll("rail_items", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    gap: 6.0
+                    align: if expanded { .Start } else { .Center }
+                }) { mut v =>
+                    for p in pages {
+                        draw_nav_item(mut v, p, s.page == p, nav_kind, s.density, s.press)
+                    }
                 }
-
-                v.spacer("rail_flex", .Fixed { pt: 0.0 }, .Fill)
 
                 // Footer rail shortcuts: brightness + theme settings
                 let is_dark = s.brightness is .Dark
@@ -600,6 +679,7 @@ priv fn draw_navigation(
                                 size: .ExtraSmall
                                 icon: .Some(if is_dark { .LightMode } else { .DarkMode })
                                 fill: true
+                                min_touch_target: false
                             },
                             s.press, wrap_interact, .ToggleBrightness,
                         )
@@ -611,6 +691,7 @@ priv fn draw_navigation(
                                 size: .ExtraSmall
                                 icon: .Some(.Tune)
                                 fill: true
+                                min_touch_target: false
                             },
                             s.press, wrap_interact, .ToggleSettings,
                         )
@@ -640,23 +721,53 @@ priv fn draw_navigation(
 priv fn draw_top_bar(
     s: Model,
     wc: material.layout.WidthClass,
+    main_w: f32,
     mut v: ui.View<Msg>,
 ) needs { material.Theme } {
     let c = material.Theme.colors()
     let ty = material.Theme.typography()
-    let mo = material.Theme.motion()
     let is_compact = wc is .Compact
+    let narrow_bar = is_compact || main_w < 500.0
     let is_dark = s.brightness is .Dark
+    let show_back = is_compact && (s.page is .MotionShapes || s.page is .Icons)
     let bar_h = s.density.adjust_height(if is_compact { 56.0 } else { 64.0 }, 48.0)
     let pad_x = material.layout.pane_margin(wc)
 
-    let bar_st = v.style(ui.Style {
-        bg: .Some(c.surface)
-        transition: mo.transition(.DefaultEffects)
-    })
+    // Register global '1'..'7' page shortcuts (always mounted in the top bar so they work
+    // across all viewport sizes, including short 680x320 rails and Compact 390x728).
+    v.key(.Char { ch: '1' }, ui.Mods {}, .Direct(.SetPage { page: .Home }))
+    v.key(.Char { ch: '2' }, ui.Mods {}, .Direct(.SetPage { page: .Color }))
+    v.key(.Char { ch: '3' }, ui.Mods {}, .Direct(.SetPage { page: .Typography }))
+    v.key(.Char { ch: '4' }, ui.Mods {}, .Direct(.SetPage { page: .MotionShapes }))
+    v.key(.Char { ch: '5' }, ui.Mods {}, .Direct(.SetPage { page: .Surfaces }))
+    v.key(.Char { ch: '6' }, ui.Mods {}, .Direct(.SetPage { page: .Icons }))
+    v.key(.Char { ch: '7' }, ui.Mods {}, .Direct(.SetPage { page: .Buttons }))
+
+    let bar_st = v.style(ui.Style { bg: .Some(c.surface) })
     let div_st = v.style(ui.Style { bg: .Some(c.outline_variant) })
-    let title_role: material.typography.TypeRole = if is_compact { .TitleMedium } else { .TitleLarge }
+    let title_role: material.typography.TypeRole = if narrow_bar { .TitleMedium } else { .TitleLarge }
+    let title_font = ty.emphasized(title_role).font()
     let title_st = v.style(ty.emphasized(title_role).apply(ui.Style { color: .Some(c.on_surface) }))
+
+    // Measure exact title, summary pill, and action-button widths so `theme_pill` is shown
+    // only when `main_w` has comfortable headroom and long titles ("Elevation & Surfaces")
+    // never clip at any viewport (717x730, 840x700, 1280x800).
+    let back_w: f32 = if show_back { material.MIN_TOUCH_TARGET + 10.0 } else { 0.0 }
+    let title_w = std.f32.ceil(v.measure_text(s.page.label(), title_font) * 1.24) + back_w
+    let mode_s = if is_dark { "Dark" } else { "Light" }
+    let summary = "${seed_name(s.seed_index)} · ${variant_name(s.variant)} · $mode_s"
+    let pill_font = ty.get(.LabelMedium).font_aligned(.Center)
+    let pill_w = std.f32.ceil(v.measure_text(summary, pill_font) * 1.22 + 24.0)
+    let theme_lbl = if is_compact { "Theme settings" } else { "Theme" }
+    let theme_font = material.ButtonSize.Small.text_style_for(ty).font_aligned(.Center)
+    let theme_btn_w: f32 = if narrow_bar {
+        material.MIN_TOUCH_TARGET
+    } else {
+        let raw_tw = v.measure_text(theme_lbl, theme_font)
+        std.f32.ceil(std.num.max<f32>(raw_tw * 1.16 + 20.0 + 8.0 + 32.0, material.MIN_TOUCH_TARGET))
+    }
+    let actions_w = material.MIN_TOUCH_TARGET + 8.0 + theme_btn_w
+    let show_pill = !narrow_bar && main_w >= title_w + pill_w + actions_w + 2.0 * pad_x + 60.0
 
     v.col("top_wrap", ui.Box { w: .Fill, h: .Hug, style: bar_st }) { mut v =>
         v.row("bar_row", ui.Box {
@@ -667,15 +778,29 @@ priv fn draw_top_bar(
             align: .Center
             justify: .SpaceBetween
         }) { mut v =>
-            v.text_box("page_title", s.page.label(), .Fill, .Hug, title_st)
-            v.describe_heading()
-
-            v.row("top_actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                if wc >= .Expanded {
-                    let mode_s = if is_dark { "Dark" } else { "Light" }
-                    let summary = "${seed_name(s.seed_index)} · ${variant_name(s.variant)} · $mode_s"
+            // Keep variable-width `theme_pill` inside the `.Fill` leading group so
+            // `page_title` never clips and right-aligned `top_actions` stay pinned across swaps.
+            v.row("title_group", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                if show_back {
+                    material.press_button(
+                        mut v, "top_back", "Back from ${s.page.label()}",
+                        material.ButtonStyle {
+                            variant: .Text
+                            size: .Small
+                            icon: .Some(.ArrowBack)
+                            icon_only: true
+                        },
+                        s.press, wrap_interact, .SetPage { page: .Home },
+                    )
+                }
+                v.text_box("page_title", s.page.label(), .Fill, .Hug, title_st)
+                v.describe_heading()
+                if show_pill {
                     draw_pill_badge(mut v, "theme_pill", summary, c.surface_container_high, c.on_surface_variant)
                 }
+            }
+
+            v.row("top_actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 material.press_button(
                     mut v, "top_brightness",
                     if is_dark { "Switch to light mode" } else { "Switch to dark mode" },
@@ -687,15 +812,18 @@ priv fn draw_top_bar(
                     },
                     s.press, wrap_interact, .ToggleBrightness,
                 )
+                // Always attach the active page name as `aria-description` on the pinned top-bar
+                // control so URL sync stays exact even when nav items are scrolled offscreen.
+                v.describe(0u8, s.page.label())
                 material.press_toggle_button(
                     mut v, "top_settings",
-                    if is_compact { "Theme settings" } else { "Theme" },
+                    theme_lbl,
                     s.settings_open,
                     material.ToggleButtonStyle {
                         variant: .Filled
                         size: .Small
                         icon: .Some(.Tune)
-                        icon_only: is_compact
+                        icon_only: narrow_bar
                     },
                     s.press, wrap_interact, .ToggleSettings,
                 )
@@ -717,14 +845,65 @@ priv fn draw_setting_label(mut v: ui.View<Msg>, key: str, label: str) needs { ma
     v.text_box(key, label, .Fill, .Hug, st)
 }
 
-priv fn draw_settings_pane(s: Model, mut v: ui.View<Msg>) needs { material.Theme } {
+priv fn draw_seed_swatch(
+    mut v: ui.View<Msg>,
+    s: Model,
+    index: u64,
+    sw_sz: f32,
+) needs { material.Theme } {
     let c = material.Theme.colors()
     let sh = material.Theme.shapes()
+    let key = match index {
+        0u64 => "seed_dot_0"
+        1u64 => "seed_dot_1"
+        2u64 => "seed_dot_2"
+        3u64 => "seed_dot_3"
+        _ => "seed_dot_4"
+    }
+    let selected = s.seed_index == index
+    let sw_color = seed_color(index)
+    let sw_spec = material.surface.SurfaceSpec {
+        color: .Some(sw_color)
+        content_color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
+        shape: sh.full
+        border_w: if selected { 2.5 } else { 1.0 }
+        border: .Some(if selected { c.on_surface } else { c.outline_variant })
+    }
+    material.surface.interactive_surface(
+        mut v, key,
+        ui.Box { w: .Fixed { pt: sw_sz }, h: .Fixed { pt: sw_sz } },
+        sw_spec,
+        s.press, wrap_interact, .SetSeed { index },
+    ) { mut v, move fg =>
+        if selected {
+            v.row("chk", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                material.icon.draw(mut v, "ic", .Check, 18.0, fg)
+            }
+        }
+    }
+    v.describe_label("Seed ${seed_name(index)}")
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+priv fn draw_settings_pane(
+    s: Model,
+    wc: material.layout.WidthClass,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
     let ty = material.Theme.typography()
+    // Enforce M3 48x48 touch targets in Compact/Medium modal sheets; keep 32pt compact chips
+    // in the docked desktop supporting pane.
+    let is_touch = !wc.supports_two_panes()
+    let is_compact = wc is .Compact
+    let sw_sz: f32 = if is_touch { material.MIN_TOUCH_TARGET } else { 38.0 }
+    let theme_desc = if s.brightness is .Dark { "Dark theme" } else { "Light theme" }
     let hdr_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(c.on_surface) }))
     let note_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
     let two_cols = [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]
     let three_cols = [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]
+    let touch_seed_cols = [ui.GridTrack.fixed(sw_sz), ui.GridTrack.fixed(sw_sz), ui.GridTrack.fixed(sw_sz)]
 
     v.col("settings_inner", ui.Box { w: .Fill, pad: ui.Insets.all(16.0), gap: 16.0 }) { mut v =>
         // Pane header
@@ -736,9 +915,29 @@ priv fn draw_settings_pane(s: Model, mut v: ui.View<Msg>) needs { material.Theme
             }
             material.press_button(
                 mut v, "close_settings", "Close theme settings",
-                material.ButtonStyle { variant: .Text, size: .ExtraSmall, icon: .Some(.Close), icon_only: true },
+                material.ButtonStyle { variant: .Text, size: .ExtraSmall, icon: .Some(.Close), icon_only: true, min_touch_target: is_touch },
                 s.press, wrap_interact, .CloseSettings,
             )
+            v.describe(0u8, theme_desc)
+        }
+
+        // On Compact (5-tab bottom bar), expose secondary pages cleanly from any screen.
+        if is_compact {
+            v.col("sec_more_pages", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                draw_setting_label(mut v, "lbl_more_pages", "More Sections")
+                v.grid("more_pages_grid", ui.Box { w: .Fill, gap: 8.0 }, two_cols) { mut v =>
+                    material.press_toggle_button(
+                        mut v, "mp_shapes", "Shapes", s.page is .MotionShapes,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Shapes), fill: true, min_touch_target: true },
+                        s.press, wrap_interact, .OpenPageFromDrawer { page: .MotionShapes },
+                    )
+                    material.press_toggle_button(
+                        mut v, "mp_icons", "Icons", s.page is .Icons,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Sparkles), fill: true, min_touch_target: true },
+                        s.press, wrap_interact, .OpenPageFromDrawer { page: .Icons },
+                    )
+                }
+            }
         }
 
         // 1. Light / Dark
@@ -747,52 +946,31 @@ priv fn draw_settings_pane(s: Model, mut v: ui.View<Msg>) needs { material.Theme
             v.grid("mode_grid", ui.Box { w: .Fill, gap: 8.0 }, two_cols) { mut v =>
                 material.press_toggle_button(
                     mut v, "set_light", "Light", s.brightness is .Light,
-                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.LightMode), fill: true },
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.LightMode), fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetBrightness { brightness: .Light },
                 )
                 material.press_toggle_button(
                     mut v, "set_dark", "Dark", s.brightness is .Dark,
-                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.DarkMode), fill: true },
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.DarkMode), fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetBrightness { brightness: .Dark },
                 )
             }
         }
 
-        // 2. Dynamic Seed Color Swatches
+        // 2. Dynamic Seed Color Swatches (3+2 grid on touch modals so 48x48 never clips on 320px screens)
         v.col("sec_seed", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
             draw_setting_label(mut v, "lbl_seed", "Dynamic Seed")
-            v.row("seed_dots", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                for i in 0u64..SEED_COUNT {
-                    let key = match i {
-                        0u64 => "seed_dot_0"
-                        1u64 => "seed_dot_1"
-                        2u64 => "seed_dot_2"
-                        3u64 => "seed_dot_3"
-                        _ => "seed_dot_4"
+            if is_touch {
+                v.grid("seed_dots", ui.Box { w: .Fill, gap: 10.0 }, touch_seed_cols) { mut v =>
+                    for i in 0u64..SEED_COUNT {
+                        draw_seed_swatch(mut v, s, i, sw_sz)
                     }
-                    let selected = s.seed_index == i
-                    let sw_color = seed_color(i)
-                    let sw_spec = material.surface.SurfaceSpec {
-                        color: .Some(sw_color)
-                        content_color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
-                        shape: sh.full
-                        border_w: if selected { 2.5 } else { 1.0 }
-                        border: .Some(if selected { c.on_surface } else { c.outline_variant })
+                }
+            } else {
+                v.row("seed_dots", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    for i in 0u64..SEED_COUNT {
+                        draw_seed_swatch(mut v, s, i, sw_sz)
                     }
-                    material.surface.interactive_surface(
-                        mut v, key,
-                        ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 } },
-                        sw_spec,
-                        s.press, wrap_interact, .SetSeed { index: i },
-                    ) { mut v, move fg =>
-                        if selected {
-                            v.row("chk", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                                v.decorative()
-                                material.icon.draw(mut v, "ic", .Check, 18.0, fg)
-                            }
-                        }
-                    }
-                    v.describe_label("Seed ${seed_name(i)}")
                 }
             }
             v.text_box("seed_active", "Active seed: ${seed_name(s.seed_index)}", .Fill, .Hug, note_st)
@@ -804,27 +982,28 @@ priv fn draw_settings_pane(s: Model, mut v: ui.View<Msg>) needs { material.Theme
             v.grid("var_grid", ui.Box { w: .Fill, gap: 6.0 }, two_cols) { mut v =>
                 material.press_toggle_button(
                     mut v, "sv_exp", "Expressive", s.variant is .Expressive,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetVariant { variant: .Expressive },
                 )
+                v.describe(0u8, theme_desc)
                 material.press_toggle_button(
                     mut v, "sv_ton", "TonalSpot", s.variant is .TonalSpot,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetVariant { variant: .TonalSpot },
                 )
                 material.press_toggle_button(
                     mut v, "sv_vib", "Vibrant", s.variant is .Vibrant,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetVariant { variant: .Vibrant },
                 )
                 material.press_toggle_button(
                     mut v, "sv_neu", "Neutral", s.variant is .Neutral,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetVariant { variant: .Neutral },
                 )
                 material.press_toggle_button(
                     mut v, "sv_fid", "Fidelity", s.variant is .Fidelity,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetVariant { variant: .Fidelity },
                 )
             }
@@ -836,17 +1015,17 @@ priv fn draw_settings_pane(s: Model, mut v: ui.View<Msg>) needs { material.Theme
             v.grid("con_grid", ui.Box { w: .Fill, gap: 6.0 }, three_cols) { mut v =>
                 material.press_toggle_button(
                     mut v, "sc_std", "Standard", s.contrast is .Standard,
-                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetContrast { contrast: .Standard },
                 )
                 material.press_toggle_button(
                     mut v, "sc_med", "Medium", s.contrast is .Medium,
-                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetContrast { contrast: .Medium },
                 )
                 material.press_toggle_button(
                     mut v, "sc_hi", "High", s.contrast is .High,
-                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetContrast { contrast: .High },
                 )
             }
@@ -858,12 +1037,12 @@ priv fn draw_settings_pane(s: Model, mut v: ui.View<Msg>) needs { material.Theme
             v.grid("mo_grid", ui.Box { w: .Fill, gap: 8.0 }, two_cols) { mut v =>
                 material.press_toggle_button(
                     mut v, "sm_exp", "Expressive", s.expressive_motion,
-                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetMotion { expressive: true },
                 )
                 material.press_toggle_button(
                     mut v, "sm_std", "Standard", !s.expressive_motion,
-                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetMotion { expressive: false },
                 )
             }
@@ -875,17 +1054,17 @@ priv fn draw_settings_pane(s: Model, mut v: ui.View<Msg>) needs { material.Theme
             v.grid("den_grid", ui.Box { w: .Fill, gap: 6.0 }, three_cols) { mut v =>
                 material.press_toggle_button(
                     mut v, "sd_def", "Default", s.density is .Default,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetDensity { density: .Default },
                 )
                 material.press_toggle_button(
                     mut v, "sd_comf", "Comfy", s.density is .Comfortable,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetDensity { density: .Comfortable },
                 )
                 material.press_toggle_button(
                     mut v, "sd_cmp", "Compact", s.density is .Compact,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .SetDensity { density: .Compact },
                 )
             }
@@ -897,14 +1076,16 @@ priv fn draw_settings_pane(s: Model, mut v: ui.View<Msg>) needs { material.Theme
             v.grid("dir_grid", ui.Box { w: .Fill, gap: 8.0 }, two_cols) { mut v =>
                 material.press_toggle_button(
                     mut v, "sdir_rtl", if s.rtl { "RTL active" } else { "LTR (flip RTL)" }, s.rtl,
-                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .ToggleRtl,
                 )
+                v.describe(0u8, theme_desc)
                 material.press_button(
                     mut v, "sdir_reset", "Reset",
-                    material.ButtonStyle { variant: .Text, size: .ExtraSmall, icon: .Some(.Refresh), fill: true },
+                    material.ButtonStyle { variant: .Text, size: .ExtraSmall, icon: .Some(.Refresh), fill: true, min_touch_target: is_touch },
                     s.press, wrap_interact, .ResetTheme,
                 )
+                v.describe(0u8, theme_desc)
             }
         }
     }
@@ -933,6 +1114,7 @@ priv fn draw_active_page(
 
 priv fn draw_themed(s: Model, mut v: ui.View<Msg>) needs { material.Theme } {
     let c = material.Theme.colors()
+    let mo = material.Theme.motion()
     let wsc = material.layout.WindowSizeClass.from_view(mut v)
     let wc = wsc.width
     let margin = material.layout.pane_margin(wc)
@@ -943,21 +1125,27 @@ priv fn draw_themed(s: Model, mut v: ui.View<Msg>) needs { material.Theme } {
     let spec = material.layout.ScaffoldSpec {
         width_class: .Some(wc)
         expanded_rail_width: 264.0
+        nav_bar_height: material.layout.NAV_BAR_HEIGHT
         supporting_width: sup_w
         show_supporting: s.settings_open
+        supporting_motion: mo.token(.DefaultSpatial)
         direction: if s.rtl { .RightToLeft } else { .LeftToRight }
         bg: .Some(c.surface)
         nav_bg: .Some(c.surface_container)
         supporting_bg: .Some(c.surface_container_low)
         divider_color: .Some(c.outline_variant)
         scrim_color: .Some(c.scrim.with_alpha(material.layout.SCRIM_ALPHA))
+        body_key: s.page.body_key()
         body_pad
         body_gap: gap
     }
 
     let nav_w = spec.resolve_rail_width(spec.resolve_nav(wc))
-    let docked_w: f32 = if spec.resolve_supporting_mode(wc) is .Docked { sup_w } else { 0.0 }
-    let content_wc = material.layout.WidthClass.from_width(v.vp().w - nav_w - docked_w)
+    let nav_div_w: f32 = if nav_w > 0.0 { 1.0 } else { 0.0 }
+    let docked_w: f32 = if spec.resolve_supporting_mode(wc) is .Docked { sup_w + 1.0 } else { 0.0 }
+    let main_w = std.num.max<f32>(v.vp().w - nav_w - nav_div_w - docked_w, 0.0)
+    let content_wc = material.layout.WidthClass.from_width(main_w)
+    let page_st = v.style(ui.Style { fade_enter: true, enter_dy: 8.0 })
 
     material.layout.scaffold_dismissible(
         mut v,
@@ -965,13 +1153,13 @@ priv fn draw_themed(s: Model, mut v: ui.View<Msg>) needs { material.Theme } {
         spec,
         .Direct(.CloseSettings),
         |mut v, nav_kind| draw_navigation(s, nav_kind, mut v),
-        |mut v| draw_top_bar(s, wc, mut v),
+        |mut v| draw_top_bar(s, wc, main_w, mut v),
         |mut v| {
-            v.col("page_wrap", ui.Box { w: .Fill, max_w: 1120.0, gap }) { mut v =>
+            v.col(s.page.page_key(), ui.Box { w: .Fill, max_w: 1120.0, gap, style: page_st }) { mut v =>
                 draw_active_page(s, wc, content_wc, mut v)
             }
         },
-        |mut v| draw_settings_pane(s, mut v),
+        |mut v| draw_settings_pane(s, wc, mut v),
     )
 }
 
@@ -992,6 +1180,10 @@ priv fn apply_action(mut s: Model, action: Action) {
     match action {
         .SetPage { page } => {
             s.page = page
+        }
+        .OpenPageFromDrawer { page } => {
+            s.page = page
+            s.settings_open = false
         }
         .ToggleSettings => {
             s.settings_open = !s.settings_open

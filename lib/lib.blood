@@ -32,6 +32,22 @@ pub layer Theme.BaselineLight: Theme {
     fn typography() -> material.typography.Typography { material.typography.Typography.baseline() }
 }
 
+/// Official Material 3 baseline theme parameterized by `brightness`, `contrast`, and
+/// `motion_scheme`. Delegates to `material.color.ColorScheme.baseline(brightness, contrast)`
+/// once on layer entry (static `baseline_dark()`/`baseline_light()` at `.Standard`,
+/// `BASELINE_SEED` `TonalSpot` at `.Medium`/`.High`).
+pub layer Theme.Baseline(
+    brightness: material.color.Brightness,
+    contrast: material.color.Contrast,
+    motion_scheme: material.motion.MotionScheme,
+): Theme {
+    let scheme: material.color.ColorScheme = material.color.ColorScheme.baseline(brightness, contrast)
+    fn colors() -> material.color.ColorScheme { material.color.ColorScheme { ..scheme } }
+    fn motion() -> material.motion.MotionScheme { motion_scheme }
+    fn shapes() -> material.shape.Shapes { material.shape.Shapes.baseline() }
+    fn typography() -> material.typography.Typography { material.typography.Typography.baseline() }
+}
+
 /// Dynamic Material 3 theme derived once on layer entry from an `0xRRGGBB` sRGB seed,
 /// brightness polarity, dynamic variant, contrast level, and motion scheme.
 pub layer Theme.Dynamic(

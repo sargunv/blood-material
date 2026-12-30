@@ -458,7 +458,144 @@ test "non-finite inputs and invalid contrast ratios are handled safely" {
 @budget(max_heap_allocs: 0)
 priv fn zero_alloc_dynamic_probe() -> u32 {
     let s = ColorScheme.from_seed(0x4285f4u32, .Dark, .Expressive, .Medium)
-    ui_color_to_rgb(s.primary) ^ ui_color_to_rgb(s.surface_container)
+    let f = ColorScheme.from_seed(0x4285f4u32, .Light, .Fidelity, .Medium)
+    let fw = ColorScheme.from_seed(0xffffffu32, .Dark, .Fidelity, .Standard)
+    let fc = ColorScheme.from_seed(0xd94e4eu32, .Dark, .Fidelity, .Standard)
+    let bm = ColorScheme.baseline(.Dark, .Medium)
+    let comp = Hct.from_rgb(0x4285f4u32).complement()
+    let _ = comp.raw_temperature()
+    ui_color_to_rgb(s.primary)
+        ^ ui_color_to_rgb(s.surface_container)
+        ^ ui_color_to_rgb(f.tertiary_container)
+        ^ ui_color_to_rgb(fw.primary_container)
+        ^ ui_color_to_rgb(fc.primary_container)
+        ^ ui_color_to_rgb(bm.primary)
+        ^ comp.to_rgb()
+}
+
+test "Light + Medium contrast preserves pure white on_primary and accent foregrounds" {
+    let seeds: [u32; 4] = [BASELINE_SEED, 0x4285f4u32, 0xd94e4eu32, 0x006a6au32]
+    let variants: [DynamicVariant; 4] = [.TonalSpot, .Expressive, .Vibrant, .Neutral]
+    for si in 0..4 {
+        for vi in 0..4 {
+            let s = ColorScheme.from_seed(seeds[si], .Light, variants[vi], .Medium)
+            assert ui_color_to_rgb(s.on_primary) == 0xffffffu32
+            assert ui_color_to_rgb(s.on_secondary) == 0xffffffu32
+            assert ui_color_to_rgb(s.on_tertiary) == 0xffffffu32
+            assert ui_color_to_rgb(s.on_error) == 0xffffffu32
+        }
+    }
+    let base_med = ColorScheme.baseline(.Light, .Medium)
+    assert ui_color_to_rgb(base_med.on_primary) == 0xffffffu32
+}
+
+test "Hct.raw_temperature and Hct.complement match MCU TemperatureCache semantics" {
+    // Pure red (#FF0000) is warm and its perceptual thermal complement is cool cyan-blue.
+    let red = Hct.from_rgb(0xff0000u32)
+    let blue = Hct.from_rgb(0x0000ffu32)
+    let gblue = Hct.from_rgb(0x4285f4u32)
+    assert red.raw_temperature() > blue.raw_temperature()
+
+    let red_comp = red.complement()
+    assert approx(red_comp.tone, red.tone, 0.8)
+    assert red_comp.raw_temperature() < 0.0
+    assert red_comp.hue >= 180.0 && red_comp.hue <= 270.0
+
+    // Google Blue (#4285F4) is cool; its thermal complement is warm (distinct from naive +180 deg).
+    let gblue_comp = gblue.complement()
+    assert approx(gblue_comp.tone, gblue.tone, 0.8)
+    assert gblue_comp.raw_temperature() > gblue.raw_temperature()
+    assert hue_diff(gblue_comp.hue, std.f64.rem_euclid(gblue.hue + 180.0, 360.0)) > 5.0
+
+    // Achromatic extremes (chroma 0) have zero thermal range and return themselves;
+    // mid-gray (#808080) preserves neutral low-chroma gray and tone without NaN.
+    let black = Hct.from_rgb(0x000000u32)
+    let white = Hct.from_rgb(0xffffffu32)
+    assert black.complement() == black
+    assert white.complement() == white
+    let gray = Hct.from_rgb(0x808080u32)
+    let gray_comp = gray.complement()
+    assert gray_comp.chroma < 3.0 && approx(gray_comp.tone, gray.tone, 0.8)
+
+    // Fidelity secondary & tertiary containers match chroma-driven / complement fidelity tones.
+    let fid_light = ColorScheme.from_seed(0x4285f4u32, .Light, .Fidelity, .Standard)
+    let fid_sec = Hct.from_ui_color(fid_light.secondary_container)
+    let fid_tert = Hct.from_ui_color(fid_light.tertiary_container)
+    let want_comp = gblue.complement().fix_if_disliked()
+    assert fid_sec.tone < 90.0
+    assert hue_diff(fid_tert.hue, want_comp.hue) < 2.0
+    assert approx(fid_tert.tone, 49.0, 1.0) || approx(fid_tert.tone, want_comp.tone, 1.0)
+}
+
+test "Fidelity tone-pair solver matches MCU gamut clamping, awkward-zone polarity, and disliked primary" {
+    // 1. White (#FFFFFF) Fidelity in Dark mode: clamp farther (primary) to T100 first, then
+    //    contract nearer (primary_container) to T90 — never reverse ordering to T90 / T100!
+    let contrasts: [Contrast; 3] = [.Standard, .Medium, .High]
+    for ci in 0..3 {
+        let sw = ColorScheme.from_seed(0xffffffu32, .Dark, .Fidelity, contrasts[ci])
+        assert_scheme_invariants(sw, contrasts[ci])
+        let p_tone = Hct.from_ui_color(sw.primary).tone
+        let pc_tone = Hct.from_ui_color(sw.primary_container).tone
+        assert approx(p_tone, 100.0, 0.8)
+        assert approx(pc_tone, 90.0, 0.8)
+        assert p_tone >= pc_tone + 9.0
+    }
+
+    // 2. Black (#000000) Fidelity in Light mode: clamp farther (primary) to T0 first, then
+    //    contract nearer (primary_container) to T10 — never reverse ordering!
+    let sb = ColorScheme.from_seed(0x000000u32, .Light, .Fidelity, .Standard)
+    assert_scheme_invariants(sb, .Standard)
+    let bp_tone = Hct.from_ui_color(sb.primary).tone
+    let bpc_tone = Hct.from_ui_color(sb.primary_container).tone
+    assert approx(bp_tone, 0.0, 0.8)
+    assert approx(bpc_tone, 10.0, 0.8)
+    assert bpc_tone >= bp_tone + 9.0
+
+    // 3. Awkward 50..59 zone: Coral (#D94E4E, tone ~52.6) and Google Blue (#4285F4, tone ~56.6)
+    //    move UP to T60 in Dark mode and DOWN to T49 in Light mode (per MCU DynamicColor.ts).
+    let awkward_seeds: [u32; 2] = [0xd94e4eu32, 0x4285f4u32]
+    for si in 0..2 {
+        let dark_s = ColorScheme.from_seed(awkward_seeds[si], .Dark, .Fidelity, .Standard)
+        assert_scheme_invariants(dark_s, .Standard)
+        let dark_pc = Hct.from_ui_color(dark_s.primary_container)
+        let dark_p = Hct.from_ui_color(dark_s.primary)
+        assert approx(dark_pc.tone, 60.0, 0.8)
+        assert dark_p.tone >= dark_pc.tone + 9.0
+
+        let light_s = ColorScheme.from_seed(awkward_seeds[si], .Light, .Fidelity, .Standard)
+        assert_scheme_invariants(light_s, .Standard)
+        let light_pc = Hct.from_ui_color(light_s.primary_container)
+        let light_p = Hct.from_ui_color(light_s.primary)
+        assert approx(light_pc.tone, 49.0, 0.8)
+        assert light_pc.tone >= light_p.tone + 9.0
+    }
+
+    // 4. Disliked olive (#4A4300, tone ~28.5): Fidelity primary_container preserves seed tone
+    //    (MCU color_spec_2021.ts does NOT apply fix_if_disliked to Fidelity primary_container),
+    //    while tertiary/secondary still apply fix_if_disliked and maintain WCAG contrast.
+    let olive_hct = Hct.from_rgb(0x4a4300u32)
+    assert olive_hct.is_disliked()
+    let fid_olive = ColorScheme.from_seed(0x4a4300u32, .Light, .Fidelity, .Standard)
+    assert_scheme_invariants(fid_olive, .Standard)
+    let olive_pc = Hct.from_ui_color(fid_olive.primary_container)
+    assert approx(olive_pc.tone, olive_hct.tone, 1.0)
+}
+
+test "ColorScheme.baseline delegates elevated contrast cleanly to BASELINE_SEED TonalSpot" {
+    assert ColorScheme.baseline(.Light, .Standard) == ColorScheme.baseline_light()
+    assert ColorScheme.baseline(.Dark, .Standard) == ColorScheme.baseline_dark()
+
+    let brightnesses: [Brightness; 2] = [.Light, .Dark]
+    let elevated: [Contrast; 2] = [.Medium, .High]
+    for bi in 0..2 {
+        for ci in 0..2 {
+            let base = ColorScheme.baseline(brightnesses[bi], elevated[ci])
+            let via_seed = ColorScheme.from_seed(BASELINE_SEED, brightnesses[bi], .TonalSpot, elevated[ci])
+            assert base == via_seed
+            assert_scheme_invariants(base, elevated[ci])
+        }
+    }
+    let _ = zero_alloc_dynamic_probe()
 }
 
 test "dynamic scheme generation is completely allocation-free" {

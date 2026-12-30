@@ -718,6 +718,132 @@ pub fn Hct.fix_if_disliked(h: Hct) -> Hct {
     }
 }
 
+/// Converts a packed `0xRRGGBB` sRGB color into CIELAB `[L*, a*, b*]` (D65 white point).
+@budget(max_heap_allocs: 0)
+priv fn lab_from_rgb(rgb: u32) -> [f64; 3] {
+    let r = linearized_u8(((rgb >> 16) & 255u32).to_u8())
+    let g = linearized_u8(((rgb >> 8) & 255u32).to_u8())
+    let b = linearized_u8((rgb & 255u32).to_u8())
+    let xyz = lin_rgb_to_xyz(r, g, b)
+    let fx = lab_f(xyz[0] / 95.047)
+    let fy = lab_f(xyz[1] / 100.0)
+    let fz = lab_f(xyz[2] / 108.883)
+    [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+}
+
+/// Raw perceptual color temperature from MCU `TemperatureCache.rawTemperature`
+/// (Ou, Luo et al. warm-cool equation in CIELAB LCH).
+@budget(max_heap_allocs: 0)
+pub fn Hct.raw_temperature(h: Hct) -> f64 {
+    let lab = lab_from_rgb(h.to_rgb())
+    let hue = sanitize_degrees(std.f64.atan2(lab[2], lab[1]) * (180.0 / std.f64.PI))
+    let chroma = std.f64.hypot(lab[1], lab[2])
+    -0.5 + 0.02 * std.f64.pow(chroma, 1.07) * std.f64.cos(sanitize_degrees(hue - 50.0) * (std.f64.PI / 180.0))
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn hue_is_between(angle: f64, a: f64, b: f64) -> bool {
+    if a < b {
+        a <= angle && angle <= b
+    } else {
+        a <= angle || angle <= b
+    }
+}
+
+/// Perceptual complementary color matching MCU `TemperatureCache.getComplement()`
+/// with zero heap allocations: sweeps the 360-degree hue wheel at `(h.chroma, h.tone)`
+/// to locate the coldest and warmest hues and picks the hue in the opposite thermal half
+/// whose relative temperature mirrors `1.0 - relative_temperature(h)`.
+@budget(max_heap_allocs: 0)
+pub fn Hct.complement(h: Hct) -> Hct {
+    let temps: [f64; 360] = [0.0; 360]
+    let coldest_hue: u64 = 0u64
+    let warmest_hue: u64 = 0u64
+    let coldest_temp: f64 = 1.0e9
+    let warmest_temp: f64 = -1.0e9
+
+    for deg in 0u64..360u64 {
+        let cand = Hct.new(deg.to_f64(), h.chroma, h.tone)
+        let t = cand.raw_temperature()
+        temps[deg] = t
+        if t < coldest_temp {
+            coldest_temp = t
+            coldest_hue = deg
+        }
+        if t > warmest_temp {
+            warmest_temp = t
+            warmest_hue = deg
+        }
+    }
+
+    let range = warmest_temp - coldest_temp
+    if !(range > 1.0e-9) {
+        return h
+    }
+
+    let input_rel = clamp_f64((h.raw_temperature() - coldest_temp) / range, 0.0, 1.0)
+    let want_rel = 1.0 - input_rel
+    let in_cold_to_warm = hue_is_between(h.hue, coldest_hue.to_f64(), warmest_hue.to_f64())
+    let start_hue: u64 = if in_cold_to_warm { warmest_hue } else { coldest_hue }
+    let end_hue: u64 = if in_cold_to_warm { coldest_hue } else { warmest_hue }
+
+    let best_hue: u64 = start_hue
+    let best_delta: f64 = 2.0
+    let step_hue: u64 = start_hue
+    for _ in 0u64..360u64 {
+        let rel = (temps[step_hue] - coldest_temp) / range
+        let d = std.f64.abs(rel - want_rel)
+        if d < best_delta {
+            best_delta = d
+            best_hue = step_hue
+        }
+        if step_hue == end_hue {
+            break
+        }
+        step_hue = (step_hue + 1u64) % 360u64
+    }
+
+    Hct.new(best_hue.to_f64(), h.chroma, h.tone)
+}
+
+/// MCU `DislikeAnalyzer` / `MaterialDynamicColors.findDesiredChromaByTone`: walks tone
+/// from `tone` downward (Light) or upward (Dark) until `(hue, chroma)` is achievable or
+/// peaks in the sRGB gamut.
+@budget(max_heap_allocs: 0)
+priv fn find_desired_chroma_by_tone(
+    hue: f64,
+    chroma: f64,
+    tone: f64,
+    by_decreasing_tone: bool,
+) -> f64 {
+    let answer = clamp_f64(tone, 0.0, 100.0)
+    let closest = Hct.new(hue, chroma, answer)
+    if closest.chroma < chroma {
+        let chroma_peak = closest.chroma
+        while closest.chroma < chroma {
+            answer += if by_decreasing_tone { -1.0 } else { 1.0 }
+            if answer < 0.0 || answer > 100.0 {
+                return clamp_f64(answer, 0.0, 100.0)
+            }
+            let potential = Hct.new(hue, chroma, answer)
+            if chroma_peak > potential.chroma {
+                break
+            }
+            if std.f64.abs(potential.chroma - chroma) < 0.4 {
+                break
+            }
+            let potential_delta = std.f64.abs(potential.chroma - chroma)
+            let current_delta = std.f64.abs(closest.chroma - chroma)
+            if potential_delta < current_delta {
+                closest = potential
+            }
+            chroma_peak = std.f64.max(chroma_peak, potential.chroma)
+        }
+    }
+    answer
+}
+
 // --- Tonal Palette ---
 
 /// A convenience range of tones (`0..=100`) sharing a single HCT hue and target chroma.
@@ -845,59 +971,66 @@ priv const VIBRANT_HUES: [f64; 9] = [0.0, 41.0, 61.0, 101.0, 131.0, 181.0, 251.0
 priv const VIBRANT_SECONDARY_ROT: [f64; 9] = [18.0, 15.0, 10.0, 12.0, 15.0, 18.0, 15.0, 12.0, 12.0]
 priv const VIBRANT_TERTIARY_ROT: [f64; 9] = [35.0, 30.0, 20.0, 25.0, 30.0, 35.0, 30.0, 25.0, 25.0]
 
-/// Derives the six Material 3 tonal palettes from an HCT seed color and variant.
 @budget(max_heap_allocs: 0)
-pub fn Palettes.from_hct(seed: Hct, variant: DynamicVariant) -> Palettes {
+priv fn palettes_with_fidelity_tone(seed: Hct, variant: DynamicVariant) -> (Palettes, f64) {
     let h = seed.hue
     let c = seed.chroma
     let error = TonalPalette.new(25.0, 84.0)
     match variant {
-        .TonalSpot => Palettes {
+        .TonalSpot => (Palettes {
             primary: TonalPalette.new(h, 36.0)
             secondary: TonalPalette.new(h, 16.0)
             tertiary: TonalPalette.new(h + 60.0, 24.0)
             neutral: TonalPalette.new(h, 6.0)
             neutral_variant: TonalPalette.new(h, 8.0)
             error
-        }
-        .Expressive => Palettes {
+        }, 0.0)
+        .Expressive => (Palettes {
             primary: TonalPalette.new(h + 240.0, 40.0)
             secondary: TonalPalette.new(rotated_hue(h, EXPRESSIVE_HUES, EXPRESSIVE_SECONDARY_ROT), 24.0)
             tertiary: TonalPalette.new(rotated_hue(h, EXPRESSIVE_HUES, EXPRESSIVE_TERTIARY_ROT), 32.0)
             neutral: TonalPalette.new(h + 15.0, 8.0)
             neutral_variant: TonalPalette.new(h + 15.0, 12.0)
             error
-        }
-        .Vibrant => Palettes {
+        }, 0.0)
+        .Vibrant => (Palettes {
             primary: TonalPalette.new(h, 200.0)
             secondary: TonalPalette.new(rotated_hue(h, VIBRANT_HUES, VIBRANT_SECONDARY_ROT), 24.0)
             tertiary: TonalPalette.new(rotated_hue(h, VIBRANT_HUES, VIBRANT_TERTIARY_ROT), 32.0)
             neutral: TonalPalette.new(h, 10.0)
             neutral_variant: TonalPalette.new(h, 12.0)
             error
-        }
-        .Neutral => Palettes {
+        }, 0.0)
+        .Neutral => (Palettes {
             primary: TonalPalette.new(h, 12.0)
             secondary: TonalPalette.new(h, 8.0)
             tertiary: TonalPalette.new(h, 16.0)
             neutral: TonalPalette.new(h, 2.0)
             neutral_variant: TonalPalette.new(h, 2.0)
             error
-        }
+        }, 0.0)
         .Fidelity => {
             let sec_c = std.f64.max(c - 32.0, c * 0.5)
-            // Complementary hue for tertiary, lifted if it lands in the disliked olive range.
-            let comp = Hct.new(h + 180.0, c, seed.tone).fix_if_disliked()
-            Palettes {
+            // Perceptual thermal complement (MCU `TemperatureCache.getComplement()`),
+            // lifted if it lands in the disliked dark yellow-green olive range.
+            let comp = seed.complement().fix_if_disliked()
+            (Palettes {
                 primary: TonalPalette.new(h, c)
                 secondary: TonalPalette.new(h, sec_c)
                 tertiary: TonalPalette.from_hct(comp)
                 neutral: TonalPalette.new(h, c / 8.0)
                 neutral_variant: TonalPalette.new(h, c / 8.0 + 4.0)
                 error
-            }
+            }, comp.tone)
         }
     }
+}
+
+/// Derives the six Material 3 tonal palettes from an HCT seed color and variant.
+@budget(max_heap_allocs: 0)
+pub fn Palettes.from_hct(seed: Hct, variant: DynamicVariant) -> Palettes {
+    let (palettes, _) = palettes_with_fidelity_tone(seed, variant)
+    move palettes
 }
 
 /// Derives the six Material 3 tonal palettes from a packed `0xRRGGBB` seed color and variant.
@@ -932,12 +1065,8 @@ priv fn tone_allows_light_foreground(tone: f64) -> bool {
 
 @inline
 @budget(max_heap_allocs: 0)
-priv fn enable_light_foreground(tone: f64) -> f64 {
-    if tone_prefers_light_foreground(tone) && !tone_allows_light_foreground(tone) {
-        49.0
-    } else {
-        tone
-    }
+priv fn in_awkward_zone(tone: f64) -> bool {
+    tone_prefers_light_foreground(tone) && !tone_allows_light_foreground(tone)
 }
 
 /// Exact MCU `DynamicColor.foregroundTone`: chooses a lighter or darker tone meeting `ratio`
@@ -969,19 +1098,12 @@ priv fn foreground_tone(bg_tone: f64, ratio: f64) -> f64 {
 /// Resolves a single-background role tone starting from `initial_tone` to meet `desired_ratio`
 /// against `bg_tone`, following MCU `DynamicColor.getTone` rules.
 @budget(max_heap_allocs: 0)
-priv fn resolve_tone_on(initial_tone: f64, bg_tone: f64, desired_ratio: f64, is_bg_role: bool) -> f64 {
-    let answer = initial_tone
-    let curr_ratio = contrast_ratio_tones(bg_tone, answer)
+priv fn resolve_tone_on(initial_tone: f64, bg_tone: f64, desired_ratio: f64) -> f64 {
+    let curr_ratio = contrast_ratio_tones(bg_tone, initial_tone)
     if curr_ratio >= desired_ratio {
-        // At Medium/High contrast, MCU keeps the initial tone if it already meets the curve
-        // (and does not decrease contrast below initial).
-        if is_bg_role {
-            return enable_light_foreground(answer)
-        }
-        return answer
+        return initial_tone
     }
-    // Need more contrast: shift in the direction that moves away from `bg_tone`.
-    let candidate = if answer >= bg_tone {
+    if initial_tone >= bg_tone {
         match lighter_tone(bg_tone, desired_ratio) {
             .Some(t) => t
             .None => foreground_tone(bg_tone, desired_ratio)
@@ -992,15 +1114,17 @@ priv fn resolve_tone_on(initial_tone: f64, bg_tone: f64, desired_ratio: f64, is_
             .None => foreground_tone(bg_tone, desired_ratio)
         }
     }
-    if is_bg_role {
-        enable_light_foreground(candidate)
-    } else {
-        candidate
-    }
 }
 
 /// Resolves an accent (`primary`, `secondary`, `tertiary`, `error`) and its container together,
-/// honoring MCU's `ToneDeltaPair(container, accent, 10.0, nearer, false)` and contrast curves.
+/// honoring MCU `DynamicColor.ts`'s `ToneDeltaPair(container, accent, 10.0, nearer, false)`
+/// and contrast curves:
+/// 1. Ensure each role meets its contrast curve against `highest_surface`.
+/// 2. Enforce at least `delta = 10.0` separation in `expansion_dir` (`+1` in dark, `-1` in light)
+///    by clamping the farther role (`accent`) first, then contracting the nearer role (`container`)
+///    inward without ever reversing accent/container ordering at gamut endpoints.
+/// 3. Move tones in the awkward `[50, 60)` zone outward in `expansion_dir`: `60.0` in dark mode
+///    and `49.0` in light mode (keeping `accent` at least `delta` away when `container` moves).
 @budget(max_heap_allocs: 0)
 priv fn resolve_accent_pair(
     base_accent: f64,
@@ -1009,45 +1133,46 @@ priv fn resolve_accent_pair(
     is_dark: bool,
     contrast: Contrast,
 ) -> (f64, f64) {
-    let container_ratio = pick_contrast(contrast, 1.0, 3.0, 4.5)
-    let accent_ratio = pick_contrast(contrast, 4.5, 7.0, 7.0)
+    let delta = 10.0
+    let expansion_dir = if is_dark { 1.0 } else { -1.0 }
+    let n_contrast = pick_contrast(contrast, 1.0, 3.0, 4.5)
+    let f_contrast = pick_contrast(contrast, 4.5, 7.0, 7.0)
 
-    let container_tone = resolve_tone_on(base_container, highest_surface, container_ratio, true)
-    let accent_tone: f64 = resolve_tone_on(base_accent, highest_surface, accent_ratio, true)
-
-    // Enforce ToneDeltaPair(container, accent, 10.0, nearer):
-    // In Light mode, container is nearer to light surface -> accent stays >= 10 tones darker
-    // (or 10 tones lighter if a very dark Fidelity seed leaves no room below).
-    // In Dark mode, container is nearer to dark surface -> accent stays >= 10 tones lighter
-    // (or 10 tones darker if a very bright Fidelity seed leaves no room above).
-    if is_dark {
-        if accent_tone < container_tone + 10.0 {
-            if container_tone + 10.0 <= 100.0 {
-                accent_tone = container_tone + 10.0
-            } else {
-                let alt = container_tone - 10.0
-                accent_tone = if contrast_ratio_tones(alt, highest_surface) >= accent_ratio {
-                    alt
-                } else {
-                    100.0
-                }
-            }
-        }
+    let n_tone: f64 = if contrast_ratio_tones(highest_surface, base_container) >= n_contrast {
+        base_container
     } else {
-        if accent_tone > container_tone - 10.0 {
-            if container_tone - 10.0 >= 0.0 {
-                accent_tone = container_tone - 10.0
-            } else {
-                let alt = container_tone + 10.0
-                accent_tone = if contrast_ratio_tones(alt, highest_surface) >= accent_ratio {
-                    alt
-                } else {
-                    0.0
-                }
-            }
+        foreground_tone(highest_surface, n_contrast)
+    }
+    let f_tone: f64 = if contrast_ratio_tones(highest_surface, base_accent) >= f_contrast {
+        base_accent
+    } else {
+        foreground_tone(highest_surface, f_contrast)
+    }
+
+    if (f_tone - n_tone) * expansion_dir < delta {
+        f_tone = clamp_f64(n_tone + delta * expansion_dir, 0.0, 100.0)
+        if (f_tone - n_tone) * expansion_dir < delta {
+            n_tone = clamp_f64(f_tone - delta * expansion_dir, 0.0, 100.0)
         }
     }
-    (accent_tone, container_tone)
+
+    if in_awkward_zone(n_tone) {
+        if expansion_dir > 0.0 {
+            n_tone = 60.0
+            f_tone = std.f64.max(f_tone, n_tone + delta)
+        } else {
+            n_tone = 49.0
+            f_tone = std.f64.min(f_tone, n_tone - delta)
+        }
+    } else if in_awkward_zone(f_tone) {
+        if expansion_dir > 0.0 {
+            f_tone = 60.0
+        } else {
+            f_tone = 49.0
+        }
+    }
+
+    (f_tone, n_tone)
 }
 
 /// Resolves an `on_*` foreground role against its resolved container/accent tone.
@@ -1065,11 +1190,12 @@ priv fn resolve_on_tone(
     if fidelity {
         return foreground_tone(bg_tone, ratio)
     }
-    // Check if the canonical standard tone already meets the target contrast on the correct side.
-    if contrast is .Standard {
-        if contrast_ratio_tones(bg_tone, standard_tone) >= ratio {
-            return standard_tone
-        }
+    // Preserve `standard_tone` across all contrast tiers whenever it lies on the preferred
+    // foreground side and already meets or exceeds `ratio` (MCU `DynamicColor.getTone` never
+    // lowers contrast of an initial tone such as pure white `100.0` at Medium/High contrast).
+    let on_preferred_side = (standard_tone > bg_tone) == tone_prefers_light_foreground(bg_tone)
+    if on_preferred_side && contrast_ratio_tones(bg_tone, standard_tone) >= ratio {
+        return standard_tone
     }
     foreground_tone(bg_tone, ratio)
 }
@@ -1101,17 +1227,23 @@ priv fn resolve_fixed_group(highest_surface: f64, contrast: Contrast) -> [f64; 4
     let on_fixed_ratio = pick_contrast(contrast, 7.0, 11.0, 21.0)
     let on_fixed_var_ratio = pick_contrast(contrast, 4.5, 7.0, 11.0)
 
-    let on_fixed_t = resolve_dual_bg_on_tone(fixed_tone, fixed_dim_tone, 10.0, on_fixed_ratio, contrast)
-    let on_fixed_var_t = resolve_dual_bg_on_tone(fixed_tone, fixed_dim_tone, 30.0, on_fixed_var_ratio, contrast)
+    let on_fixed_t = resolve_dual_bg_on_tone(fixed_tone, fixed_dim_tone, 10.0, on_fixed_ratio)
+    let on_fixed_var_t = resolve_dual_bg_on_tone(fixed_tone, fixed_dim_tone, 30.0, on_fixed_var_ratio)
 
     [fixed_tone, fixed_dim_tone, on_fixed_t, on_fixed_var_t]
 }
 
 @budget(max_heap_allocs: 0)
-priv fn resolve_dual_bg_on_tone(bg1: f64, bg2: f64, standard_tone: f64, ratio: f64, contrast: Contrast) -> f64 {
+priv fn resolve_dual_bg_on_tone(bg1: f64, bg2: f64, standard_tone: f64, ratio: f64) -> f64 {
     let lo_bg = std.f64.min(bg1, bg2)
     let hi_bg = std.f64.max(bg1, bg2)
-    if contrast is .Standard
+    let prefers_light = tone_prefers_light_foreground(lo_bg)
+    let on_preferred_side = if prefers_light {
+        standard_tone > hi_bg
+    } else {
+        standard_tone < lo_bg
+    }
+    if on_preferred_side
         && contrast_ratio_tones(lo_bg, standard_tone) >= ratio
         && contrast_ratio_tones(hi_bg, standard_tone) >= ratio
     {
@@ -1122,7 +1254,7 @@ priv fn resolve_dual_bg_on_tone(bg1: f64, bg2: f64, standard_tone: f64, ratio: f
     let light_candidate = lighter_tone_clamped(hi_bg, ratio)
     let dark_min_ratio = std.f64.min(contrast_ratio_tones(dark_candidate, lo_bg), contrast_ratio_tones(dark_candidate, hi_bg))
     let light_min_ratio = std.f64.min(contrast_ratio_tones(light_candidate, lo_bg), contrast_ratio_tones(light_candidate, hi_bg))
-    if tone_prefers_light_foreground(lo_bg) {
+    if prefers_light {
         if light_min_ratio >= dark_min_ratio { light_candidate } else { dark_candidate }
     } else {
         if dark_min_ratio >= light_min_ratio { dark_candidate } else { light_candidate }
@@ -1345,7 +1477,8 @@ pub fn ColorScheme.baseline_dark() -> ColorScheme {
 
 /// Returns the Material 3 baseline color scheme for the given `brightness` and `contrast`.
 /// At `.Standard`, returns the exact official M3 baseline hex tokens; at `.Medium`/`.High`,
-/// resolves the baseline purple (`#6750A4`) tonal palettes at the requested contrast tier.
+/// delegates to `ColorScheme.from_seed(BASELINE_SEED, brightness, .TonalSpot, contrast)` so
+/// `ColorScheme.baseline` and `Theme.Baseline` share one canonical elevated-contrast source.
 @budget(max_heap_allocs: 0)
 pub fn ColorScheme.baseline(brightness: Brightness, contrast: Contrast) -> ColorScheme {
     if contrast is .Standard {
@@ -1354,16 +1487,7 @@ pub fn ColorScheme.baseline(brightness: Brightness, contrast: Contrast) -> Color
             .Dark => ColorScheme.baseline_dark()
         }
     }
-    let seed = Hct.from_rgb(BASELINE_SEED)
-    let palettes = Palettes {
-        primary: TonalPalette.from_hct(seed)
-        secondary: TonalPalette.new(seed.hue, 16.0)
-        tertiary: TonalPalette.new(seed.hue + 60.0, 24.0)
-        neutral: TonalPalette.new(seed.hue, 4.0)
-        neutral_variant: TonalPalette.new(seed.hue, 8.0)
-        error: TonalPalette.new(25.0, 84.0)
-    }
-    build_scheme(palettes, seed, brightness, .TonalSpot, contrast)
+    ColorScheme.from_seed(BASELINE_SEED, brightness, .TonalSpot, contrast)
 }
 
 @budget(max_heap_allocs: 0)
@@ -1373,6 +1497,7 @@ priv fn build_scheme(
     brightness: Brightness,
     variant: DynamicVariant,
     contrast: Contrast,
+    fidelity_tc_tone: f64,
 ) -> ColorScheme {
     let is_dark = brightness is .Dark
     let is_fidelity = variant is .Fidelity
@@ -1421,39 +1546,33 @@ priv fn build_scheme(
         if is_dark { 90.0 } else { 10.0 },
         highest_surface,
         pick_contrast(contrast, 7.0, 11.0, 21.0),
-        false,
     )
     let surface_var_t = if is_dark { 30.0 } else { 90.0 }
     let on_surface_var_t = resolve_tone_on(
         if is_dark { 80.0 } else { 30.0 },
         highest_surface,
         pick_contrast(contrast, 4.5, 7.0, 11.0),
-        false,
     )
     let outline_t = resolve_tone_on(
         if is_dark { 60.0 } else { 50.0 },
         highest_surface,
         pick_contrast(contrast, 3.0, 4.5, 7.0),
-        false,
     )
     let outline_var_t = resolve_tone_on(
         if is_dark { 30.0 } else { 80.0 },
         highest_surface,
         pick_contrast(contrast, 1.0, 3.0, 4.5),
-        false,
     )
     let inv_surface_t = if is_dark { 90.0 } else { 20.0 }
     let inv_on_surface_t = resolve_tone_on(
         if is_dark { 20.0 } else { 95.0 },
         inv_surface_t,
         pick_contrast(contrast, 7.0, 11.0, 21.0),
-        false,
     )
     let inv_primary_t = resolve_tone_on(
         if is_dark { 40.0 } else { 80.0 },
         inv_surface_t,
         pick_contrast(contrast, 4.5, 7.0, 7.0),
-        false,
     )
 
     // 2. Accent & container pairs (Primary, Secondary, Tertiary, Error)
@@ -1463,7 +1582,23 @@ priv fn build_scheme(
     let std_on_container = if is_dark { 90.0 } else { 30.0 }
 
     let fidelity_pc_base = if is_fidelity {
-        seed.fix_if_disliked().tone
+        seed.tone
+    } else {
+        base_container
+    }
+    let fidelity_sc_base = if is_fidelity {
+        let desired = find_desired_chroma_by_tone(
+            palettes.secondary.hue,
+            palettes.secondary.chroma,
+            base_container,
+            !is_dark,
+        )
+        Hct.new(palettes.secondary.hue, palettes.secondary.chroma, desired).fix_if_disliked().tone
+    } else {
+        base_container
+    }
+    let fidelity_tc_base = if is_fidelity {
+        fidelity_tc_tone
     } else {
         base_container
     }
@@ -1480,23 +1615,23 @@ priv fn build_scheme(
 
     let (secondary_t, secondary_cont_t) = resolve_accent_pair(
         base_accent,
-        base_container,
+        fidelity_sc_base,
         highest_surface,
         is_dark,
         contrast,
     )
-    let on_secondary_t = resolve_on_tone(secondary_t, std_on_accent, 7.0, 11.0, 21.0, contrast, false)
-    let on_secondary_cont_t = resolve_on_tone(secondary_cont_t, std_on_container, 4.5, 7.0, 11.0, contrast, false)
+    let on_secondary_t = resolve_on_tone(secondary_t, std_on_accent, 7.0, 11.0, 21.0, contrast, is_fidelity)
+    let on_secondary_cont_t = resolve_on_tone(secondary_cont_t, std_on_container, 4.5, 7.0, 11.0, contrast, is_fidelity)
 
     let (tertiary_t, tertiary_cont_t) = resolve_accent_pair(
         base_accent,
-        base_container,
+        fidelity_tc_base,
         highest_surface,
         is_dark,
         contrast,
     )
-    let on_tertiary_t = resolve_on_tone(tertiary_t, std_on_accent, 7.0, 11.0, 21.0, contrast, false)
-    let on_tertiary_cont_t = resolve_on_tone(tertiary_cont_t, std_on_container, 4.5, 7.0, 11.0, contrast, false)
+    let on_tertiary_t = resolve_on_tone(tertiary_t, std_on_accent, 7.0, 11.0, 21.0, contrast, is_fidelity)
+    let on_tertiary_cont_t = resolve_on_tone(tertiary_cont_t, std_on_container, 4.5, 7.0, 11.0, contrast, is_fidelity)
 
     let (error_t, error_cont_t) = resolve_accent_pair(
         base_accent,
@@ -1587,8 +1722,8 @@ pub fn ColorScheme.from_hct(
     variant: DynamicVariant,
     contrast: Contrast,
 ) -> ColorScheme {
-    let palettes = Palettes.from_hct(seed, variant)
-    build_scheme(palettes, seed, brightness, variant, contrast)
+    let (palettes, comp_tone) = palettes_with_fidelity_tone(seed, variant)
+    build_scheme(palettes, seed, brightness, variant, contrast, comp_tone)
 }
 
 /// Generates a Material 3 dynamic `ColorScheme` from a packed `0xRRGGBB` sRGB seed color.

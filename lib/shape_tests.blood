@@ -128,6 +128,16 @@ test "CornerSize and Shape.resolve clamp negative, NaN, and oversized radii prop
     let .Some(r_top) = st_top.radii else { assert false; return }
     assert approx(r_top.tl, 16.0, 1.0e-5) && approx(r_top.tr, 16.0, 1.0e-5)
     assert r_top.br == 0.0 && r_top.bl == 0.0
+
+    // Shape.mirrored swaps tl <-> tr and bl <-> br for RTL layouts with zero allocs.
+    let a_mir = std.perf.heap_allocs()
+    assert Shape.start(16.0).mirrored() == Shape.end(16.0)
+    assert Shape.end(16.0).mirrored() == Shape.start(16.0)
+    let asym = Shape.corners(CornerSize.pt(4.0), CornerSize.pt(8.0), CornerSize.pt(12.0), CornerSize.pt(16.0))
+    let mir = asym.mirrored()
+    assert mir == Shape.corners(CornerSize.pt(8.0), CornerSize.pt(4.0), CornerSize.pt(16.0), CornerSize.pt(12.0))
+    assert mir.mirrored() == asym
+    assert std.perf.heap_allocs() == a_mir
 }
 
 test "Shape.morph and lerp_radii interpolate M3E button press morphs with overshoot and zero allocs" {
@@ -238,16 +248,54 @@ test "all 13 M3E MaterialShapes presets are finite, closed, normalized to [0,1]^
         assert (first_flags & (ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)) == (ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
     }
 
-    // Spot-check geometric area ratios of iconic shapes:
+    // Spot-check geometric area & silhouette properties of iconic shapes:
     // Circle area inside 100x100 ~= pi * 50^2 ~= 7854.
     tris.clear()
     circle().tessellate_into(rect, ink, 8u64, mut tris)
     assert approx(tri_signed_area_sum(tris.view_of()), 7853.98, 80.0)
 
-    // Oval (1.0 x 0.64) area ~= 7854 * 0.64 ~= 5026.
+    // Oval (1.0 x 0.64 rotated -45 deg and normalized into [0,1]^2): square AABB, area ~= 7133,
+    // and longer along the -45 deg axis (x + y ~= 1) than along x == y.
+    let ov = oval()
+    let ov_b = ov.bounds()
+    assert approx(ov_b.w, 1.0, 2.0e-3) && approx(ov_b.h, 1.0, 2.0e-3)
     tris.clear()
-    oval().tessellate_into(rect, ink, 8u64, mut tris)
-    assert approx(tri_signed_area_sum(tris.view_of()), 5026.5, 80.0)
+    ov.tessellate_into(rect, ink, 8u64, mut tris)
+    assert approx(tri_signed_area_sum(tris.view_of()), 7133.0, 120.0)
+
+    // Cookie4 must be genuinely non-convex (4 concave valleys between 4 rounded lobes).
+    let c4 = cookie4()
+    let c4_concave: u64 = 0u64
+    let c4_convex: u64 = 0u64
+    for i in 0u64..c4.features.len() {
+        let f = c4.features[i]
+        if f.is_corner {
+            if f.is_convex { c4_convex += 1u64 } else { c4_concave += 1u64 }
+        }
+    }
+    assert c4_convex == 4u64 && c4_concave == 4u64
+
+    // SoftBurst has 10 convex tips and 10 concave valleys.
+    let sb = soft_burst()
+    let sb_concave: u64 = 0u64
+    let sb_convex: u64 = 0u64
+    for i in 0u64..sb.features.len() {
+        let f = sb.features[i]
+        if f.is_corner {
+            if f.is_convex { sb_convex += 1u64 } else { sb_concave += 1u64 }
+        }
+    }
+    assert sb_convex == 10u64 && sb_concave == 10u64
+
+    // Warm tessellation across all 13 presets allocates zero heap memory.
+    for i in 0u64..PRESETS.len {
+        let poly = PRESETS[i].polygon()
+        tris.clear()
+        let t0 = std.perf.heap_allocs()
+        poly.tessellate_into(rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+        assert std.perf.heap_allocs() == t0
+        assert tris.len() > 0u64
+    }
 }
 
 // ---------------------------------------------------------------------------

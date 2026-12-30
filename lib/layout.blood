@@ -42,6 +42,8 @@ pub const NAV_RAIL_WIDTH: f32 = 88.0
 pub const NAV_EXPANDED_RAIL_WIDTH: f32 = 220.0
 /// Default supporting pane width (pt) per M3 canonical supporting-pane specs.
 pub const SUPPORTING_PANE_WIDTH: f32 = 360.0
+/// Maximum modal side sheet width (pt) per M3 Side Sheets specs (`400` dp).
+pub const MODAL_SHEET_MAX_WIDTH: f32 = 400.0
 /// Leading corner radius (pt) of the modal supporting side sheet (M3 `Large` = `16` pt).
 pub const MODAL_SHEET_RADIUS: f32 = 16.0
 /// Default M3 modal scrim opacity (`32%`).
@@ -49,6 +51,7 @@ pub const SCRIM_ALPHA: f32 = 0.32
 
 priv const MODAL_MIN_SCRIM_STRIP: f32 = 48.0
 priv const DIVIDER_THICKNESS: f32 = 1.0
+priv const SUPPORTING_CLOSE_EPS: f32 = 0.5
 
 @budget(max_heap_allocs: 0)
 priv fn clean_pos_or(v: f32, fallback: f32) -> f32 {
@@ -57,7 +60,8 @@ priv fn clean_pos_or(v: f32, fallback: f32) -> f32 {
 
 @budget(max_heap_allocs: 0)
 priv fn modal_sheet_width(requested: f32, vp_w: f32) -> f32 {
-    let req = clean_pos_or(requested, SUPPORTING_PANE_WIDTH)
+    let req_raw = clean_pos_or(requested, SUPPORTING_PANE_WIDTH)
+    let req = if req_raw > MODAL_SHEET_MAX_WIDTH { MODAL_SHEET_MAX_WIDTH } else { req_raw }
     let vw = ui.nonneg_f32(vp_w)
     if !(vw > 0.0) { return req }
     if vw > MODAL_MIN_SCRIM_STRIP {
@@ -362,8 +366,15 @@ pub struct ScaffoldSpec {
     pub scrim_color: Option<ui.Color> = .None
     /// Whether the main body pane scrolls vertically (default `true`).
     pub scroll_body: bool = true
+    /// Node key for the main body scroll/column container inside `main` (`"body"` default).
+    /// Pass a per-page key (e.g., `"body_home"`, `"body_icons"`) so switching pages assigns
+    /// a fresh `ui.Id` and resets scroll offset to `0.0` instead of carrying over the prior
+    /// page's scroll position.
+    pub body_key: str = "body"
     /// Whether the supporting pane scrolls vertically (default `true`).
     pub scroll_supporting: bool = true
+    /// Spring token driving the docked supporting pane's width open/close reveal (`motion.GLIDE` default).
+    pub supporting_motion: motion.Token = motion.GLIDE
     /// Optional padding inside the main body container.
     pub body_pad: ui.Insets = ui.Insets.unset()
     /// Vertical gap between children inside the main body container.
@@ -419,6 +430,8 @@ pub struct SupportingPaneSpec {
     pub pane_gap: f32 = 0.0
     /// Whether the supporting pane scrolls vertically (default `true`).
     pub scroll_supporting: bool = true
+    /// Spring token driving the docked supporting pane's width open/close reveal (`motion.GLIDE` default).
+    pub supporting_motion: motion.Token = motion.GLIDE
 }
 
 /// Resolves how `spec` presents the supporting pane at `wc`.
@@ -440,9 +453,9 @@ priv fn resolve_width_class<Msg>(mut v: ui.View<Msg>, explicit: Option<WidthClas
     }
 }
 
-priv fn render_divider_v<Msg>(mut v: ui.View<Msg>, key: str, color: Option<ui.Color>) {
+priv fn render_divider_v<Msg>(mut v: ui.View<Msg>, key: str, color: Option<ui.Color>, opacity: f32 = 1.0) {
     if color is .Some(c) {
-        let st = v.style(ui.Style { bg: .Some(c) })
+        let st = v.style(ui.Style { bg: .Some(c), opacity: ui.clamp01(opacity) })
         v.rect(key, ui.Box { w: .Fixed { pt: DIVIDER_THICKNESS }, h: .Fill, style: st })
         v.decorative()
     }
@@ -461,6 +474,7 @@ priv fn render_body_pane<Msg>(
     spec: ScaffoldSpec,
     body: |mut ui.View<Msg>| -> (),
 ) {
+    let b_key = if spec.body_key.is_empty() { "body" } else { spec.body_key }
     let b = ui.Box {
         w: .Fill
         h: .Fill
@@ -468,9 +482,9 @@ priv fn render_body_pane<Msg>(
         pad: spec.body_pad
     }
     if spec.scroll_body {
-        v.scroll("body", b, body)
+        v.scroll(b_key, b, body)
     } else {
-        v.col("body", b, body)
+        v.col(b_key, b, body)
     }
 }
 
@@ -488,19 +502,27 @@ priv fn render_main_column<Msg>(
 
 priv fn render_supporting_docked<Msg>(
     mut v: ui.View<Msg>,
-    width_pt: f32,
+    vis_w: f32,
+    full_w: f32,
     scroll_supporting: bool,
     bg: Option<ui.Color>,
     divider_color: Option<ui.Color>,
     supporting: |mut ui.View<Msg>| -> (),
 ) {
-    render_divider_v(mut v, "supporting_divider", divider_color)
-    let st = if bg is .Some(_) { v.style(ui.Style { bg }) } else { ui.StyleId.none() }
-    let b = ui.Box { w: .Fixed { pt: width_pt }, h: .Fill, style: st }
-    if scroll_supporting {
-        v.scroll("supporting", b, supporting)
-    } else {
-        v.col("supporting", b, supporting)
+    let alpha = if full_w > 0.0 { ui.clamp01(vis_w / full_w) } else { 1.0 }
+    render_divider_v(mut v, "supporting_divider", divider_color, alpha)
+    let clip_st = v.style(ui.Style {
+        bg
+        clip_children: true
+        opacity: alpha
+    })
+    let inner_box = ui.Box { w: .Fixed { pt: full_w }, h: .Fill }
+    v.stack("supporting", ui.Box { w: .Fixed { pt: vis_w }, h: .Fill, style: clip_st }) { mut v =>
+        if scroll_supporting {
+            v.scroll("content", inner_box, supporting)
+        } else {
+            v.col("content", inner_box, supporting)
+        }
     }
 }
 
@@ -520,6 +542,8 @@ priv fn render_supporting_overlay<Msg>(
         overlay: true
         blocks_input: true
         bg: .Some(scrim)
+        fade_enter: true
+        fade_exit: true
     })
     let sheet_w = modal_sheet_width(requested_w, v.vp().w)
     v.stack("supporting_overlay", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
@@ -544,9 +568,11 @@ priv fn render_supporting_overlay<Msg>(
                 border_w: if divider_color is .Some(_) { DIVIDER_THICKNESS } else { 0.0 }
                 border: divider_color
                 radii: .Some(radii)
-                shadow_blur: 16.0
-                shadow_dy: 4.0
-                shadow_alpha: 0.24
+                shadow_blur: 6.0
+                shadow_dy: 2.0
+                shadow_alpha: 0.20
+                fade_enter: true
+                fade_exit: true
             })
             let panel_box = ui.Box { w: .Fixed { pt: sheet_w }, h: .Fill, style: panel_st }
             if scroll_supporting {
@@ -570,6 +596,7 @@ priv fn scaffold_impl<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     spec: ScaffoldSpec,
+    allow_supporting: bool,
     move scrim_msg: Option<Msg>,
     move esc_msg: Option<Msg>,
     nav: |mut ui.View<Msg>, NavKind| -> (),
@@ -579,8 +606,9 @@ priv fn scaffold_impl<Msg>(
 ) {
     let wc = resolve_width_class(mut v, spec.width_class)
     let nav_kind = spec.resolve_nav(wc)
-    let sup_mode = spec.resolve_supporting_mode(wc)
+    let sup_mode: SupportingMode = if allow_supporting { spec.resolve_supporting_mode(wc) } else { .Hidden }
     let sup_w = clean_pos_or(spec.supporting_width, SUPPORTING_PANE_WIDTH)
+    let docked_target_w: f32 = if sup_mode is .Docked { sup_w } else { 0.0 }
 
     let root_st = v.style(ui.Style { direction: spec.direction, bg: spec.bg })
     let nav_st = if spec.nav_bg is .Some(_) {
@@ -590,6 +618,9 @@ priv fn scaffold_impl<Msg>(
     }
 
     v.stack(key, ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        let cur_sup_w = ui.nonneg_f32(v.spring("supporting_w", docked_target_w, spec.supporting_motion))
+        let show_docked = wc.supports_two_panes() && cur_sup_w > SUPPORTING_CLOSE_EPS
+
         match nav_kind {
             .Bar => {
                 let nav_h: ui.Sizing = if std.f32.is_finite(spec.nav_bar_height) && spec.nav_bar_height > 0.0 {
@@ -598,11 +629,11 @@ priv fn scaffold_impl<Msg>(
                     .Hug
                 }
                 v.col("shell", ui.Box.fill()) { mut v =>
-                    if sup_mode is .Docked {
+                    if show_docked {
                         v.row("panes", ui.Box.fill()) { mut v =>
                             render_main_column(mut v, spec, top_bar, body)
                             render_supporting_docked(
-                                mut v, sup_w, spec.scroll_supporting,
+                                mut v, cur_sup_w, sup_w, spec.scroll_supporting,
                                 spec.supporting_bg, spec.divider_color, supporting,
                             )
                         }
@@ -623,9 +654,9 @@ priv fn scaffold_impl<Msg>(
                     }
                     render_divider_v(mut v, "nav_divider", spec.divider_color)
                     render_main_column(mut v, spec, top_bar, body)
-                    if sup_mode is .Docked {
+                    if show_docked {
                         render_supporting_docked(
-                            mut v, sup_w, spec.scroll_supporting,
+                            mut v, cur_sup_w, sup_w, spec.scroll_supporting,
                             spec.supporting_bg, spec.divider_color, supporting,
                         )
                     }
@@ -669,7 +700,7 @@ pub fn scaffold<Msg>(
     body: |mut ui.View<Msg>| -> (),
     supporting: |mut ui.View<Msg>| -> (),
 ) {
-    scaffold_impl(mut v, key, spec, .None, .None, nav, top_bar, body, supporting)
+    scaffold_impl(mut v, key, spec, true, .None, .None, nav, top_bar, body, supporting)
 }
 
 /// Like `scaffold`, additionally wiring `on_dismiss` to scrim click and `Escape` when the
@@ -686,7 +717,7 @@ pub fn scaffold_dismissible<Msg: std.Clone>(
 ) {
     let scrim_msg: Option<Msg> = if spec.show_supporting { .Some(on_dismiss.clone()) } else { .None }
     let esc_msg: Option<Msg> = if spec.show_supporting { .Some(move on_dismiss) } else { .None }
-    scaffold_impl(mut v, key, spec, move scrim_msg, move esc_msg, nav, top_bar, body, supporting)
+    scaffold_impl(mut v, key, spec, true, move scrim_msg, move esc_msg, nav, top_bar, body, supporting)
 }
 
 /// Simpler adaptive scaffold without a supporting pane (`nav` + `top_bar` + `body`).
@@ -698,8 +729,7 @@ pub fn scaffold_nav<Msg>(
     top_bar: |mut ui.View<Msg>| -> (),
     body: |mut ui.View<Msg>| -> (),
 ) {
-    let no_sup = ScaffoldSpec { show_supporting: false, ..spec }
-    scaffold_impl(mut v, key, no_sup, .None, .None, nav, top_bar, body, |mut _v| {})
+    scaffold_impl(mut v, key, spec, false, .None, .None, nav, top_bar, body, |mut _v| {})
 }
 
 priv fn supporting_pane_impl<Msg>(
@@ -714,6 +744,7 @@ priv fn supporting_pane_impl<Msg>(
     let wc = resolve_width_class(mut v, spec.width_class)
     let mode = spec.resolve_mode(wc)
     let sup_w = clean_pos_or(spec.supporting_width, SUPPORTING_PANE_WIDTH)
+    let docked_target_w: f32 = if mode is .Docked { sup_w } else { 0.0 }
     let root_st = if spec.direction == .Inherit {
         ui.StyleId.none()
     } else {
@@ -721,11 +752,14 @@ priv fn supporting_pane_impl<Msg>(
     }
 
     v.stack(key, ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        let cur_sup_w = ui.nonneg_f32(v.spring("supporting_w", docked_target_w, spec.supporting_motion))
+        let show_docked = wc.supports_two_panes() && cur_sup_w > SUPPORTING_CLOSE_EPS
+
         v.row("panes", ui.Box { w: .Fill, h: .Fill, gap: ui.nonneg_f32(spec.pane_gap) }) { mut v =>
             v.col("main", ui.Box.fill(), main)
-            if mode is .Docked {
+            if show_docked {
                 render_supporting_docked(
-                    mut v, sup_w, spec.scroll_supporting,
+                    mut v, cur_sup_w, sup_w, spec.scroll_supporting,
                     spec.supporting_bg, spec.divider_color, supporting,
                 )
             }

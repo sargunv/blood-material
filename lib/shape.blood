@@ -154,6 +154,13 @@ pub fn Shape.end(r: f32) -> Shape {
     Shape { tl: z, tr: c, br: c, bl: z }
 }
 
+/// Horizontally mirrors `s` for RTL layouts (swapping `tl <-> tr` and `bl <-> br`),
+/// turning `Shape.start` into `Shape.end` and vice versa.
+@budget(max_heap_allocs: 0)
+pub fn Shape.mirrored(s: Shape) -> Shape {
+    Shape { tl: s.tr, tr: s.tl, br: s.bl, bl: s.br }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn corner_is_zero(c: CornerSize) -> bool {
     match c {
@@ -1581,9 +1588,12 @@ pub fn pill() -> RoundedPolygon {
     RoundedPolygon.from_vertices(verts, CornerRounding.new(0.44, 0.0)).normalized()
 }
 
-/// M3E `Oval`: horizontal ellipse centered inside `[0, 1] x [0, 1]`.
+/// M3E `Oval`: tilted (−45°) ellipse normalized to `[0, 1] x [0, 1]`, matching `MaterialShapes.Oval`.
 pub fn oval() -> RoundedPolygon {
-    circle().transformed(1.0, 0.64, 0.0, 0.0).normalized()
+    circle()
+        .transformed(1.0, 0.64, 0.0, 0.0)
+        .rotated(-std.f32.PI * 0.25)
+        .normalized()
 }
 
 /// M3E `Pentagon`: upright soft rounded pentagon normalized to `[0, 1] x [0, 1]`.
@@ -1604,14 +1614,14 @@ pub fn clover4() -> RoundedPolygon {
     ).rotated(std.f32.PI * 0.25).normalized()
 }
 
-/// M3E `Cookie4Sided`: 4-lobed scalloped cookie normalized to `[0, 1] x [0, 1]`.
+/// M3E `Cookie4Sided`: 4-lobed scalloped cookie with concave valleys normalized to `[0, 1] x [0, 1]`.
 pub fn cookie4() -> RoundedPolygon {
     RoundedPolygon.star(
         4u64,
         1.0,
-        0.72,
-        CornerRounding.new(0.35, 0.0),
-        CornerRounding.new(0.35, 0.0),
+        0.50,
+        CornerRounding.new(0.32, 0.0),
+        CornerRounding.new(0.32, 0.0),
     ).rotated(std.f32.PI * 0.25).normalized()
 }
 
@@ -1648,12 +1658,12 @@ pub fn sunny() -> RoundedPolygon {
     ).rotated(-std.f32.HALF_PI).normalized()
 }
 
-/// M3E `SoftBurst`: 10-pointed soft starburst normalized to `[0, 1] x [0, 1]`.
+/// M3E `SoftBurst`: 10-pointed soft starburst normalized to `[0, 1] x [0, 1]`, matching `MaterialShapes.SoftBurst`.
 pub fn soft_burst() -> RoundedPolygon {
     RoundedPolygon.star(
         10u64,
         1.0,
-        0.7,
+        0.684,
         CornerRounding.new(0.16, 0.0),
         CornerRounding.new(0.16, 0.0),
     ).rotated(-std.f32.HALF_PI).normalized()

@@ -4,6 +4,7 @@ namespace material.layout_tests
 enum Msg {
     Nav { index: u64 }
     Action
+    ToggleSupporting
     DismissSupporting
 }
 
@@ -125,6 +126,7 @@ priv fn on_scaffold_harness(mut s: ScaffoldHarness, move msg: Msg, move cmds: ui
     match msg {
         .Nav { index: _ } => { s.taps += 1 }
         .Action => { s.taps += 1 }
+        .ToggleSupporting => { s.show_supporting = !s.show_supporting }
         .DismissSupporting => {
             s.show_supporting = false
             s.dismissed += 1
@@ -682,4 +684,239 @@ test "warm-frame scaffold draw allocates zero heap memory for docked and modal l
         let after = std.perf.heap_allocs()
         assert after == before
     }
+}
+
+test "docked supporting pane smoothly animates width open/close without squishing content" {
+    let dirs: [ui.Direction; 2] = [.LeftToRight, .RightToLeft]
+    let shell = ui.key("app").child("shell")
+    let sup_id = shell.child("supporting")
+    let content_id = sup_id.child("content")
+    let div_id = shell.child("supporting_divider")
+
+    for dir in dirs {
+        let s = ScaffoldHarness { show_supporting: false, direction: dir }
+        let w = ui.Scene.open<Msg>(256, 1280.0, 860.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        assert w.slab.shown.find(sup_id) is .None
+        assert w.slab.shown.find(div_id) is .None
+
+        // Open via Msg: spring starts at 0.0 and smoothly expands over time.
+        ui.dispatch_with(mut w, mut s, .ToggleSupporting, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        assert w.wants_frame()
+
+        // Mid-flight opening (48ms): clipped outer width is mid-flight, inner content stays full 360pt.
+        w.input_with(mut s, .Tick { now_ns: 48_000_000u64 }, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        let .Some(mid_ix) = w.slab.shown.find(sup_id) else { assert false; return }
+        let mid_r = w.slab.shown.presented[mid_ix]
+        assert mid_r.w > 10.0 && mid_r.w < 350.0
+        assert w.slab.shown.style[mid_ix].clip_children
+        assert w.slab.shown.alpha[mid_ix] > 0.02 && w.slab.shown.alpha[mid_ix] < 0.99
+        let .Some(cnt_r) = rect_of(w.slab.shown, content_id) else { assert false; return }
+        assert cnt_r.w == 360.0
+        if dir == .RightToLeft { assert mid_r.x == 0.0 }
+        let mid_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 1280.0, 860.0)
+            theme: .Dark
+            check_viewport_read: false
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert mid_findings.len() == 0
+
+        // Settled open (800ms): exact 360pt width and full opacity.
+        w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        let .Some(open_ix) = w.slab.shown.find(sup_id) else { assert false; return }
+        assert std.f32.abs(w.slab.shown.presented[open_ix].w - 360.0) < 0.5
+        assert w.slab.shown.alpha[open_ix] == 1.0
+
+        // Close via Msg: smoothly shrinks back to 0 while keeping inner content at 360pt.
+        ui.dispatch_with(mut w, mut s, .ToggleSupporting, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        w.input_with(mut s, .Tick { now_ns: 848_000_000u64 }, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        let .Some(cls_ix) = w.slab.shown.find(sup_id) else { assert false; return }
+        let cls_r = w.slab.shown.presented[cls_ix]
+        assert cls_r.w > 10.0 && cls_r.w < 350.0
+        let .Some(cls_cnt) = rect_of(w.slab.shown, content_id) else { assert false; return }
+        assert cls_cnt.w == 360.0
+        let cls_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 1280.0, 860.0)
+            theme: .Dark
+            check_viewport_read: false
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert cls_findings.len() == 0
+
+        // Settled closed (1800ms): cleanly unmounts docked pane and divider.
+        w.input_with(mut s, .Tick { now_ns: 1_800_000_000u64 }, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        assert w.slab.shown.find(sup_id) is .None
+        assert w.slab.shown.find(div_id) is .None
+    }
+}
+
+test "modal supporting overlay fades in on mount and spawns exit ghosts on close" {
+    let viewports: [(f32, f32); 2] = [
+        (390.0, 844.0),
+        (720.0, 900.0),
+    ]
+    let ov_id = ui.key("app").child("supporting_overlay")
+
+    for (vw, vh) in viewports {
+        let s = ScaffoldHarness { show_supporting: false }
+        let w = ui.Scene.open<Msg>(256, vw, vh)
+        let sh = ui.FakeShell {}
+        w.input_with(mut s, .Tick { now_ns: 16_000_000u64 }, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        assert w.slab.shown.find(ov_id) is .None
+
+        // Mount modal overlay: fade_enter starts at alpha == 0.0 and fades smoothly to 1.0.
+        ui.dispatch_with(mut w, mut s, .ToggleSupporting, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        let .Some(ix0) = w.slab.shown.find(ov_id) else { assert false; return }
+        assert w.slab.shown.alpha[ix0] == 0.0
+
+        w.input_with(mut s, .Tick { now_ns: 48_000_000u64 }, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        let .Some(ix_mid) = w.slab.shown.find(ov_id) else { assert false; return }
+        assert w.slab.shown.alpha[ix_mid] > 0.02 && w.slab.shown.alpha[ix_mid] < 0.99
+        let mid_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, vw, vh)
+            theme: .Dark
+            check_viewport_read: false
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert mid_findings.len() == 0
+
+        w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        let .Some(ix_open) = w.slab.shown.find(ov_id) else { assert false; return }
+        assert w.slab.shown.alpha[ix_open] == 1.0
+
+        // Dismiss modal overlay: fade_exit keeps overlay as a fading exit ghost until settled.
+        ui.dispatch_with(mut w, mut s, .DismissSupporting, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        let .Some(ix_ghost) = w.slab.shown.find(ov_id) else { assert false; return }
+        assert ix_ghost >= w.slab.shown.exiting_from.to_u64()
+
+        w.input_with(mut s, .Tick { now_ns: 1_400_000_000u64 }, draw_scaffold_harness, on_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        assert w.slab.shown.find(ov_id) is .None
+        assert w.slab.shown.exiting_from.to_u64() == w.slab.shown.id.len()
+    }
+}
+
+test "modal supporting sheet enforces M3 400pt max width cap and subtle Level 1-2 shadow" {
+    let w = ui.Scene.open<Msg>(128, 720.0, 900.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(0u64, mut sh, ui.OutlineText {}, |_s, mut v| {
+        let (bg, nav_bg, sup_bg, div_c, ink) = test_palette(true)
+        let txt_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink) })
+        let spec = material.layout.ScaffoldSpec {
+            supporting_width: 500.0
+            show_supporting: true
+            bg: .Some(bg)
+            nav_bg: .Some(nav_bg)
+            supporting_bg: .Some(sup_bg)
+            divider_color: .Some(div_c)
+        }
+        material.layout.scaffold(
+            mut v, "cap", spec,
+            |mut v, _k| { v.text("n", "Nav", txt_st) },
+            |mut v| { v.text("t", "Top", txt_st) },
+            |mut v| { v.text("b", "Body", txt_st) },
+            |mut v| { v.text("s", "Sheet", txt_st) },
+        )
+    })
+    let sheet_id = ui.key("cap").child("supporting_overlay").child("anchor").child("supporting")
+    let .Some(ix) = w.slab.shown.find(sheet_id) else { assert false; return }
+    let r = w.slab.shown.presented[ix]
+    assert r.w == material.layout.MODAL_SHEET_MAX_WIDTH
+    assert r.w == 400.0 && r.x == 320.0
+    assert w.slab.shown.style[ix].shadow_blur == 6.0
+    assert w.slab.shown.style[ix].shadow_dy == 2.0
+    assert w.slab.shown.style[ix].shadow_alpha == 0.20
+}
+
+@derive(Copy)
+priv struct ScrollResetHarness {
+    page_b: bool = false
+}
+
+priv fn draw_scroll_reset(s: ScrollResetHarness, mut v: ui.View<Msg>) {
+    let (bg, nav_bg, _sup_bg, div_c, ink) = test_palette(true)
+    let txt_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink) })
+    let spec = material.layout.ScaffoldSpec {
+        body_key: if s.page_b { "body_b" } else { "body_a" }
+        bg: .Some(bg)
+        nav_bg: .Some(nav_bg)
+        divider_color: .Some(div_c)
+    }
+    material.layout.scaffold_nav(
+        mut v, "pg", spec,
+        |mut v, _k| { v.text("n", "Nav", txt_st) },
+        |mut v| {
+            v.row("tb", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center }) { mut v =>
+                v.text("t", "Top", txt_st)
+            }
+        },
+        |mut v| {
+            v.text("top_lbl", if s.page_b { "Page B Top" } else { "Page A Top" }, txt_st)
+            v.spacer("tall", .Fixed { pt: 40.0 }, .Fixed { pt: 2000.0 })
+        },
+    )
+}
+
+priv fn on_scroll_reset(mut s: ScrollResetHarness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .Nav { index } {
+        s.page_b = index != 0u64
+    }
+    move cmds
+}
+
+test "ScaffoldSpec.body_key resets scroll offset to 0 when switching pages with zero allocs" {
+    let s = ScrollResetHarness {}
+    let w = ui.Scene.open<Msg>(128, 1024.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scroll_reset)
+
+    let main_id = ui.key("pg").child("shell").child("main")
+    let body_a = main_id.child("body_a")
+    let body_b = main_id.child("body_b")
+    assert w.slab.shown.find(body_a) is .Some(_)
+    assert w.eph.scroll_at(body_a, w.now_ns).x == 0.0
+
+    // Scroll page A down significantly.
+    w.input_with(mut s, ui.Input.Wheel { x: 400.0, y: 200.0, dy: 300.0 }, draw_scroll_reset, on_scroll_reset)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scroll_reset)
+    assert w.eph.scroll_at(body_a, w.now_ns).x > 100.0
+
+    // Switch to page B (`body_key: "body_b"`): new scroll container starts cleanly at 0.0.
+    ui.dispatch_with(mut w, mut s, .Nav { index: 1u64 }, draw_scroll_reset, on_scroll_reset)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scroll_reset)
+    assert w.slab.shown.find(body_a) is .None
+    assert w.slab.shown.find(body_b) is .Some(_)
+    assert w.eph.scroll_at(body_b, w.now_ns).x == 0.0
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 1024.0, 600.0)
+        theme: .Dark
+        check_viewport_read: false
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    // Warm frames with custom body_key allocate zero heap memory.
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scroll_reset)
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=5u64 {
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_scroll_reset, on_scroll_reset)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scroll_reset)
+    }
+    assert std.perf.heap_allocs() == before
 }

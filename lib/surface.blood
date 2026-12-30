@@ -211,6 +211,8 @@ pub const DISABLED_CONTENT_ALPHA: f32 = 0.38
 
 priv const RIPPLE_BASE_DIAM: f32 = 4.0
 priv const RIPPLE_MIN_ALPHA: f32 = 0.002
+/// Critically damped M3 ripple expansion stiffness (~200–225 ms to 90%, matching Compose `RippleAnimation`).
+priv const RIPPLE_EXPAND_STIFFNESS: f32 = 380.0
 
 /// Material 3 interactive state classification (only one state layer applies at a time).
 @derive(Copy, Eq, Hash, Show)
@@ -375,47 +377,97 @@ pub fn ripple_max_radius(x: f32, y: f32, w: f32, h: f32) -> f32 {
     if std.f32.is_finite(r) && r > 0.0 { r * 1.05 } else { 0.0 }
 }
 
-/// Emits a portable clipped circular press ripple (`QuadInst` with `corners: .Circle`
-/// scaled outward from `(press.x, press.y)`) inside a `clip_children: true` container `id`.
+/// Sampled frame state for a control's clipped circular press ripple.
 ///
-/// Must be called unconditionally inside `id`'s container scope on every frame so the
-/// underlying `v.spring` tracks stay alive and expand smoothly from `0.0`. Clamps the
-/// ripple origin box strictly within `[0, w] x [0, h]` so clicks at any edge or corner
-/// produce zero layout-lint overflows.
-pub fn ripple_overlay<Msg>(
+/// Sample via `sample_ripple(mut v, key, press)` before building the container's `ui.Style`
+/// so callers can check `ripple.active` to keep `hover_bg` suppressed to base `bg` throughout
+/// both press hold and post-release fade-out (preserving M3's single-state-layer invariant).
+/// Then emit the clipped visual inside the container via `paint_ripple(mut v, id, press, ripple, color)`.
+@derive(Copy, Eq)
+pub struct RippleState {
+    pub alpha: f32 = 0.0
+    pub radius: f32 = 0.0
+    /// True while pointer-pressed OR while the ripple fade-out is still visibly painting
+    /// (`press.has_ripple(id) && alpha > RIPPLE_MIN_ALPHA`).
+    pub active: bool = false
+}
+
+/// Advances the ripple alpha and radius springs for `key` under the current scope
+/// (`id = v.scope_id().child(key)`) without emitting layout nodes, returning the sampled
+/// `RippleState` for this frame.
+///
+/// Calibrated to Material 3 / Compose `RippleAnimation` timings using idiomatic `v.spring`
+/// tracks: critically damped radius expansion (~225 ms), fast fade-in (`FastEffects`, ~75 ms),
+/// and slower fade-out (`SlowEffects`, ~150 ms). Must be called unconditionally on every frame
+/// so spring tracks stay alive without jumping.
+pub fn sample_ripple<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    press: Press,
+) -> RippleState needs { material.Theme } {
+    let mo = material.Theme.motion()
+    let id = v.scope_id().child(key)
+    let pressed = press.is_pressed(id)
+    let alpha_token = motion.Token { enter: mo.fast_effects, exit: mo.slow_effects }
+    let radius_token = motion.Token {
+        enter: material.motion.spring(1.0, RIPPLE_EXPAND_STIFFNESS)
+        exit: mo.fast_effects
+    }
+    let rip_a: f32 = 0.0
+    let rip_r: f32 = 0.0
+    let active: bool = false
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        rip_a = sv.spring("ripple_a", if pressed { PRESSED_ALPHA } else { 0.0 }, alpha_token)
+        let fading = press.has_ripple(id) && rip_a > RIPPLE_MIN_ALPHA
+        rip_r = sv.spring("ripple_r", if pressed || fading { 1.0 } else { 0.0 }, radius_token)
+        active = pressed || (fading && rip_r > 0.001)
+    }
+    RippleState { alpha: rip_a, radius: rip_r, active }
+}
+
+/// Paints a previously sampled `RippleState` as a portable clipped circular press ripple
+/// (`QuadInst` with `corners: .Circle` scaled outward from `(press.x, press.y)` toward the
+/// container center) inside a `clip_children: true` container `id`.
+///
+/// Forces `direction: .LeftToRight` on the decorative positioning wrapper so physical pointer
+/// coordinates `(press.x, press.y)` stay physical under both LTR and RTL ancestors.
+pub fn paint_ripple<Msg>(
     mut v: ui.View<Msg>,
     id: ui.Id,
     press: Press,
+    ripple: RippleState,
     color: ui.Color,
-) needs { material.Theme } {
-    let mo = material.Theme.motion()
-    let pressed = press.is_pressed(id)
-    let rip_r = v.spring("ripple_r", if pressed { 1.0 } else { 0.0 }, mo.token(.DefaultEffects))
-    let rip_a = v.spring("ripple_a", if pressed { PRESSED_ALPHA } else { 0.0 }, mo.token(.FastEffects))
-    if !press.has_ripple(id) || !(rip_a > RIPPLE_MIN_ALPHA) {
+) {
+    if !press.has_ripple(id) || !(ripple.alpha > RIPPLE_MIN_ALPHA) {
         return
     }
     let bw = clean_nonneg(press.w)
     let bh = clean_nonneg(press.h)
     let min_side = std.num.min<f32>(bw, bh)
     if !(min_side > 0.0) { return }
+    let progress = std.num.clamp<f32>(ripple.radius, 0.0, 1.0)
     let max_r = ripple_max_radius(press.x, press.y, bw, bh)
-    let cur_r = max_r * (if pressed { rip_r } else { 1.0 })
+    let cur_r = max_r * progress
     if !(cur_r > 0.5) { return }
 
+    // Migrate the ripple center smoothly from the press origin toward the container center
+    // as the wave expands, clamping the 4x4 origin box inside `[0, w] x [0, h]`.
+    let cx = press.x + (bw * 0.5 - press.x) * progress
+    let cy = press.y + (bh * 0.5 - press.y) * progress
     let diam = std.num.min<f32>(RIPPLE_BASE_DIAM, min_side)
     let half = diam * 0.5
     let max_left = std.num.max<f32>(bw - diam, 0.0)
     let max_top = std.num.max<f32>(bh - diam, 0.0)
-    let left = std.num.clamp<f32>(press.x - half, 0.0, max_left)
-    let top = std.num.clamp<f32>(press.y - half, 0.0, max_top)
+    let left = std.num.clamp<f32>(cx - half, 0.0, max_left)
+    let top = std.num.clamp<f32>(cy - half, 0.0, max_top)
     let scale = (2.0 * cur_r) / diam
 
     let wrap_st = v.style(ui.Style {
         pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 }
+        direction: .LeftToRight
     })
     let dot_st = v.style(ui.Style {
-        bg: .Some(color.with_alpha(rip_a))
+        bg: .Some(color.with_alpha(ripple.alpha))
         corners: .Circle
         scale
         anchor_x: 0.5
@@ -429,6 +481,28 @@ pub fn ripple_overlay<Msg>(
             style: dot_st
         })
     }
+}
+
+/// Convenience helper that samples and paints the circular press ripple inside an already-open
+/// `clip_children: true` container `id`. Prefer `sample_ripple` + `paint_ripple` when the
+/// enclosing container also sets `hover_bg` so hover stays suppressed throughout fade-out.
+pub fn ripple_overlay<Msg>(
+    mut v: ui.View<Msg>,
+    id: ui.Id,
+    press: Press,
+    color: ui.Color,
+) needs { material.Theme } {
+    let mo = material.Theme.motion()
+    let pressed = press.is_pressed(id)
+    let alpha_token = motion.Token { enter: mo.fast_effects, exit: mo.slow_effects }
+    let rip_a = v.spring("ripple_a", if pressed { PRESSED_ALPHA } else { 0.0 }, alpha_token)
+    let active = pressed || (press.has_ripple(id) && rip_a > RIPPLE_MIN_ALPHA)
+    let radius_token = motion.Token {
+        enter: material.motion.spring(1.0, RIPPLE_EXPAND_STIFFNESS)
+        exit: mo.fast_effects
+    }
+    let rip_r = v.spring("ripple_r", if active { 1.0 } else { 0.0 }, radius_token)
+    paint_ripple(mut v, id, press, RippleState { alpha: rip_a, radius: rip_r, active }, color)
 }
 
 /// Attaches masked pointer press/release/cancel routing to the just-declared container `id`,
@@ -494,6 +568,9 @@ pub struct SurfaceSpec {
     pub disabled: bool = false
     /// Dragged interaction state (applies `DRAGGED_ALPHA` = `0.16` single state layer).
     pub dragged: bool = false
+    /// Optional explicit `ui.Style.transition` override (defaults to `.Inherit` so static
+    /// surfaces do not accidentally opt into `pkg/ui` FLIP X/Y layout sliding).
+    pub transition: ui.Transition = .Inherit
 }
 
 /// Shadowless tonal surface at `level` (M3's default hierarchy mechanism).
@@ -567,7 +644,9 @@ priv fn base_style_of<Msg>(v: ui.View<Msg>, box: ui.Box) -> ui.Style from {} {
 }
 
 /// Emits a Material 3 container surface with tonal/custom background, optional drop shadow,
-/// shape, border, and smooth M3 effects transition.
+/// shape, and border. Defaults `Style.transition` to `.Inherit` (respecting `spec.transition`
+/// or `box.style`'s transition when explicitly provided) so static containers do not
+/// accidentally opt into FLIP X/Y layout sliding.
 ///
 /// Resolves `content_color` automatically via `content_color_for(Theme.colors(), bg)` (unless
 /// overridden in `spec.content_color`) and passes it to `body(mut v, move fg)`. To propagate
@@ -581,11 +660,10 @@ pub fn surface<Msg>(
     body: (mut ui.View<Msg>, move ui.Color) -> (),
 ) needs { material.Theme } {
     let scheme = material.Theme.colors()
-    let mo = material.Theme.motion()
     let rs = spec.resolve(scheme)
     let base = base_style_of(v, box)
-    let transition = if base.transition is .Inherit {
-        mo.transition(.DefaultEffects)
+    let transition = if !(spec.transition is .Inherit) {
+        spec.transition
     } else {
         base.transition
     }
@@ -651,11 +729,10 @@ pub fn interactive_surface<Msg, A: std.Clone>(
     body: (mut ui.View<Msg>, move ui.Color) -> (),
 ) needs { material.Theme } {
     let scheme = material.Theme.colors()
-    let mo = material.Theme.motion()
     let rs = spec.resolve(scheme)
     let base = base_style_of(v, box)
-    let transition = if base.transition is .Inherit {
-        mo.transition(.FastEffects)
+    let transition = if !(spec.transition is .Inherit) {
+        spec.transition
     } else {
         base.transition
     }
@@ -687,12 +764,16 @@ pub fn interactive_surface<Msg, A: std.Clone>(
     }
 
     let id = v.scope_id().child(key)
-    let pressed = press.is_pressed(id)
+    // Sample ripple springs unconditionally on every frame so tracks never jump across
+    // `dragged` transitions; pass an empty `Press` while dragged so the springs settle to 0
+    // and never paint a 10% ripple on top of the 16% dragged state layer.
+    let ripple = sample_ripple(mut v, key, if spec.dragged { Press {} } else { press })
 
     // Preserve M3's single-state-layer invariant:
-    // - Dragged: single 16% state layer.
-    // - Pointer-pressed: base `bg` on both `hover_bg` and `pressed_bg` so `pkg/ui`'s
-    //   paint-only fallback never stacks an 8% hover fill underneath the 10% circular ripple.
+    // - Dragged: single 16% state layer (no hover/focus/ripple stacking).
+    // - Pointer-pressed OR fading ripple (`ripple.active`): base `bg` on both `hover_bg`
+    //   and `pressed_bg` so `pkg/ui`'s paint-only fallback never stacks an 8% hover fill
+    //   underneath the circular ripple while held or fading out.
     // - Resting: 8% hover state layer and 10% keyboard-focus state layer.
     let (fill_bg, hover_bg, pressed_bg): (ui.Color, Option<ui.Color>, Option<ui.Color>) = if spec.dragged {
         (
@@ -700,7 +781,7 @@ pub fn interactive_surface<Msg, A: std.Clone>(
             .None,
             .None,
         )
-    } else if pressed {
+    } else if ripple.active {
         (
             rs.bg,
             .Some(rs.bg),
@@ -747,7 +828,9 @@ pub fn interactive_surface<Msg, A: std.Clone>(
     {
         let g: ui.Group = v.open_stack(key, outer_box)
         defer v.end(move g)
-        ripple_overlay(mut v, id, press, sl_color)
+        if !spec.dragged {
+            paint_ripple(mut v, id, press, ripple, sl_color)
+        }
         emit_padded_body(mut v, box, content_pad, fg, body)
     }
     v.on_click(on_action(.Activate(action.clone())))

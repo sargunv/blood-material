@@ -49,7 +49,11 @@ pub fn draw_page_icons(
     draw_section_heading(
         mut v, "icons_hdr",
         "Material Symbols Gallery",
-        "24 portable vector icons drawn on a 24×24 optical stroke grid via View.canvas_static — crisp across Canvas 2D, WebGPU, and native.",
+        if is_compact {
+            "24 vector icons on a 24×24 optical grid."
+        } else {
+            "24 portable vector icons on a 24×24 optical grid via View.canvas_static."
+        },
     )
 
     // Controls + Spotlight Preview
@@ -110,7 +114,7 @@ pub fn draw_page_icons(
                         }
                         material.press_toggle_button(
                             mut v, key, icon_size_label(i), s.icon_size_index == i,
-                            material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                            material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                             s.press, wrap_interact, .SetIconSize { index: i },
                         )
                     }
@@ -130,7 +134,7 @@ pub fn draw_page_icons(
                         }
                         material.press_toggle_button(
                             mut v, key, icon_tint_label(i), s.icon_tint_index == i,
-                            material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                            material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                             s.press, wrap_interact, .SetIconTint { index: i },
                         )
                     }
@@ -154,11 +158,12 @@ pub fn draw_page_icons(
         for i in 0u64..material.icon.COUNT {
             let ic = all_icons[i]
             let selected = s.selected_icon == i
+            // Use neutral Level3 surface + 2pt primary outline for selection so all 5 tint roles
+            // (On Surface, Primary, Secondary, Tertiary, Error) stay >= 4.5:1 even under High Contrast.
             let spec = material.surface.SurfaceSpec {
-                color: if selected { .Some(c.secondary_container) } else { .None }
-                tonal: .Level1
+                tonal: if selected { .Level3 } else { .Level1 }
                 shape: sh.large
-                border_w: if selected { 1.5 } else { 1.0 }
+                border_w: if selected { 2.0 } else { 1.0 }
                 border: .Some(if selected { c.primary } else { c.outline_variant })
             }
             material.surface.interactive_surface(
@@ -168,15 +173,15 @@ pub fn draw_page_icons(
                 s.press, wrap_interact, .SelectIcon { index: i },
             ) { mut v, move fg =>
                 let name_st = v.style(ty.get(.LabelSmall).apply_aligned(ui.Style { color: .Some(fg) }, .Center))
-                let draw_ink = if selected && s.icon_tint_index == 0u64 { fg } else { tint }
                 v.col("ic_c", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
                     v.decorative()
-                    material.icon.draw(mut v, "g", ic, size_pt, draw_ink)
+                    material.icon.draw(mut v, "g", ic, size_pt, tint)
                     v.text_box("n", ic.name(), .Fill, .Hug, name_st)
                     v.decorative()
                 }
             }
-            v.describe_label(ic.name())
+            v.describe_label("Select ${ic.name()} icon")
+            v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
         }
     }
 }

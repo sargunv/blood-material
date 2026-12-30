@@ -23,21 +23,41 @@ pub fn draw_page_buttons(
     let card_sub_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
 
     // Header + Shape Switch & Tap Counter
-    v.row("btn_top_bar", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
-        draw_section_heading(
-            mut v, "btn_hdr",
-            "Material 3 Expressive Buttons",
-            "Typography, tonal elevation, ContentColor, ripples & icons.",
-        )
-        v.row("btn_top_r", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            draw_pill_badge(mut v, "tap_pill", "Taps: ${s.tap_count}", c.tertiary_container, c.on_tertiary_container)
-            material.press_toggle_button(
-                mut v, "shape_mode",
-                if is_square { "Square" } else { "Round" },
-                is_square,
-                material.ToggleButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape },
-                s.press, wrap_interact, .ToggleButtonShape,
+    if is_compact {
+        v.col("btn_top_bar", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { mut v =>
+            draw_section_heading(
+                mut v, "btn_hdr",
+                "M3E Buttons",
+                "Typography, tonal elevation, ripples & icons.",
             )
+            v.row("btn_top_r", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                draw_pill_badge(mut v, "tap_pill", "Taps: ${s.tap_count}", c.tertiary_container, c.on_tertiary_container)
+                material.press_toggle_button(
+                    mut v, "shape_mode",
+                    if is_square { "Square" } else { "Round" },
+                    is_square,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .Small, shape: .Round },
+                    s.press, wrap_interact, .ToggleButtonShape,
+                )
+            }
+        }
+    } else {
+        v.row("btn_top_bar", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+            draw_section_heading(
+                mut v, "btn_hdr",
+                "Material 3 Expressive Buttons",
+                "Typography, tonal elevation, ContentColor, ripples & icons.",
+            )
+            v.row("btn_top_r", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                draw_pill_badge(mut v, "tap_pill", "Taps: ${s.tap_count}", c.tertiary_container, c.on_tertiary_container)
+                material.press_toggle_button(
+                    mut v, "shape_mode",
+                    if is_square { "Square" } else { "Round" },
+                    is_square,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .Small, shape: .Round },
+                    s.press, wrap_interact, .ToggleButtonShape,
+                )
+            }
         }
     }
 
@@ -45,7 +65,8 @@ pub fn draw_page_buttons(
     material.surface.surface(mut v, "variants_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("vc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
             v.text_box("t", "Standard Variants & Disabled", .Fill, .Hug, card_title_st)
-            v.text_box("s", "Press any enabled button for springy corner morphing and a clipped circular ripple.", .Fill, .Hug, card_sub_st)
+            let v_sub = if is_compact { "Springy corner morph & circular ripple." } else { "Press any enabled button for springy corner morphing and a clipped circular ripple." }
+            v.text_box("s", v_sub, .Fill, .Hug, card_sub_st)
             let var_n: u64 = if is_compact { 2u64 } else { 4u64 }
             v.grid("variants_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..var_n]) { mut v =>
                 material.press_button(
@@ -90,8 +111,9 @@ pub fn draw_page_buttons(
     // 2. Leading Icons & Icon-Only Buttons
     material.surface.surface(mut v, "icons_btn_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("ibc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
-            v.text_box("t", "Buttons with Leading Icons & Icon-Only", .Fill, .Hug, card_title_st)
-            v.text_box("s", "Automatic ambient ContentColor tints Material Symbols to match every variant and toggle state.", .Fill, .Hug, card_sub_st)
+            v.text_box("t", if is_compact { "Leading Icons & Icon-Only" } else { "Buttons with Leading Icons & Icon-Only" }, .Fill, .Hug, card_title_st)
+            let ib_sub = if is_compact { "Ambient ContentColor tints icons automatically." } else { "Automatic ambient ContentColor tints Material Symbols to match every variant and toggle state." }
+            v.text_box("s", ib_sub, .Fill, .Hug, card_sub_st)
             let ib_n: u64 = if is_compact { 2u64 } else { 4u64 }
             v.grid("icon_btn_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..ib_n]) { mut v =>
                 material.press_button(
@@ -149,7 +171,8 @@ pub fn draw_page_buttons(
     material.surface.surface(mut v, "toggles_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("tc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
             v.text_box("t", "Toggle Buttons (4 M3E Variants)", .Fill, .Hug, card_title_st)
-            v.text_box("s", "Checked toggles morph container corners between Round and Square via FastSpatial springs.", .Fill, .Hug, card_sub_st)
+            let tg_sub = if is_compact { "Checked toggles morph Round <-> Square." } else { "Checked toggles morph container corners between Round and Square via FastSpatial springs." }
+            v.text_box("s", tg_sub, .Fill, .Hug, card_sub_st)
             let tg_n: u64 = if is_compact { 2u64 } else { 4u64 }
             v.grid("toggles_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..tg_n]) { mut v =>
                 material.press_toggle_button(
@@ -180,7 +203,8 @@ pub fn draw_page_buttons(
     material.surface.surface(mut v, "sizes_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("szc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
             v.text_box("t", "5-Tier M3E Size Scale", .Fill, .Hug, card_title_st)
-            v.text_box("s", "ExtraSmall (32 pt), Small (40 pt), Medium (56 pt), Large (96 pt), and ExtraLarge (136 pt).", .Fill, .Hug, card_sub_st)
+            let sz_sub = if is_compact { "XS (32) to XL (136 pt) M3E scale." } else { "ExtraSmall (32 pt), Small (40 pt), Medium (56 pt), Large (96 pt), and ExtraLarge (136 pt)." }
+            v.text_box("s", sz_sub, .Fill, .Hug, card_sub_st)
             if is_compact {
                 v.col("sz_stack", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { mut v =>
                     v.row("sz_r1", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>

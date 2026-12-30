@@ -20,6 +20,10 @@ description: >-
    high effort) reviewing for epicycles, simplicity, elegance, M3E guideline
    fidelity, and—when visual—comparison against real Compose Material 3
    renders. Address valid findings, re-verify, and re-review until satisfied.
+5. **End-of-batch Astra alignment review.** At the end of a feature batch, run a
+   read-only GPT Astra review at high effort auditing the entire batch (library
+   and demo) against M3E guidelines, WCAG/ARIA, and cross-feature consistency
+   before moving to the next batch.
 
 ## References
 

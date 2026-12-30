@@ -26,6 +26,7 @@ pub const DEFAULT_STROKE_GRID: f32 = 1.9
 pub const COUNT: u64 = 24u64
 
 priv const HALF_PI: f32 = 1.5707964
+priv const PI: f32 = 3.1415927
 priv const THREE_HALF_PI: f32 = 4.712389
 priv const TAU: f32 = 6.2831853
 
@@ -120,18 +121,31 @@ pub fn Icon.name(icon: Icon) -> str {
     }
 }
 
+/// True for directional navigation symbols that mirror horizontally in RTL layouts
+/// per Material 3 bidirectionality guidelines (`ArrowBack`, `ChevronRight`).
+@budget(max_heap_allocs: 0)
+pub fn Icon.mirrors_in_rtl(icon: Icon) -> bool {
+    match icon {
+        .ArrowBack | .ChevronRight => true
+        _ => false
+    }
+}
+
 /// Visual and accessibility specification for `draw_spec`.
 ///
 /// - `size_pt`: square layout box and optical scale in logical points (defaults to `24.0`).
 /// - `color`: optional ink override; `.None` falls back to the caller's content color.
 /// - `stroke_w`: stroke thickness in logical points; `0.0` auto-scales from `size_pt`.
-/// - `label`: accessible label; empty (`""`) marks the icon decorative (`View.decorative`).
+/// - `label`: accessible label; empty (`""`) marks the icon decorative (`View.decorative`),
+///   non-empty exposes `Role.Image` via `View.describe_image`.
+/// - `auto_mirror`: automatically mirrors directional icons (`Icon.mirrors_in_rtl`) when `v.rtl()`.
 @derive(Eq)
 pub struct IconSpec {
     pub size_pt: f32 = SIZE_DEFAULT
     pub color: Option<ui.Color> = .None
     pub stroke_w: f32 = 0.0
     pub label: str = ""
+    pub auto_mirror: bool = true
 }
 
 impl ui.Stamp for Icon {
@@ -171,7 +185,8 @@ impl ui.Stamp for IconSpec {
         let h = ui.stamp_mix(0x4d33_4943_4f4e_0002u64, ui.Stamp.stamp(v.size_pt))
         let h = ui.stamp_mix(h, ui.Stamp.stamp(v.color))
         let h = ui.stamp_mix(h, ui.Stamp.stamp(v.stroke_w))
-        ui.stamp_mix(h, ui.Stamp.stamp(v.label))
+        let h = ui.stamp_mix(h, ui.Stamp.stamp(v.label))
+        ui.stamp_mix(h, ui.Stamp.stamp(v.auto_mirror))
     }
 }
 
@@ -198,12 +213,14 @@ priv struct Brush {
     ox: f32
     oy: f32
     s: f32
+    mirror: bool
     st: ui.canvas.StrokeStyle
 }
 
 @budget(max_heap_allocs: 0)
 priv fn pt(b: Brush, gx: f32, gy: f32) -> ui.canvas.Pt {
-    ui.canvas.Pt.new(b.ox + gx * b.s, b.oy + gy * b.s)
+    let mx = if b.mirror { GRID - gx } else { gx }
+    ui.canvas.Pt.new(b.ox + mx * b.s, b.oy + gy * b.s)
 }
 
 @budget(max_heap_allocs: 0)
@@ -218,7 +235,11 @@ priv fn quad(b: Brush, mut c: ui.canvas.Ctx, x0: f32, y0: f32, cx: f32, cy: f32,
 
 @budget(max_heap_allocs: 0)
 priv fn arc(b: Brush, mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, a0: f32, a1: f32) {
-    c.arc(pt(b, cx, cy), r * b.s, a0, a1, b.st)
+    if b.mirror {
+        c.arc(pt(b, cx, cy), r * b.s, PI - a1, PI - a0, b.st)
+    } else {
+        c.arc(pt(b, cx, cy), r * b.s, a0, a1, b.st)
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -235,8 +256,9 @@ priv fn dot(b: Brush, mut c: ui.canvas.Ctx, gx: f32, gy: f32, diam_pt: f32) {
 
 /// Paints `icon` into `c` within the square `[origin.x, origin.x + size_pt] × [origin.y, origin.y + size_pt]`.
 ///
-/// Passing `stroke_w <= 0.0` auto-scales stroke thickness from `size_pt`. Non-positive or
-/// non-finite `size_pt`, non-finite `origin`, or transparent `color` emit zero strokes.
+/// Passing `stroke_w <= 0.0` auto-scales stroke thickness from `size_pt`. Setting `mirror: true`
+/// reflects the icon horizontally across `GRID * 0.5` (for RTL directional icons). Non-positive
+/// or non-finite `size_pt`, non-finite `origin`, or transparent `color` emit zero strokes.
 @budget(max_heap_allocs: 0)
 pub fn paint_at(
     mut c: ui.canvas.Ctx,
@@ -245,8 +267,10 @@ pub fn paint_at(
     size_pt: f32,
     color: ui.Color,
     stroke_w: f32 = 0.0,
+    mirror: bool = false,
 ) {
     if !std.f32.is_finite(origin.x) || !std.f32.is_finite(origin.y) { return }
+    if !std.f32.is_finite(color.a) || !(color.a > 0.0) { return }
     let size = sanitize_size(size_pt)
     if !(size > 0.0) { return }
     let w = resolve_stroke_w(size, stroke_w)
@@ -256,6 +280,7 @@ pub fn paint_at(
         ox: origin.x
         oy: origin.y
         s: size / GRID
+        mirror
         st: ui.canvas.StrokeStyle { width: w, ink: color, caps: ui.CAP_ROUND }
     }
 
@@ -457,14 +482,17 @@ pub fn paint_into(
     size_pt: f32,
     color: ui.Color,
     stroke_w: f32 = 0.0,
+    mirror: bool = false,
 ) {
-    paint_at(mut c, icon, ui.canvas.Pt.new(0.0, 0.0), size_pt, color, stroke_w)
+    paint_at(mut c, icon, ui.canvas.Pt.new(0.0, 0.0), size_pt, color, stroke_w, mirror)
 }
 
 /// Emits a static, `View.memo`-compatible icon leaf sized `spec.size_pt × spec.size_pt`.
 ///
-/// Resolves ink via `spec.color ?? fallback_color`, marks the node `View.decorative` when
-/// `spec.label` is empty, and attaches `View.describe_label(spec.label)` when non-empty.
+/// Resolves ink via `spec.color ?? fallback_color`, auto-mirrors directional icons
+/// (`Icon.mirrors_in_rtl`) when `spec.auto_mirror && v.rtl()`, marks the node
+/// `View.decorative` when `spec.label` is empty, and exposes `Role.Image` via
+/// `View.describe_image(spec.label)` when non-empty.
 pub fn draw_spec<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -475,13 +503,14 @@ pub fn draw_spec<Msg>(
     let size = sanitize_size(spec.size_pt)
     let ink = spec.color ?? fallback_color
     let stroke_w = spec.stroke_w
+    let mirror = spec.auto_mirror && icon.mirrors_in_rtl() && v.rtl()
     v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
-        paint_into(mut c, icon, size, ink, stroke_w)
+        paint_into(mut c, icon, size, ink, stroke_w, mirror)
     }
     if spec.label.is_empty() {
         v.decorative()
     } else {
-        v.describe_label(spec.label)
+        v.describe_image(spec.label)
     }
 }
 

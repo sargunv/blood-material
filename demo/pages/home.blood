@@ -84,8 +84,8 @@ pub fn draw_page_home(
     ) { mut v, move fg =>
         let disp_role: material.typography.TypeRole = if is_compact { .HeadlineMedium } else { .DisplaySmall }
         let disp_st = v.style(ty.emphasized(disp_role).apply(ui.Style { color: .Some(fg) }))
-        let lead_st = v.style(ty.get(.BodyMedium).apply(ui.Style { color: .Some(fg.with_alpha(0.86)) }))
-        let overline_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(c.primary) }))
+        let lead_st = v.style(ty.get(.BodyMedium).apply(ui.Style { color: .Some(fg) }))
+        let overline_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(fg) }))
 
         v.row("hero_row", ui.Box { w: .Fill, gap: 24.0, align: .Center }) { mut v =>
             v.col("hero_copy", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
@@ -107,7 +107,7 @@ pub fn draw_page_home(
                         )
                         material.press_button(
                             mut v, "cta_theme", "Theme",
-                            material.ButtonStyle { variant: .Tonal, size: .Small, icon: .Some(.Tune), fill: true },
+                            material.ButtonStyle { variant: .Elevated, size: .Small, icon: .Some(.Tune), fill: true },
                             s.press, wrap_interact, .ToggleSettings,
                         )
                     }
@@ -120,7 +120,7 @@ pub fn draw_page_home(
                         )
                         material.press_button(
                             mut v, "cta_theme", "Customize Theme",
-                            material.ButtonStyle { variant: .Tonal, size: .Small, icon: .Some(.Tune) },
+                            material.ButtonStyle { variant: .Elevated, size: .Small, icon: .Some(.Tune) },
                             s.press, wrap_interact, .ToggleSettings,
                         )
                     }
@@ -128,21 +128,17 @@ pub fn draw_page_home(
             }
 
             if !is_compact {
-                let stage_st = v.style(sh.extra_large.apply(ui.Style {
-                    bg: .Some(c.surface.with_alpha(0.32))
-                    transition: mo.transition(.DefaultEffects)
-                }))
                 let morph_t = v.spring(
                     "home_hero_morph",
                     if s.morph_forward { 1.0 } else { 0.0 },
                     mo.token(.DefaultSpatial),
                 )
                 let rect = ui.Rect.new(18.0, 18.0, 124.0, 124.0)
-                let stroke_st = ui.canvas.StrokeStyle { ink: c.primary, width: 8.0, caps: ui.CAP_ROUND }
-                let core_st = ui.canvas.StrokeStyle { ink: fg.with_alpha(0.25), width: 22.0, caps: ui.CAP_ROUND }
+                let stroke_st = ui.canvas.StrokeStyle { ink: fg, width: 8.0, caps: ui.CAP_ROUND }
+                let core_st = ui.canvas.StrokeStyle { ink: fg.with_alpha(0.28), width: 22.0, caps: ui.CAP_ROUND }
                 material.surface.interactive_surface(
                     mut v, "hero_art",
-                    ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 160.0 }, style: stage_st },
+                    ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 160.0 } },
                     material.surface.SurfaceSpec {
                         color: .Some(c.surface.with_alpha(0.28))
                         content_color: .Some(fg)
@@ -150,7 +146,7 @@ pub fn draw_page_home(
                     },
                     s.press, wrap_interact, .NextShape,
                 ) { mut v, move _fg =>
-                    s.morph.emit(mut v, morph_t, rect, c.primary)
+                    s.morph.emit(mut v, morph_t, rect, fg)
                     v.canvas("hero_art_c", ui.Size.new(160.0, 160.0)) { mut ctx, _t =>
                         ctx.ring(ui.canvas.Pt.new(80.0, 80.0), 22.0, 0.0, 6.2831853, 1.0, core_st)
                         s.morph.stroke(mut ctx, morph_t, rect, stroke_st)

@@ -46,6 +46,53 @@ test "dynamic and custom theme layers wire seed color, variant, contrast, motion
     }
 }
 
+test "Theme.Baseline resolves standard and elevated contrast baseline schemes with chosen motion" {
+    let exp = material.motion.MotionScheme.expressive()
+    let std_m = material.motion.MotionScheme.standard()
+
+    provide { Theme.Baseline(.Dark, .Standard, exp) } {
+        assert Theme.colors() == material.color.ColorScheme.baseline_dark()
+        assert Theme.motion() == exp
+        assert Theme.shapes() == material.shape.Shapes.baseline()
+        assert Theme.typography() == material.typography.Typography.baseline()
+    }
+    provide { Theme.Baseline(.Light, .Standard, std_m) } {
+        assert Theme.colors() == material.color.ColorScheme.baseline_light()
+        assert Theme.motion() == std_m
+    }
+
+    let expected_med = material.color.ColorScheme.from_seed(
+        material.color.BASELINE_SEED, .Dark, .TonalSpot, .Medium,
+    )
+    provide { Theme.Baseline(.Dark, .Medium, exp) } {
+        assert Theme.colors() == expected_med
+        assert Theme.motion() == exp
+    }
+
+    let expected_high = material.color.ColorScheme.from_seed(
+        material.color.BASELINE_SEED, .Light, .TonalSpot, .High,
+    )
+    provide { Theme.Baseline(.Light, .High, std_m) } {
+        assert Theme.colors() == expected_high
+        assert Theme.motion() == std_m
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_baseline_theme_zero_alloc(
+    brightness: material.color.Brightness,
+    contrast: material.color.Contrast,
+    mo: material.motion.MotionScheme,
+) -> (ui.Color, motion.Spring, material.shape.Shape, material.typography.TextStyle) {
+    provide { Theme.Baseline(brightness, contrast, mo) } {
+        let c = Theme.colors()
+        let m = Theme.motion()
+        let s = Theme.shapes()
+        let t = Theme.typography()
+        (c.primary, m.fast_spatial, s.medium, t.label_large)
+    }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn read_theme_zero_alloc(
     scheme: material.color.ColorScheme,
@@ -62,7 +109,7 @@ priv fn read_theme_zero_alloc(
     }
 }
 
-test "Theme.Custom lookup performs zero heap allocations" {
+test "Theme.Custom and Theme.Baseline lookups perform zero heap allocations" {
     let scheme = material.color.ColorScheme.baseline_dark()
     let mo = material.motion.MotionScheme.expressive()
     let sh = material.shape.Shapes.baseline()
@@ -72,4 +119,16 @@ test "Theme.Custom lookup performs zero heap allocations" {
     assert sp == mo.fast_spatial
     assert med == sh.medium
     assert lbl == ty.label_large
+
+    let (b_pri, b_sp, b_med, b_lbl) = read_baseline_theme_zero_alloc(.Dark, .Standard, mo)
+    assert b_pri == scheme.primary
+    assert b_sp == mo.fast_spatial
+    assert b_med == sh.medium
+    assert b_lbl == ty.label_large
+
+    let hi_expected = material.color.ColorScheme.from_seed(
+        material.color.BASELINE_SEED, .Light, .TonalSpot, .High,
+    )
+    let (h_pri, _, _, _) = read_baseline_theme_zero_alloc(.Light, .High, mo)
+    assert h_pri == hi_expected.primary
 }
