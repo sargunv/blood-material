@@ -1,0 +1,198 @@
+/// Typography page: all 15 M3 type scale roles + Baseline vs Emphasized comparison + tabular mono.
+namespace material.demo
+
+@budget(max_heap_allocs: 0)
+priv fn face_name(face: u8) -> str {
+    if face == ui.FACE_LIGHT { "Light" }
+    else if face == ui.FACE_REGULAR { "Regular" }
+    else if face == ui.FACE_MEDIUM { "Medium" }
+    else if face == ui.FACE_SEMIBOLD { "Semibold" }
+    else if face == ui.FACE_BOLD { "Bold" }
+    else { "Mono" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn role_sample(role: material.typography.TypeRole, compact: bool) -> str {
+    if compact {
+        return match role {
+            .DisplayLarge => "Aa 57"
+            .DisplayMedium => "Aa 45"
+            .DisplaySmall => "Expressive"
+            .HeadlineLarge | .HeadlineMedium | .HeadlineSmall => "Material 3"
+            .TitleLarge | .TitleMedium | .TitleSmall => "Expressive UI"
+            .BodyLarge | .BodyMedium | .BodySmall => "Legible body copy for Blood UI."
+            .LabelLarge | .LabelMedium | .LabelSmall => "Action label"
+        }
+    }
+    match role {
+        .DisplayLarge => "Aa 57pt"
+        .DisplayMedium => "Expressive"
+        .DisplaySmall => "Material 3"
+        .HeadlineLarge => "Headline Large"
+        .HeadlineMedium => "Headline Medium"
+        .HeadlineSmall => "Headline Small"
+        .TitleLarge => "Title Large · Brand"
+        .TitleMedium => "Title Medium · Section"
+        .TitleSmall => "Title Small · Subtitle"
+        .BodyLarge => "Body Large — comfortable reading for long-form copy."
+        .BodyMedium => "Body Medium — default UI prose and card descriptions."
+        .BodySmall => "Body Small — captions, timestamps, and helper notes."
+        .LabelLarge => "Label Large · Primary Button"
+        .LabelMedium => "Label Medium · Nav Item"
+        .LabelSmall => "Label Small · Overline"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn role_key(role: material.typography.TypeRole) -> str {
+    match role {
+        .DisplayLarge => "tr_dl"
+        .DisplayMedium => "tr_dm"
+        .DisplaySmall => "tr_ds"
+        .HeadlineLarge => "tr_hl"
+        .HeadlineMedium => "tr_hm"
+        .HeadlineSmall => "tr_hs"
+        .TitleLarge => "tr_tl"
+        .TitleMedium => "tr_tm"
+        .TitleSmall => "tr_ts"
+        .BodyLarge => "tr_bl"
+        .BodyMedium => "tr_bm"
+        .BodySmall => "tr_bs"
+        .LabelLarge => "tr_ll"
+        .LabelMedium => "tr_lm"
+        .LabelSmall => "tr_ls"
+    }
+}
+
+pub fn draw_page_typography(s: Model, wc: material.layout.WidthClass, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let is_compact = wc is .Compact
+
+    draw_section_heading(
+        mut v, "typo_hdr",
+        "Typography Scale & Editorial Treatments",
+        "All 15 Material 3 type roles mapped to portable ui.Font faces with Baseline vs M3E Emphasized comparison and tabular numerals.",
+    )
+
+    // Filter + Tabular Mono demo card
+    material.surface.surface(
+        mut v, "typo_bar",
+        ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(14.0) },
+        material.surface.SurfaceSpec {
+            tonal: .Level1
+            shape: sh.large
+            border_w: 1.0
+            border: .Some(c.outline_variant)
+        },
+    ) { mut v, move fg =>
+        let num_st = v.style(ty.get(.HeadlineSmall).tabular_mono().apply(ui.Style { color: .Some(c.primary) }))
+        let cap_st = v.style(ty.get(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+        let filter_cols = [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]
+
+        v.col("tb_col", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            v.grid("tf_grid", ui.Box { w: .Fill, gap: 8.0 }, filter_cols) { mut v =>
+                material.press_toggle_button(
+                    mut v, "tf_both", if is_compact { "Both" } else { "Side-by-Side" },
+                    s.type_filter is .SideBySide,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetTypeFilter { filter: .SideBySide },
+                )
+                material.press_toggle_button(
+                    mut v, "tf_base", "Baseline",
+                    s.type_filter is .Baseline,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetTypeFilter { filter: .Baseline },
+                )
+                material.press_toggle_button(
+                    mut v, "tf_emp", "Emphasized",
+                    s.type_filter is .Emphasized,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetTypeFilter { filter: .Emphasized },
+                )
+            }
+            v.row("tab_row", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+                v.col("tab_txt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text_box("tab_lbl", "Portable Tabular Numerals (tabular_mono)", .Fill, .Hug, cap_st)
+                    v.text_box("tab_val", "${s.type_counter} pts", .Fill, .Hug, num_st)
+                }
+                material.press_button(
+                    mut v, "bump_cnt", "+137",
+                    material.ButtonStyle { variant: .Outlined, size: .ExtraSmall, icon: .Some(.Add) },
+                    s.press, wrap_interact, .BumpCounter,
+                )
+            }
+        }
+        let _ = fg
+    }
+
+    // All 15 M3 Type Scale Roles
+    let roles = material.typography.TypeRole.all()
+    let row_pad = s.density.adjust_pad(ui.Insets.xy(16.0, 12.0))
+    let spec = material.surface.SurfaceSpec {
+        tonal: .Level1
+        shape: sh.large
+        border_w: 1.0
+        border: .Some(c.outline_variant)
+    }
+    let meta_st = v.style(ty.get(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+    let tag_st = v.style(ty.emphasized(.LabelSmall).apply(ui.Style { color: .Some(c.primary) }))
+
+    v.col("type_list", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+        for role in roles {
+            let base = ty.get(role)
+            let emp = ty.emphasized(role)
+            let sample = role_sample(role, is_compact)
+            let sz_i = base.size_pt.to_u64()
+            let lh_i = base.line_height.to_u64()
+            let kind = if role.is_brand() { "Brand" } else { "Plain" }
+
+            material.surface.surface(
+                mut v, role_key(role),
+                ui.Box { w: .Fill, h: .Hug, pad: row_pad },
+                spec,
+            ) { mut v, move fg =>
+                let base_st = v.style(base.apply(ui.Style { color: .Some(fg) }))
+                let emp_st = v.style(emp.apply(ui.Style { color: .Some(fg) }))
+                let col_hdr_st = v.style(ty.get(.LabelSmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+
+                v.col("r_col", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    v.row("r_meta", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                        v.text_box("r_name", "${role.name()} · ${sz_i}/${lh_i} pt", .Fill, .Hug, meta_st)
+                        v.text_box("r_tag", "$kind · ${face_name(base.face)} / ${face_name(emp.face)}", .Hug, .Hug, tag_st)
+                    }
+                    match s.type_filter {
+                        .Baseline => {
+                            v.text_box("s_base", sample, .Fill, .Hug, base_st)
+                        }
+                        .Emphasized => {
+                            v.text_box("s_emp", sample, .Fill, .Hug, emp_st)
+                        }
+                        .SideBySide => {
+                            if is_compact {
+                                v.col("s_stack", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                                    v.text_box("lb_b", "Baseline (${face_name(base.face)})", .Fill, .Hug, col_hdr_st)
+                                    v.text_box("s_base", sample, .Fill, .Hug, base_st)
+                                    v.text_box("lb_e", "Emphasized (${face_name(emp.face)})", .Fill, .Hug, col_hdr_st)
+                                    v.text_box("s_emp", sample, .Fill, .Hug, emp_st)
+                                }
+                            } else {
+                                v.grid("s_pair", ui.Box { w: .Fill, gap: 16.0 }, FR_TRACKS[0u64..2u64]) { mut v =>
+                                    v.col("p_base", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                        v.text_box("lb_b", "Baseline · ${face_name(base.face)}", .Fill, .Hug, col_hdr_st)
+                                        v.text_box("s_base", sample, .Fill, .Hug, base_st)
+                                    }
+                                    v.col("p_emp", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                        v.text_box("lb_e", "Emphasized · ${face_name(emp.face)}", .Fill, .Hug, col_hdr_st)
+                                        v.text_box("s_emp", sample, .Fill, .Hug, emp_st)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

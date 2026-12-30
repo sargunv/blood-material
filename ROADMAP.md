@@ -26,15 +26,15 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 - [x] **Design Tokens & Theme Service (`material.Theme` via `service`/`provide`)** — [Design tokens](https://m3.material.io/foundations/design-tokens/overview) · [Applying M3 Expressive](https://m3.material.io/foundations/usability/applying-m3-expressive)
 - [x] **Color System (HCT, Tonal Palettes, 40+ Roles, Baseline & Contrast)** — [Color system](https://m3.material.io/styles/color/system/overview) · [Color roles](https://m3.material.io/styles/color/roles) · [Baseline scheme](https://m3.material.io/styles/color/static/baseline) · [Contrast](https://m3.material.io/foundations/designing/color-contrast)
 - [x] **Dynamic Color Schemes (TonalSpot, Expressive, Vibrant, Fidelity, Neutral)** — [Dynamic color](https://m3.material.io/styles/color/dynamic/choosing-a-source) · [Choosing a scheme](https://m3.material.io/styles/color/choosing-a-scheme)
-- [ ] **Typography Scale & Editorial Treatments** — [Typography overview](https://m3.material.io/styles/typography/overview) · [Type scale tokens](https://m3.material.io/styles/typography/type-scale-tokens) · [Editorial treatments](https://m3.material.io/styles/typography/editorial-treatments)
+- [x] **Typography Scale & Editorial Treatments** — [Typography overview](https://m3.material.io/styles/typography/overview) · [Type scale tokens](https://m3.material.io/styles/typography/type-scale-tokens) · [Editorial treatments](https://m3.material.io/styles/typography/editorial-treatments)
 - [x] **Shape Scale & Corner Radius Tokens** — [Shape overview](https://m3.material.io/styles/shape/overview-principles) · [Corner radius scale](https://m3.material.io/styles/shape/corner-radius-scale)
 - [ ] **Expressive Shape Library & Morphing (`RoundedPolygon`, `Morph`, 35 Material Shapes)** *(core `RoundedPolygon`, `Morph`, portable tessellator & 13/35 curated presets implemented)* — [Shape morph](https://m3.material.io/styles/shape/shape-morph)
 - [x] **Motion Physics (`MotionScheme` Expressive & Standard Spatial/Effects Springs)** — [Motion overview](https://m3.material.io/styles/motion/overview/how-it-works) · [Motion specs](https://m3.material.io/styles/motion/overview/specs) · [Transition patterns](https://m3.material.io/styles/motion/transitions/transition-patterns)
-- [ ] **Elevation & Tonal Surfaces** — [Elevation overview](https://m3.material.io/styles/elevation/overview) · [Elevation tokens](https://m3.material.io/styles/elevation/tokens)
-- [ ] **Interaction States, State Layers & Ripples** — [States overview](https://m3.material.io/foundations/interaction/states/overview) · [State layers](https://m3.material.io/foundations/interaction/states/state-layers)
-- [ ] **Icons Integration** — [Icons overview](https://m3.material.io/styles/icons/overview) · [Applying icons](https://m3.material.io/styles/icons/applying-icons)
-- [ ] **Adaptive Layout, Breakpoints, Density & RTL** — [Layout overview](https://m3.material.io/foundations/layout/layout-overview/overview) · [Breakpoints](https://m3.material.io/foundations/layout/breakpoints/overview) · [Density](https://m3.material.io/foundations/layout/grids-spacing/density) · [RTL](https://m3.material.io/foundations/layout/bidirectionality-rtl)
-- [ ] **Scaffold & Canonical Layouts** — [Scaffold](https://m3.material.io/foundations/layout/scaffold/overview) · [Canonical layouts](https://m3.material.io/foundations/layout/canonical-examples/overview)
+- [x] **Elevation & Tonal Surfaces** — [Elevation overview](https://m3.material.io/styles/elevation/overview) · [Elevation tokens](https://m3.material.io/styles/elevation/tokens)
+- [x] **Interaction States, State Layers & Ripples** — [States overview](https://m3.material.io/foundations/interaction/states/overview) · [State layers](https://m3.material.io/foundations/interaction/states/state-layers)
+- [x] **Icons Integration** — [Icons overview](https://m3.material.io/styles/icons/overview) · [Applying icons](https://m3.material.io/styles/icons/applying-icons)
+- [x] **Adaptive Layout, Breakpoints, Density & RTL** — [Layout overview](https://m3.material.io/foundations/layout/layout-overview/overview) · [Breakpoints](https://m3.material.io/foundations/layout/breakpoints/overview) · [Density](https://m3.material.io/foundations/layout/grids-spacing/density) · [RTL](https://m3.material.io/foundations/layout/bidirectionality-rtl)
+- [x] **Scaffold & Canonical Layouts** — [Scaffold](https://m3.material.io/foundations/layout/scaffold/overview) · [Canonical layouts](https://m3.material.io/foundations/layout/canonical-examples/overview)
 - [ ] **Accessibility & Assistive Technology** — [Assistive technology](https://m3.material.io/foundations/overview/assistive-technology)
 
 ## Components
@@ -94,6 +94,6 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 
 - [x] **Workspace Stub & Wasm Demo Harness (`ui.web`)**
 - [x] **GitHub Actions CI & GitHub Pages Deployment**
-- [ ] **Interactive M3E Component Gallery (Theme/Seed Picker, Motion Toggle, Contrast Toggle)**
+- [x] **Interactive M3E Component Gallery (Theme/Seed Picker, Motion Toggle, Contrast Toggle)**
 - [ ] **Headless Unit, Focus, Accessibility & Zero-Alloc Test Suite**
 - [ ] **Multi-target Verification (Wasm, macOS Metal, Linux wgpu, Windows D3D12, Android Vulkan, iOS Metal)**

@@ -1,15 +1,20 @@
 namespace material.button_tests
 
 @derive(Copy, Eq)
-enum Msg {
+enum Action {
     Click { tag: u64 }
     Toggle { tag: u64 }
     Disabled
-    Press { ev: material.PressEvent }
 }
 
-fn wrap_press(ev: material.PressEvent) -> Msg {
-    .Press { ev }
+@derive(Copy, Eq)
+enum Msg {
+    Direct(Action)
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
 }
 
 @derive(Copy)
@@ -20,7 +25,7 @@ struct Harness {
     clicks: u64 = 0
     last_tag: u64 = 0
     disabled_hits: u64 = 0
-    press: material.Press = material.Press {}
+    press: material.surface.Press = material.surface.Press {}
 }
 
 fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
@@ -35,56 +40,84 @@ priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Th
     let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
     v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_st }) { mut v =>
         v.row("variants", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            material.filled_button(mut v, "filled", "Filled", .Click { tag: 1 })
-            material.tonal_button(mut v, "tonal", "Tonal", .Click { tag: 2 })
-            material.elevated_button(mut v, "elevated", "Elevated", .Click { tag: 3 })
-            material.outlined_button(mut v, "outlined", "Outlined", .Click { tag: 4 })
-            material.text_button(mut v, "text", "Text", .Click { tag: 5 })
+            material.filled_button(mut v, "filled", "Filled", .Direct(.Click { tag: 1 }))
+            material.tonal_button(mut v, "tonal", "Tonal", .Direct(.Click { tag: 2 }))
+            material.elevated_button(mut v, "elevated", "Elevated", .Direct(.Click { tag: 3 }))
+            material.outlined_button(mut v, "outlined", "Outlined", .Direct(.Click { tag: 4 }))
+            material.text_button(mut v, "text", "Text", .Direct(.Click { tag: 5 }))
             material.button(
                 mut v, "dis_filled", "Disabled",
                 material.ButtonStyle { variant: .Filled, disabled: true },
-                .Disabled,
+                .Direct(.Disabled),
             )
             material.button(
                 mut v, "dis_outlined", "Locked",
                 material.ButtonStyle { variant: .Outlined, disabled: true },
-                .Disabled,
+                .Direct(.Disabled),
             )
         }
         v.row("sizes", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            material.button(mut v, "xs", "XS", material.ButtonStyle { size: .ExtraSmall }, .Click { tag: 10 })
-            material.button(mut v, "sm", "Small", material.ButtonStyle { size: .Small }, .Click { tag: 11 })
-            material.button(mut v, "md", "Medium", material.ButtonStyle { size: .Medium }, .Click { tag: 12 })
-            material.button(mut v, "lg", "Large", material.ButtonStyle { size: .Large }, .Click { tag: 13 })
-            material.button(mut v, "xl", "XL", material.ButtonStyle { size: .ExtraLarge }, .Click { tag: 14 })
+            material.button(mut v, "xs", "XS", material.ButtonStyle { size: .ExtraSmall }, .Direct(.Click { tag: 10 }))
+            material.button(mut v, "sm", "Small", material.ButtonStyle { size: .Small }, .Direct(.Click { tag: 11 }))
+            material.button(mut v, "md", "Medium", material.ButtonStyle { size: .Medium }, .Direct(.Click { tag: 12 }))
+            material.button(mut v, "lg", "Large", material.ButtonStyle { size: .Large }, .Direct(.Click { tag: 13 }))
+            material.button(mut v, "xl", "XL", material.ButtonStyle { size: .ExtraLarge }, .Direct(.Click { tag: 14 }))
         }
         v.row("toggles", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             material.toggle_button(
                 mut v, "tg_round", "Round toggle", s.checked_round,
                 material.ToggleButtonStyle { variant: .Filled, shape: .Round },
-                .Toggle { tag: 1 },
+                .Direct(.Toggle { tag: 1 }),
             )
             material.toggle_button(
                 mut v, "tg_square", "Square toggle", s.checked_square,
                 material.ToggleButtonStyle { variant: .Outlined, shape: .Square },
-                .Toggle { tag: 2 },
+                .Direct(.Toggle { tag: 2 }),
             )
             material.toggle_button(
                 mut v, "tg_dis", "Off locked", true,
                 material.ToggleButtonStyle { variant: .Tonal, disabled: true },
-                .Disabled,
+                .Direct(.Disabled),
             )
         }
         v.row("pressable", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             material.press_button(
                 mut v, "pb_round", "Press me",
                 material.ButtonStyle { variant: .Filled, size: .Medium, shape: .Round },
-                s.press, wrap_press, .Click { tag: 20 },
+                s.press, wrap_interact, .Click { tag: 20 },
             )
             material.press_toggle_button(
                 mut v, "pt_tonal", "Morph toggle", s.checked_round,
                 material.ToggleButtonStyle { variant: .Tonal, size: .Small, shape: .Round },
-                s.press, wrap_press, .Toggle { tag: 1 },
+                s.press, wrap_interact, .Toggle { tag: 1 },
+            )
+            material.press_button(
+                mut v, "pb_icon", "Favorite",
+                material.ButtonStyle {
+                    variant: .Tonal
+                    size: .Small
+                    icon: .Some(.Favorite)
+                },
+                s.press, wrap_interact, .Click { tag: 21 },
+            )
+            material.press_button(
+                mut v, "pb_icon_only", "Settings",
+                material.ButtonStyle {
+                    variant: .Outlined
+                    size: .Small
+                    icon: .Some(.Tune)
+                    icon_only: true
+                },
+                s.press, wrap_interact, .Click { tag: 22 },
+            )
+            material.button(
+                mut v, "stateless_icon", "Add item",
+                material.ButtonStyle {
+                    variant: .Elevated
+                    size: .Small
+                    icon: .Some(.Add)
+                },
+                .Direct(.Click { tag: 23 }),
             )
         }
     }
@@ -98,19 +131,13 @@ priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg {
-        .Press { ev } => {
-            s.press.apply(ev)
-            return move cmds
-        }
+priv fn apply_action(mut s: Harness, action: Action) {
+    match action {
         .Click { tag } => {
-            s.press.release()
             s.clicks += 1
             s.last_tag = tag
         }
         .Toggle { tag } => {
-            s.press.release()
             if tag == 1 { s.checked_round = !s.checked_round }
             if tag == 2 { s.checked_square = !s.checked_square }
         }
@@ -118,15 +145,32 @@ priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui
             s.disabled_hits += 1
         }
     }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(action) => apply_action(mut s, action)
+        .Interact(pa) => {
+            if s.press.route(move pa) is .Some(action) {
+                apply_action(mut s, action)
+            }
+        }
+    }
     move cmds
 }
 
-test "M3E button size metrics and resting/toggle corner radii match spec" {
+test "M3E button size metrics, typography roles, and resting/toggle corner radii match spec" {
     assert material.ButtonSize.ExtraSmall.metrics().height == 32.0
     assert material.ButtonSize.Small.metrics().height == 40.0
     assert material.ButtonSize.Medium.metrics().height == 56.0
     assert material.ButtonSize.Large.metrics().height == 96.0
     assert material.ButtonSize.ExtraLarge.metrics().height == 136.0
+
+    assert material.ButtonSize.ExtraSmall.type_role() == .LabelLarge
+    assert material.ButtonSize.Small.type_role() == .LabelLarge
+    assert material.ButtonSize.Medium.type_role() == .TitleMedium
+    assert material.ButtonSize.Large.type_role() == .HeadlineSmall
+    assert material.ButtonSize.ExtraLarge.type_role() == .HeadlineLarge
 
     assert material.ButtonSize.Small.resting_radius(.Round) == 20.0
     assert material.ButtonSize.Small.resting_radius(.Square) == 12.0
@@ -149,11 +193,11 @@ test "M3E button size metrics and resting/toggle corner radii match spec" {
     assert material.ButtonSize.Small.toggle_radius(.Square, true) == 20.0
 }
 
-test "all 5 variants and 5 sizes lay out cleanly with zero lint findings in dark and light themes" {
+test "all 5 variants, 5 sizes, and icon buttons lay out cleanly with zero lint findings in dark and light themes" {
     let polarities = [true, false]
     for dark in polarities {
         let s = Harness { dark }
-        let w = ui.Scene.open<Msg>(256, 1100.0, 520.0)
+        let w = ui.Scene.open<Msg>(512, 1100.0, 520.0)
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
@@ -173,6 +217,18 @@ test "all 5 variants and 5 sizes lay out cleanly with zero lint findings in dark
         let .Some(r_xl) = rect_of(w.slab.shown, sizes.child("xl")) else { assert false; return }
         assert r_xs.h == 32.0 && r_sm.h == 40.0 && r_md.h == 56.0 && r_lg.h == 96.0 && r_xl.h == 136.0
         assert r_xs.w >= 32.0 && r_sm.w >= 40.0 && r_md.w >= 56.0 && r_lg.w >= 96.0 && r_xl.w >= 136.0
+
+        // Icon-only button is square (40x40) with accessible label preserved.
+        let pressable = root.child("pressable")
+        let icon_only_id = pressable.child("pb_icon_only")
+        let .Some(io_r) = rect_of(w.slab.shown, icon_only_id) else { assert false; return }
+        assert io_r.w == 40.0 && io_r.h == 40.0
+        assert w.a11y.speak(icon_only_id) == "Settings, button"
+
+        // Leading-icon buttons emit strokes and stay wider than height.
+        let .Some(ic_r) = rect_of(w.slab.shown, pressable.child("pb_icon")) else { assert false; return }
+        assert ic_r.h == 40.0 && ic_r.w > 40.0
+        assert w.slab.v.decl.strokes.len() > 0u64
 
         let scheme = if dark {
             material.color.ColorScheme.baseline_dark()
@@ -202,7 +258,7 @@ test "all 5 variants and 5 sizes lay out cleanly with zero lint findings in dark
 
 test "toggle buttons morph radius and expose Switch role with CHECKED flag; disabled drops routes" {
     let s = Harness {}
-    let w = ui.Scene.open<Msg>(256, 1100.0, 520.0)
+    let w = ui.Scene.open<Msg>(512, 1100.0, 520.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
@@ -263,9 +319,9 @@ test "toggle buttons morph radius and expose Switch role with CHECKED flag; disa
     assert (tdis_sem.flags & ui.CHECKED) != 0u8
 }
 
-test "press_button morphs corner radius on press, emits clipped circular ripple, and cancels cleanly outside bounds" {
+test "press_button morphs corner radius on press, emits clipped circular ripple, and auto-releases via Press.route" {
     let s = Harness {}
-    let w = ui.Scene.open<Msg>(256, 1100.0, 520.0)
+    let w = ui.Scene.open<Msg>(512, 1100.0, 520.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
@@ -284,8 +340,13 @@ test "press_button morphs corner radius on press, emits clipped circular ripple,
     w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
     assert s.press.is_pressed(pb_id)
     assert s.press.has_ripple(pb_id)
-    // Commit down frame to start tracks, then advance clock 32ms (mid-flight) and 600ms (settled).
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    // While pressed, interactive_surface sets hover_bg/pressed_bg to base bg (no double-stack).
+    let .Some(pb_down) = w.slab.shown.find(pb_id) else { assert false; return }
+    let scheme = material.color.ColorScheme.baseline_dark()
+    assert w.slab.shown.style[pb_down].hover_bg == .Some(scheme.primary)
+    assert w.slab.shown.style[pb_down].pressed_bg == .Some(scheme.primary)
+
     w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     let .Some(pb_mid) = w.slab.shown.find(pb_id) else { assert false; return }
@@ -303,19 +364,20 @@ test "press_button morphs corner radius on press, emits clipped circular ripple,
     assert !s.press.is_pressed(pb_id)
     assert s.clicks == 0
 
-    // Pointer down then up INSIDE button fires click and releases press.
+    // Pointer down then up INSIDE button fires click and auto-releases press via Press.route.
     w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
     assert s.press.is_pressed(pb_id)
     w.input_with(mut s, .Up { x: cx, y: cy }, draw_harness, on_harness)
     assert !s.press.is_pressed(pb_id)
     assert s.clicks == 1 && s.last_tag == 20
 
-    // Keyboard / a11y Activate also works on press_button.
+    // Keyboard / a11y Activate works on press_button and icon buttons.
     w.input_with(mut s, .Activate { id: pb_id }, draw_harness, on_harness)
     assert s.clicks == 2 && s.last_tag == 20
-
-    // Pressable buttons leave pressed_bg unset (single 10% ripple state layer, no double-stack).
-    assert w.slab.shown.style[pb_ix0].pressed_bg is .None
+    w.input_with(mut s, .Activate { id: ui.key("root").child("pressable").child("pb_icon") }, draw_harness, on_harness)
+    assert s.clicks == 3 && s.last_tag == 21
+    w.input_with(mut s, .Activate { id: ui.key("root").child("pressable").child("pb_icon_only") }, draw_harness, on_harness)
+    assert s.clicks == 4 && s.last_tag == 22
 
     // Clicking within 1pt of the right/bottom edge clamps the ripple origin cleanly inside
     // the button with zero strict layout lint findings.
@@ -331,52 +393,63 @@ test "press_button morphs corner radius on press, emits clipped circular ripple,
     assert edge_findings.len() == 0
 }
 
-priv fn draw_custom_shapes(s: Harness, mut v: ui.View<Msg>) {
+priv fn draw_custom_theme(s: Harness, mut v: ui.View<Msg>) {
     let custom_shapes = material.shape.Shapes {
         small: material.shape.Shape.rounded(4.0)
         medium: material.shape.Shape.rounded(6.0)
         ..material.shape.Shapes.baseline()
     }
+    let custom_ty = material.typography.Typography {
+        label_large: material.typography.TextStyle.new(15.0, 22.0, 0.1, ui.FACE_BOLD)
+        ..material.typography.Typography.baseline()
+    }
     let scheme = material.color.ColorScheme.baseline_dark()
     let mo = material.motion.MotionScheme.expressive()
-    provide { material.Theme.Custom(scheme, mo, custom_shapes) } {
+    provide { material.Theme.Custom(scheme, mo, custom_shapes, custom_ty) } {
         v.row("custom", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             material.press_button(
                 mut v, "sq", "Square",
                 material.ButtonStyle { variant: .Filled, size: .Small, shape: .Square },
-                s.press, wrap_press, .Click { tag: 1 },
+                s.press, wrap_interact, .Click { tag: 1 },
+            )
+            material.button(
+                mut v, "st", "Styled",
+                material.ButtonStyle { variant: .Tonal, size: .Small },
+                .Direct(.Click { tag: 2 }),
             )
         }
     }
 }
 
-test "buttons resolve resting and pressed corner radii through Theme.shapes()" {
+test "buttons resolve shapes via Theme.shapes() and fonts via Theme.typography()" {
     let s = Harness {}
-    let w = ui.Scene.open<Msg>(64, 400.0, 120.0)
+    let w = ui.Scene.open<Msg>(128, 420.0, 120.0)
     let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_shapes)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme)
 
     let sq_id = ui.key("custom").child("sq")
+    let st_id = ui.key("custom").child("st")
     let .Some(ix0) = w.slab.shown.find(sq_id) else { assert false; return }
-    // Custom Theme.shapes().medium (6.0) overrides baseline Square radius (12.0).
     assert w.slab.shown.style[ix0].radius == 6.0
 
+    let .Some(st_ix) = w.slab.shown.find(st_id) else { assert false; return }
+    assert w.slab.shown.style[st_ix].font.size_pt == 15.0
+    assert w.slab.shown.style[st_ix].font.face == ui.FACE_BOLD
+
     let r = w.slab.shown.presented[ix0]
-    w.input_with(mut s, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw_custom_shapes, on_harness)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_shapes)
-    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_custom_shapes, on_harness)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_shapes)
+    w.input_with(mut s, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw_custom_theme, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme)
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_custom_theme, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme)
     let .Some(ix1) = w.slab.shown.find(sq_id) else { assert false; return }
-    // Custom Theme.shapes().small (4.0) overrides baseline pressed radius (8.0).
     assert std.f32.abs(w.slab.shown.style[ix1].radius - 4.0) < 0.05
 }
 
 test "warm-frame button draw allocates zero heap memory" {
     let s = Harness {}
-    let w = ui.Scene.open<Msg>(256, 1100.0, 520.0)
+    let w = ui.Scene.open<Msg>(512, 1100.0, 520.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
-    // Warm up a second frame so all slab/decl/text buffers have capacity.
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
     let before = std.perf.heap_allocs()

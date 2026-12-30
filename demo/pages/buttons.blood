@@ -1,0 +1,247 @@
+/// Buttons page: all 5 M3E variants, 4 toggles, 5 XS-XL sizes, leading icons, icon-only, and disabled.
+namespace material.demo
+
+pub fn draw_page_buttons(
+    s: Model,
+    wc: material.layout.WidthClass,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let is_compact = wc is .Compact
+    let is_square = s.button_shape is .Square
+
+    let card_spec = material.surface.SurfaceSpec {
+        tonal: .Level0
+        shape: sh.extra_large
+        border_w: 1.0
+        border: .Some(c.outline_variant)
+    }
+    let card_pad = s.density.adjust_pad(ui.Insets.all(18.0))
+    let card_title_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(c.on_surface) }))
+    let card_sub_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+
+    // Header + Shape Switch & Tap Counter
+    v.row("btn_top_bar", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+        draw_section_heading(
+            mut v, "btn_hdr",
+            "Material 3 Expressive Buttons",
+            "Typography, tonal elevation, ContentColor, ripples & icons.",
+        )
+        v.row("btn_top_r", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            draw_pill_badge(mut v, "tap_pill", "Taps: ${s.tap_count}", c.tertiary_container, c.on_tertiary_container)
+            material.press_toggle_button(
+                mut v, "shape_mode",
+                if is_square { "Square" } else { "Round" },
+                is_square,
+                material.ToggleButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape },
+                s.press, wrap_interact, .ToggleButtonShape,
+            )
+        }
+    }
+
+    // 1. Standard Variants & Disabled States
+    material.surface.surface(mut v, "variants_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("vc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            v.text_box("t", "Standard Variants & Disabled", .Fill, .Hug, card_title_st)
+            v.text_box("s", "Press any enabled button for springy corner morphing and a clipped circular ripple.", .Fill, .Hug, card_sub_st)
+            let var_n: u64 = if is_compact { 2u64 } else { 4u64 }
+            v.grid("variants_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..var_n]) { mut v =>
+                material.press_button(
+                    mut v, "btn_filled", "Filled",
+                    material.ButtonStyle { variant: .Filled, size: .Small, shape: s.button_shape, fill: true },
+                    s.press, wrap_interact, .TapButton { tag: 1 },
+                )
+                material.press_button(
+                    mut v, "btn_tonal", "Tonal",
+                    material.ButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape, fill: true },
+                    s.press, wrap_interact, .TapButton { tag: 2 },
+                )
+                material.press_button(
+                    mut v, "btn_elevated", "Elevated",
+                    material.ButtonStyle { variant: .Elevated, size: .Small, shape: s.button_shape, fill: true },
+                    s.press, wrap_interact, .TapButton { tag: 3 },
+                )
+                material.press_button(
+                    mut v, "btn_outlined", "Outlined",
+                    material.ButtonStyle { variant: .Outlined, size: .Small, shape: s.button_shape, fill: true },
+                    s.press, wrap_interact, .TapButton { tag: 4 },
+                )
+                material.press_button(
+                    mut v, "btn_text", "Text",
+                    material.ButtonStyle { variant: .Text, size: .Small, shape: s.button_shape, fill: true },
+                    s.press, wrap_interact, .TapButton { tag: 5 },
+                )
+                material.button(
+                    mut v, "btn_dis_filled", "Disabled",
+                    material.ButtonStyle { variant: .Filled, size: .Small, shape: s.button_shape, disabled: true, fill: true },
+                    .Direct(.TapButton { tag: 99 }),
+                )
+                material.button(
+                    mut v, "btn_dis_outlined", "Locked",
+                    material.ButtonStyle { variant: .Outlined, size: .Small, shape: s.button_shape, disabled: true, fill: true },
+                    .Direct(.TapButton { tag: 99 }),
+                )
+            }
+        }
+    }
+
+    // 2. Leading Icons & Icon-Only Buttons
+    material.surface.surface(mut v, "icons_btn_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("ibc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            v.text_box("t", "Buttons with Leading Icons & Icon-Only", .Fill, .Hug, card_title_st)
+            v.text_box("s", "Automatic ambient ContentColor tints Material Symbols to match every variant and toggle state.", .Fill, .Hug, card_sub_st)
+            let ib_n: u64 = if is_compact { 2u64 } else { 4u64 }
+            v.grid("icon_btn_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..ib_n]) { mut v =>
+                material.press_button(
+                    mut v, "ib_create", "Create",
+                    material.ButtonStyle { variant: .Filled, size: .Small, shape: s.button_shape, icon: .Some(.Add), fill: true },
+                    s.press, wrap_interact, .TapButton { tag: 20 },
+                )
+                material.press_button(
+                    mut v, "ib_fav", "Favorite",
+                    material.ButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape, icon: .Some(.Favorite), fill: true },
+                    s.press, wrap_interact, .TapButton { tag: 21 },
+                )
+                material.press_button(
+                    mut v, "ib_spark", "Expressive",
+                    material.ButtonStyle { variant: .Elevated, size: .Small, shape: s.button_shape, icon: .Some(.Sparkles), fill: true },
+                    s.press, wrap_interact, .TapButton { tag: 22 },
+                )
+                material.press_button(
+                    mut v, "ib_search", "Search",
+                    material.ButtonStyle { variant: .Outlined, size: .Small, shape: s.button_shape, icon: .Some(.Search), fill: true },
+                    s.press, wrap_interact, .TapButton { tag: 23 },
+                )
+            }
+            v.row("icon_only_row", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                material.press_button(
+                    mut v, "io_add", "Add",
+                    material.ButtonStyle { variant: .Filled, size: .Small, shape: s.button_shape, icon: .Some(.Add), icon_only: true },
+                    s.press, wrap_interact, .TapButton { tag: 30 },
+                )
+                material.press_button(
+                    mut v, "io_star", "Star",
+                    material.ButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape, icon: .Some(.Star), icon_only: true },
+                    s.press, wrap_interact, .TapButton { tag: 31 },
+                )
+                material.press_button(
+                    mut v, "io_tune", "Tune",
+                    material.ButtonStyle { variant: .Elevated, size: .Small, shape: s.button_shape, icon: .Some(.Tune), icon_only: true },
+                    s.press, wrap_interact, .TapButton { tag: 32 },
+                )
+                material.press_button(
+                    mut v, "io_info", "Info",
+                    material.ButtonStyle { variant: .Outlined, size: .Small, shape: s.button_shape, icon: .Some(.Info), icon_only: true },
+                    s.press, wrap_interact, .TapButton { tag: 33 },
+                )
+                material.press_button(
+                    mut v, "io_refresh", "Refresh",
+                    material.ButtonStyle { variant: .Text, size: .Small, shape: s.button_shape, icon: .Some(.Refresh), icon_only: true },
+                    s.press, wrap_interact, .TapButton { tag: 34 },
+                )
+            }
+        }
+    }
+
+    // 3. Toggle Buttons (Round <-> Square morph on selection)
+    material.surface.surface(mut v, "toggles_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("tc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            v.text_box("t", "Toggle Buttons (4 M3E Variants)", .Fill, .Hug, card_title_st)
+            v.text_box("s", "Checked toggles morph container corners between Round and Square via FastSpatial springs.", .Fill, .Hug, card_sub_st)
+            let tg_n: u64 = if is_compact { 2u64 } else { 4u64 }
+            v.grid("toggles_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..tg_n]) { mut v =>
+                material.press_toggle_button(
+                    mut v, "tg_filled", "Filled", s.toggles[0],
+                    material.ToggleButtonStyle { variant: .Filled, size: .Small, shape: s.button_shape, icon: .Some(.Check), fill: true },
+                    s.press, wrap_interact, .ToggleButtonDemo { index: 0 },
+                )
+                material.press_toggle_button(
+                    mut v, "tg_tonal", "Tonal", s.toggles[1],
+                    material.ToggleButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape, icon: .Some(.Star), fill: true },
+                    s.press, wrap_interact, .ToggleButtonDemo { index: 1 },
+                )
+                material.press_toggle_button(
+                    mut v, "tg_elevated", "Elevated", s.toggles[2],
+                    material.ToggleButtonStyle { variant: .Elevated, size: .Small, shape: s.button_shape, icon: .Some(.Favorite), fill: true },
+                    s.press, wrap_interact, .ToggleButtonDemo { index: 2 },
+                )
+                material.press_toggle_button(
+                    mut v, "tg_outlined", "Outlined", s.toggles[3],
+                    material.ToggleButtonStyle { variant: .Outlined, size: .Small, shape: s.button_shape, icon: .Some(.Sparkles), fill: true },
+                    s.press, wrap_interact, .ToggleButtonDemo { index: 3 },
+                )
+            }
+        }
+    }
+
+    // 4. 5-Tier M3E Size Scale (XS 32 .. XL 136 pt)
+    material.surface.surface(mut v, "sizes_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("szc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            v.text_box("t", "5-Tier M3E Size Scale", .Fill, .Hug, card_title_st)
+            v.text_box("s", "ExtraSmall (32 pt), Small (40 pt), Medium (56 pt), Large (96 pt), and ExtraLarge (136 pt).", .Fill, .Hug, card_sub_st)
+            if is_compact {
+                v.col("sz_stack", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { mut v =>
+                    v.row("sz_r1", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        material.press_button(
+                            mut v, "sz_xs", "XS",
+                            material.ButtonStyle { variant: .Tonal, size: .ExtraSmall, shape: s.button_shape },
+                            s.press, wrap_interact, .TapButton { tag: 40 },
+                        )
+                        material.press_button(
+                            mut v, "sz_sm", "Small",
+                            material.ButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape },
+                            s.press, wrap_interact, .TapButton { tag: 41 },
+                        )
+                        material.press_button(
+                            mut v, "sz_md", "Medium",
+                            material.ButtonStyle { variant: .Filled, size: .Medium, shape: s.button_shape },
+                            s.press, wrap_interact, .TapButton { tag: 42 },
+                        )
+                    }
+                    material.press_button(
+                        mut v, "sz_lg", "Large",
+                        material.ButtonStyle { variant: .Filled, size: .Large, shape: s.button_shape, icon: .Some(.Sparkles) },
+                        s.press, wrap_interact, .TapButton { tag: 43 },
+                    )
+                    material.press_button(
+                        mut v, "sz_xl", "XL",
+                        material.ButtonStyle { variant: .Tonal, size: .ExtraLarge, shape: s.button_shape, icon: .Some(.Buttons) },
+                        s.press, wrap_interact, .TapButton { tag: 44 },
+                    )
+                }
+            } else {
+                v.row("sz_row_1", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                    material.press_button(
+                        mut v, "sz_xs", "XS",
+                        material.ButtonStyle { variant: .Tonal, size: .ExtraSmall, shape: s.button_shape },
+                        s.press, wrap_interact, .TapButton { tag: 40 },
+                    )
+                    material.press_button(
+                        mut v, "sz_sm", "Small",
+                        material.ButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape },
+                        s.press, wrap_interact, .TapButton { tag: 41 },
+                    )
+                    material.press_button(
+                        mut v, "sz_md", "Medium",
+                        material.ButtonStyle { variant: .Filled, size: .Medium, shape: s.button_shape, icon: .Some(.Add) },
+                        s.press, wrap_interact, .TapButton { tag: 42 },
+                    )
+                    material.press_button(
+                        mut v, "sz_lg", "Large",
+                        material.ButtonStyle { variant: .Filled, size: .Large, shape: s.button_shape, icon: .Some(.Sparkles) },
+                        s.press, wrap_interact, .TapButton { tag: 43 },
+                    )
+                }
+                v.row("sz_row_2", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                    material.press_button(
+                        mut v, "sz_xl", "Extra Large",
+                        material.ButtonStyle { variant: .Tonal, size: .ExtraLarge, shape: s.button_shape, icon: .Some(.Buttons) },
+                        s.press, wrap_interact, .TapButton { tag: 44 },
+                    )
+                }
+            }
+        }
+    }
+}

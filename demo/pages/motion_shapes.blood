@@ -1,0 +1,249 @@
+/// Motion & Shapes page: spring physics playground, morphing Material Shapes stage, and corner scale.
+namespace material.demo
+
+priv fn draw_spring_track(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    token: material.motion.SpringRole,
+    active: bool,
+    bar_color: ui.Color,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let ty = material.Theme.typography()
+    let progress = v.spring(key, if active { 1.0 } else { 0.0 }, mo.token(token))
+    let clamped = std.num.clamp<f32>(progress, 0.0, 1.15)
+    let left_pad = std.num.clamp<f32>(clamped * 140.0, 0.0, 160.0)
+
+    let lbl_st = v.style(ty.get(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+    let track_st = v.style(ui.Style {
+        bg: .Some(c.surface_container_highest)
+        corners: .Capsule
+        pad: ui.Insets { left: left_pad, top: 3.0, right: 0.0, bottom: 3.0 }
+        clip_children: true
+    })
+    let dot_st = v.style(ui.Style {
+        bg: .Some(bar_color)
+        corners: .Capsule
+    })
+    v.col(key, ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        v.text_box("lbl", label, .Fill, .Hug, lbl_st)
+        v.row("trk", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, style: track_st }) { mut v =>
+            v.decorative()
+            v.rect("knob", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 16.0 }, style: dot_st })
+        }
+    }
+}
+
+priv fn draw_corner_card(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    sub: str,
+    shape: material.shape.Shape,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let spec = material.surface.SurfaceSpec {
+        color: .Some(c.secondary_container)
+        shape
+    }
+    material.surface.surface(
+        mut v, key,
+        ui.Box { w: .Fill, h: .Fixed { pt: 76.0 }, pad: ui.Insets.all(12.0) },
+        spec,
+    ) { mut v, move fg =>
+        let t_st = v.style(ty.emphasized(.LabelLarge).apply(ui.Style { color: .Some(fg) }))
+        let s_st = v.style(ty.get(.LabelSmall).apply(ui.Style { color: .Some(fg.with_alpha(0.8)) }))
+        v.col("c", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center, gap: 2.0 }) { mut v =>
+            v.text_box("t", label, .Fill, .Hug, t_st)
+            v.text_box("s", sub, .Fill, .Hug, s_st)
+        }
+    }
+}
+
+priv fn draw_morph_stage(
+    s: Model,
+    stage_size: f32,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let sh = material.Theme.shapes()
+    let active_shape = s.active_shape_index()
+    let inset = 22.0
+    let shape_rect = ui.Rect.new(inset, inset, stage_size - 2.0 * inset, stage_size - 2.0 * inset)
+    let morph_t = v.spring(
+        "shape_morph",
+        if s.morph_forward { 1.0 } else { 0.0 },
+        mo.token(.DefaultSpatial),
+    )
+    let outline_st = ui.canvas.StrokeStyle { ink: c.primary, width: 8.5, caps: ui.CAP_ROUND }
+    let core_st = ui.canvas.StrokeStyle { ink: c.on_primary_container.with_alpha(0.26), width: 24.0, caps: ui.CAP_ROUND }
+    let stage_st = v.style(sh.extra_large.apply(ui.Style {
+        bg: .Some(c.primary_container)
+        transition: mo.transition(.DefaultEffects)
+    }))
+    v.stack("stage", ui.Box {
+        w: .Fixed { pt: stage_size }
+        h: .Fixed { pt: stage_size }
+        style: stage_st
+    }) { mut v =>
+        // Filled triangles for native GPU backends + cubic Bézier canvas stroke for WebGPU/Canvas 2D.
+        s.morph.emit(mut v, morph_t, shape_rect, c.primary)
+        v.canvas("shape_art", ui.Size.new(stage_size, stage_size)) { mut ctx, _t =>
+            let mid = stage_size * 0.5
+            ctx.ring(ui.canvas.Pt.new(mid, mid), 24.0, 0.0, 6.2831853, 1.0, core_st)
+            s.morph.stroke(mut ctx, morph_t, shape_rect, outline_st)
+        }
+        v.describe_image(showcase_preset(active_shape).name())
+    }
+}
+
+priv fn draw_preset_grid(
+    s: Model,
+    is_compact: bool,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let active_shape = s.active_shape_index()
+    let preset_n: u64 = if is_compact { 2u64 } else { 3u64 }
+    v.grid("presets_grid", ui.Box { w: .Fill, gap: 6.0 }, FR_TRACKS[0u64..preset_n]) { mut v =>
+        for i in 0u64..SHAPE_COUNT {
+            let key = match i {
+                0u64 => "sh_0"
+                1u64 => "sh_1"
+                2u64 => "sh_2"
+                3u64 => "sh_3"
+                4u64 => "sh_4"
+                5u64 => "sh_5"
+                6u64 => "sh_6"
+                7u64 => "sh_7"
+                8u64 => "sh_8"
+                9u64 => "sh_9"
+                10u64 => "sh_10"
+                11u64 => "sh_11"
+                _ => "sh_12"
+            }
+            material.press_toggle_button(
+                mut v, key, showcase_preset(i).name(),
+                active_shape == i,
+                material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                s.press, wrap_interact, .SelectShape { index: i },
+            )
+        }
+    }
+}
+
+pub fn draw_page_motion_shapes(
+    s: Model,
+    wc: material.layout.WidthClass,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let is_compact = wc is .Compact
+    let active_shape = s.active_shape_index()
+
+    draw_section_heading(
+        mut v, "ms_hdr",
+        "Motion Physics & Expressive Shapes",
+        "Compare Expressive vs Standard spatial/effects springs and morph smoothly across all 13 curated Material Shapes.",
+    )
+
+    // 1. Expressive Shape Morphing Stage
+    let card_spec = material.surface.SurfaceSpec {
+        tonal: .Level1
+        shape: sh.extra_large
+        border_w: 1.0
+        border: .Some(c.outline_variant)
+    }
+    let card_pad = s.density.adjust_pad(ui.Insets.all(18.0))
+    material.surface.surface(
+        mut v, "morph_card",
+        ui.Box { w: .Fill, h: .Hug, pad: card_pad },
+        card_spec,
+    ) { mut v, move fg =>
+        let hdr_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(fg) }))
+        let sub_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+
+        v.col("morph_col", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.row("morph_top", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                v.col("mt_l", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text_box("t", "Material Shapes Morphing", .Fill, .Hug, hdr_st)
+                    v.text_box("s", "Active: ${showcase_preset(active_shape).name()} · Morph.emit + Morph.stroke", .Fill, .Hug, sub_st)
+                }
+                material.press_button(
+                    mut v, "next_shape", "Morph next",
+                    material.ButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Shapes) },
+                    s.press, wrap_interact, .NextShape,
+                )
+            }
+
+            let stage_size = if is_compact { 156.0 } else { 184.0 }
+            if is_compact {
+                v.col("morph_stack", ui.Box { w: .Fill, gap: 14.0, align: .Center }) { mut v =>
+                    draw_morph_stage(s, stage_size, mut v)
+                    draw_preset_grid(s, is_compact, mut v)
+                }
+            } else {
+                v.row("morph_row", ui.Box { w: .Fill, gap: 18.0, align: .Center }) { mut v =>
+                    draw_morph_stage(s, stage_size, mut v)
+                    v.col("preset_wrap", ui.Box { w: .Fill }) { mut v =>
+                        draw_preset_grid(s, is_compact, mut v)
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Spring Physics Playground
+    material.surface.surface(
+        mut v, "spring_card",
+        ui.Box { w: .Fill, h: .Hug, pad: card_pad },
+        card_spec,
+    ) { mut v, move fg =>
+        let hdr_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(fg) }))
+        let sub_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+        let mode_s = if s.expressive_motion { "Expressive (bouncy spatial overshoot)" } else { "Standard (critically damped)" }
+
+        v.col("sp_col", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.row("sp_top", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                v.col("sp_l", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text_box("t", "MotionScheme Spring Tokens", .Fill, .Hug, hdr_st)
+                    v.text_box("s", "Active: $mode_s", .Fill, .Hug, sub_st)
+                }
+                material.press_button(
+                    mut v, "trigger_springs", if s.spring_active { "Return" } else { "Animate" },
+                    material.ButtonStyle { variant: .Tonal, size: .Small, icon: .Some(.Motion) },
+                    s.press, wrap_interact, .ToggleSpringDemo,
+                )
+            }
+
+            let track_n: u64 = if is_compact { 1u64 } else { 2u64 }
+            v.grid("sp_tracks", ui.Box { w: .Fill, gap: 12.0 }, FR_TRACKS[0u64..track_n]) { mut v =>
+                draw_spring_track(mut v, "sp_fs", "Fast Spatial", .FastSpatial, s.spring_active, c.primary)
+                draw_spring_track(mut v, "sp_fe", "Fast Effects", .FastEffects, s.spring_active, c.tertiary)
+                draw_spring_track(mut v, "sp_ds", "Default Spatial", .DefaultSpatial, s.spring_active, c.primary)
+                draw_spring_track(mut v, "sp_de", "Default Effects", .DefaultEffects, s.spring_active, c.tertiary)
+                draw_spring_track(mut v, "sp_ss", "Slow Spatial", .SlowSpatial, s.spring_active, c.primary)
+                draw_spring_track(mut v, "sp_se", "Slow Effects", .SlowEffects, s.spring_active, c.tertiary)
+            }
+        }
+    }
+
+    // 3. M3E Corner Radius Scale
+    draw_section_heading(mut v, "corner_hdr", "Shape Corner Scale", "M3E rounded corner tokens from None (0 pt) to Full (50%).")
+    let corner_n: u64 = if is_compact { 2u64 } else { 4u64 }
+    v.grid("corner_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..corner_n]) { mut v =>
+        draw_corner_card(mut v, "cr_none", "None", "0 pt", sh.none)
+        draw_corner_card(mut v, "cr_xs", "Extra Small", "4 pt", sh.extra_small)
+        draw_corner_card(mut v, "cr_sm", "Small", "8 pt", sh.small)
+        draw_corner_card(mut v, "cr_md", "Medium", "12 pt", sh.medium)
+        draw_corner_card(mut v, "cr_lg", "Large", "16 pt", sh.large)
+        draw_corner_card(mut v, "cr_xl", "Extra Large", "28 pt", sh.extra_large)
+        draw_corner_card(mut v, "cr_xxl", "2X Large", "48 pt", sh.extra_extra_large)
+        draw_corner_card(mut v, "cr_full", "Full", "50% pill", sh.full)
+    }
+}

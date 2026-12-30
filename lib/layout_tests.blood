@@ -1,0 +1,685 @@
+namespace material.layout_tests
+
+@derive(Copy, Eq)
+enum Msg {
+    Nav { index: u64 }
+    Action
+    DismissSupporting
+}
+
+@derive(Copy)
+struct ScaffoldHarness {
+    show_supporting: bool = false
+    direction: ui.Direction = .Inherit
+    dark: bool = true
+    explicit_wc: Option<material.layout.WidthClass> = .None
+    explicit_nav: Option<material.layout.NavKind> = .None
+    nav_bar_height: f32 = material.layout.NAV_BAR_HEIGHT
+    scroll_body: bool = true
+    dismissed: u64 = 0
+    taps: u64 = 0
+}
+
+priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn test_palette(dark: bool) -> (ui.Color, ui.Color, ui.Color, ui.Color, ui.Color) {
+    if dark {
+        (
+            ui.Color.srgb(20u8, 18u8, 24u8, 1.0),
+            ui.Color.srgb(33u8, 31u8, 38u8, 1.0),
+            ui.Color.srgb(29u8, 27u8, 32u8, 1.0),
+            ui.Color.srgb(73u8, 69u8, 79u8, 1.0),
+            ui.Color.srgb(230u8, 224u8, 233u8, 1.0),
+        )
+    } else {
+        (
+            ui.Color.srgb(254u8, 247u8, 255u8, 1.0),
+            ui.Color.srgb(243u8, 237u8, 247u8, 1.0),
+            ui.Color.srgb(247u8, 242u8, 250u8, 1.0),
+            ui.Color.srgb(202u8, 196u8, 208u8, 1.0),
+            ui.Color.srgb(29u8, 27u8, 32u8, 1.0),
+        )
+    }
+}
+
+priv fn draw_scaffold_harness(s: ScaffoldHarness, mut v: ui.View<Msg>) {
+    let (bg, nav_bg, sup_bg, div_c, ink) = test_palette(s.dark)
+    let txt_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        color: .Some(ink)
+    })
+    let btn_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        color: .Some(ink)
+        pad: ui.Insets.xy(12.0, 8.0)
+        radius: 8.0
+    })
+
+    let spec = material.layout.ScaffoldSpec {
+        width_class: s.explicit_wc
+        nav_kind: s.explicit_nav
+        nav_bar_height: s.nav_bar_height
+        show_supporting: s.show_supporting
+        direction: s.direction
+        bg: .Some(bg)
+        nav_bg: .Some(nav_bg)
+        supporting_bg: .Some(sup_bg)
+        divider_color: .Some(div_c)
+        scroll_body: s.scroll_body
+        body_pad: ui.Insets.all(16.0)
+        body_gap: 12.0
+    }
+
+    material.layout.scaffold_dismissible(
+        mut v,
+        "app",
+        spec,
+        .DismissSupporting,
+        |mut v, nav_kind| {
+            match nav_kind {
+                .Bar => {
+                    v.row("bar_items", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceEvenly }) { mut v =>
+                        v.button_styled("nav_home", "Home", btn_st, .Nav { index: 0 })
+                        v.button_styled("nav_color", "Color", btn_st, .Nav { index: 1 })
+                        v.button_styled("nav_type", "Type", btn_st, .Nav { index: 2 })
+                    }
+                }
+                .Rail => {
+                    v.col("rail_items", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(8.0), align: .Center }) { mut v =>
+                        v.button_styled("nav_home", "Home", btn_st, .Nav { index: 0 })
+                        v.button_styled("nav_color", "Color", btn_st, .Nav { index: 1 })
+                    }
+                }
+                .ExpandedRail => {
+                    v.col("exp_items", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                        v.button_styled("nav_home", "Home Overview", btn_st, .Nav { index: 0 })
+                        v.button_styled("nav_color", "Color System", btn_st, .Nav { index: 1 })
+                    }
+                }
+            }
+        },
+        |mut v| {
+            v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                v.text("title", "Material 3", txt_st)
+            }
+        },
+        |mut v| {
+            v.text("heading", "Primary Content", txt_st)
+            v.button_styled("cta", "Run Action", btn_st, .Action)
+        },
+        |mut v| {
+            v.col("panel_inner", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                v.text("sup_title", "Theme Settings", txt_st)
+                v.button_styled("sup_close", "Close", btn_st, .DismissSupporting)
+            }
+        },
+    )
+}
+
+priv fn on_scaffold_harness(mut s: ScaffoldHarness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Nav { index: _ } => { s.taps += 1 }
+        .Action => { s.taps += 1 }
+        .DismissSupporting => {
+            s.show_supporting = false
+            s.dismissed += 1
+        }
+    }
+    move cmds
+}
+
+test "WidthClass and HeightClass classify all M3E breakpoint boundaries and non-finite inputs" {
+    // Width breakpoints: <600, 600..840, 840..1200, 1200..1600, >=1600
+    assert material.layout.WidthClass.from_width(-50.0) == .Compact
+    assert material.layout.WidthClass.from_width(0.0) == .Compact
+    assert material.layout.WidthClass.from_width(390.0) == .Compact
+    assert material.layout.WidthClass.from_width(599.9) == .Compact
+    assert material.layout.WidthClass.from_width(600.0) == .Medium
+    assert material.layout.WidthClass.from_width(720.0) == .Medium
+    assert material.layout.WidthClass.from_width(839.9) == .Medium
+    assert material.layout.WidthClass.from_width(840.0) == .Expanded
+    assert material.layout.WidthClass.from_width(1024.0) == .Expanded
+    assert material.layout.WidthClass.from_width(1199.9) == .Expanded
+    assert material.layout.WidthClass.from_width(1200.0) == .Large
+    assert material.layout.WidthClass.from_width(1440.0) == .Large
+    assert material.layout.WidthClass.from_width(1599.9) == .Large
+    assert material.layout.WidthClass.from_width(1600.0) == .ExtraLarge
+    assert material.layout.WidthClass.from_width(2560.0) == .ExtraLarge
+    assert material.layout.WidthClass.from_width(0.0 / 0.0) == .Compact
+
+    // Ordering and two-pane capability
+    assert material.layout.WidthClass.Compact < .Medium
+    assert material.layout.WidthClass.Medium < .Expanded
+    assert material.layout.WidthClass.Expanded < .Large
+    assert material.layout.WidthClass.Large < .ExtraLarge
+    assert !material.layout.WidthClass.Compact.supports_two_panes()
+    assert !material.layout.WidthClass.Medium.supports_two_panes()
+    assert material.layout.WidthClass.Expanded.supports_two_panes()
+    assert material.layout.WidthClass.Large.supports_two_panes()
+    assert material.layout.WidthClass.ExtraLarge.supports_two_panes()
+
+    // Height breakpoints: <480, 480..900, >=900
+    assert material.layout.HeightClass.from_height(-10.0) == .Compact
+    assert material.layout.HeightClass.from_height(0.0) == .Compact
+    assert material.layout.HeightClass.from_height(479.9) == .Compact
+    assert material.layout.HeightClass.from_height(480.0) == .Medium
+    assert material.layout.HeightClass.from_height(768.0) == .Medium
+    assert material.layout.HeightClass.from_height(899.9) == .Medium
+    assert material.layout.HeightClass.from_height(900.0) == .Expanded
+    assert material.layout.HeightClass.from_height(1440.0) == .Expanded
+    assert material.layout.HeightClass.from_height(0.0 / 0.0) == .Compact
+
+    // Combined WindowSizeClass
+    let phone = material.layout.WindowSizeClass.from_size(390.0, 844.0)
+    assert phone.width == .Compact && phone.height == .Medium
+    let desktop = material.layout.WindowSizeClass.from_size(1440.0, 900.0)
+    assert desktop.width == .Large && desktop.height == .Expanded
+}
+
+test "WindowSizeClass.from_view reads viewport and triggers rebuild on resize" {
+    let v = ui.View.empty<Msg>(1024.0, 768.0)
+    assert !v.reads_viewport
+    let wsc = material.layout.WindowSizeClass.from_view(mut v)
+    assert wsc.width == .Expanded && wsc.height == .Medium
+    assert v.reads_viewport
+}
+
+test "Density scale, pane spacing, and NavKind derivation match M3E specs" {
+    assert material.layout.Density.Default.step() == 0
+    assert material.layout.Density.Comfortable.step() == -1
+    assert material.layout.Density.Compact.step() == -2
+
+    assert material.layout.Density.Default.height_delta() == 0.0
+    assert material.layout.Density.Comfortable.height_delta() == -4.0
+    assert material.layout.Density.Compact.height_delta() == -8.0
+
+    // adjust_height respects floor and preserves small bases on Default
+    assert material.layout.Density.Default.adjust_height(40.0) == 40.0
+    assert material.layout.Density.Comfortable.adjust_height(40.0) == 36.0
+    assert material.layout.Density.Compact.adjust_height(40.0) == 32.0
+    assert material.layout.Density.Compact.adjust_height(28.0, 24.0) == 24.0
+    assert material.layout.Density.Default.adjust_height(16.0, 24.0) == 16.0
+    assert material.layout.Density.Compact.adjust_height(16.0, 24.0) == 16.0
+
+    // adjust_pad scales vertical padding by half delta each, preserving horizontal and unset
+    let pad = ui.Insets.xy(16.0, 12.0)
+    assert material.layout.Density.Default.adjust_pad(pad) == ui.Insets.xy(16.0, 12.0)
+    assert material.layout.Density.Comfortable.adjust_pad(pad) == ui.Insets.xy(16.0, 10.0)
+    assert material.layout.Density.Compact.adjust_pad(pad) == ui.Insets.xy(16.0, 8.0)
+    let tiny_pad = ui.Insets.xy(12.0, 2.0)
+    assert material.layout.Density.Compact.adjust_pad(tiny_pad) == ui.Insets.xy(12.0, 0.0)
+    assert !material.layout.Density.Compact.adjust_pad(ui.Insets.unset()).specified
+
+    // Pane margins and gaps
+    assert material.layout.pane_margin(.Compact) == 16.0
+    assert material.layout.pane_margin(.Medium) == 24.0
+    assert material.layout.pane_margin(.Expanded) == 24.0
+    assert material.layout.pane_margin(.Large) == 24.0
+    assert material.layout.pane_margin(.ExtraLarge) == 24.0
+    assert material.layout.pane_gap(.Compact) == 16.0
+    assert material.layout.pane_gap(.Medium) == 24.0
+    assert material.layout.pane_gap(.Expanded) == 24.0
+
+    // NavKind derivation
+    assert material.layout.NavKind.for_width(.Compact) == .Bar
+    assert material.layout.NavKind.for_width(.Medium) == .Rail
+    assert material.layout.NavKind.for_width(.Expanded) == .Rail
+    assert material.layout.NavKind.for_width(.Large) == .ExpandedRail
+    assert material.layout.NavKind.for_width(.ExtraLarge) == .ExpandedRail
+
+    // ScaffoldSpec & SupportingPaneSpec resolution helpers and fallbacks
+    let def_spec = material.layout.ScaffoldSpec {}
+    assert def_spec.resolve_nav(.Compact) == .Bar
+    assert def_spec.resolve_nav(.Expanded) == .Rail
+    assert def_spec.resolve_nav(.Large) == .ExpandedRail
+    assert def_spec.resolve_supporting_mode(.Expanded) == .Hidden
+    assert def_spec.resolve_rail_width(.Bar) == 0.0
+    assert def_spec.resolve_rail_width(.Rail) == material.layout.NAV_RAIL_WIDTH
+    assert def_spec.resolve_rail_width(.ExpandedRail) == material.layout.NAV_EXPANDED_RAIL_WIDTH
+
+    let open_spec = material.layout.ScaffoldSpec {
+        nav_kind: .Some(.Rail)
+        rail_width: -10.0
+        expanded_rail_width: 0.0 / 0.0
+        show_supporting: true
+    }
+    assert open_spec.resolve_nav(.Compact) == .Rail
+    assert open_spec.resolve_rail_width(.Rail) == material.layout.NAV_RAIL_WIDTH
+    assert open_spec.resolve_rail_width(.ExpandedRail) == material.layout.NAV_EXPANDED_RAIL_WIDTH
+    assert open_spec.resolve_supporting_mode(.Compact) == .Modal
+    assert open_spec.resolve_supporting_mode(.Medium) == .Modal
+    assert open_spec.resolve_supporting_mode(.Expanded) == .Docked
+    assert open_spec.resolve_supporting_mode(.Large) == .Docked
+
+    let sp_spec = material.layout.SupportingPaneSpec { show_supporting: true }
+    assert sp_spec.resolve_mode(.Compact) == .Modal
+    assert sp_spec.resolve_mode(.Medium) == .Modal
+    assert sp_spec.resolve_mode(.Expanded) == .Docked
+    assert (material.layout.SupportingPaneSpec {}).resolve_mode(.Large) == .Hidden
+}
+
+test "RTL helpers propagate direction and mirror Row children while preserving LTR islands" {
+    let base = ui.Style { radius: 8.0 }
+    let rtl_st = material.layout.style_with_direction(base, .RightToLeft)
+    assert rtl_st.direction == .RightToLeft && rtl_st.radius == 8.0
+    assert material.layout.direction_style(.RightToLeft).direction == .RightToLeft
+
+    let v = ui.View.empty<Msg>(200.0, 100.0)
+    let saw_root_rtl = false
+    let saw_inner_rtl = false
+    let saw_ltr_island_rtl = true
+    assert !material.layout.is_rtl(v)
+    material.layout.with_direction(mut v, "rtl_root", .RightToLeft, .Fill, .Fill) { mut v =>
+        saw_root_rtl = material.layout.is_rtl(v)
+        v.row("items", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 } }) { mut v =>
+            saw_inner_rtl = material.layout.is_rtl(v)
+            v.spacer("first", .Fixed { pt: 30.0 }, .Fixed { pt: 40.0 })
+            material.layout.with_direction(mut v, "ltr_island", .LeftToRight, .Fixed { pt: 50.0 }, .Fixed { pt: 40.0 }) { mut v =>
+                saw_ltr_island_rtl = material.layout.is_rtl(v)
+                v.spacer("code", .Fixed { pt: 20.0 }, .Fixed { pt: 40.0 })
+            }
+        }
+    }
+    assert saw_root_rtl
+    assert saw_inner_rtl
+    assert !saw_ltr_island_rtl
+
+    // Verify physical mirroring via Scene
+    let w = ui.Scene.open<Msg>(64, 200.0, 100.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(0u64, mut sh, ui.OutlineText {}, |_s, mut v| {
+        material.layout.with_direction(mut v, "rtl_root", .RightToLeft, .Fill, .Fill) { mut v =>
+            v.row("items", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 } }) { mut v =>
+                v.spacer("first", .Fixed { pt: 30.0 }, .Fixed { pt: 40.0 })
+                v.spacer("second", .Fixed { pt: 40.0 }, .Fixed { pt: 40.0 })
+            }
+        }
+    })
+    let row_id = ui.key("rtl_root").child("items")
+    let .Some(r1) = rect_of(w.slab.shown, row_id.child("first")) else { assert false; return }
+    let .Some(r2) = rect_of(w.slab.shown, row_id.child("second")) else { assert false; return }
+    // Under RTL, first child sits at right edge (200 - 30 = 170), second to its left (130).
+    assert r1.x == 170.0 && r2.x == 130.0
+}
+
+test "scaffold layout geometry and strict lint across Compact, Medium, Expanded, and Large viewports" {
+    let cases: [(f32, f32, bool); 8] = [
+        (390.0, 844.0, false),
+        (390.0, 844.0, true),
+        (720.0, 900.0, false),
+        (720.0, 900.0, true),
+        (1024.0, 768.0, false),
+        (1024.0, 768.0, true),
+        (1440.0, 900.0, false),
+        (1440.0, 900.0, true),
+    ]
+    let app = ui.key("app")
+    let shell = app.child("shell")
+    let nav_id = shell.child("nav")
+    let main_id = shell.child("main")
+    let top_id = main_id.child("top_bar")
+    let body_id = main_id.child("body")
+    let docked_sup_id = shell.child("supporting")
+    let modal_sup_id = app.child("supporting_overlay").child("anchor").child("supporting")
+
+    for (vw, vh, show_sup) in cases {
+        let s = ScaffoldHarness { show_supporting: show_sup, dark: true }
+        let w = ui.Scene.open<Msg>(256, vw, vh)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+
+        assert w.reads_viewport()
+
+        // Strict lint (disabling only check_viewport_read, which adaptive breakpoint switching
+        // intentionally enables for live resize rebuilds).
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, vw, vh)
+            theme: .Dark
+            check_viewport_read: false
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0
+
+        let .Some(nav_r) = rect_of(w.slab.shown, nav_id) else { assert false; return }
+        let .Some(main_r) = rect_of(w.slab.shown, main_id) else { assert false; return }
+        let .Some(top_r) = rect_of(w.slab.shown, top_id) else { assert false; return }
+        let .Some(body_r) = rect_of(w.slab.shown, body_id) else { assert false; return }
+
+        assert top_r.h == 56.0
+        assert body_r.y == top_r.bottom()
+
+        if vw < 600.0 {
+            // Compact: bottom Navigation Bar (height 80), main above it
+            assert nav_r.x == 0.0 && nav_r.w == vw && nav_r.h == 80.0
+            assert nav_r.bottom() == vh
+            assert main_r.x == 0.0 && main_r.y == 0.0 && main_r.w == vw
+            assert main_r.bottom() + 1.0 == nav_r.y
+            assert w.slab.shown.find(docked_sup_id) is .None
+            if show_sup {
+                let .Some(ms) = rect_of(w.slab.shown, modal_sup_id) else { assert false; return }
+                // 390 - 48pt scrim strip = 342pt modal sheet, flush with right edge
+                assert ms.w == 342.0 && ms.x == 48.0 && ms.h == vh
+                let .Some(sem) = w.a11y.node(modal_sup_id) else { assert false; return }
+                assert sem.role is .Dialog
+            } else {
+                assert w.slab.shown.find(modal_sup_id) is .None
+            }
+        } else if vw < 840.0 {
+            // Medium: left 88pt collapsed rail + main; modal 360pt supporting overlay when open
+            assert nav_r.x == 0.0 && nav_r.w == 88.0 && nav_r.h == vh
+            assert main_r.x == 89.0 && main_r.w == vw - 89.0 && main_r.h == vh
+            assert w.slab.shown.find(docked_sup_id) is .None
+            if show_sup {
+                let .Some(ms) = rect_of(w.slab.shown, modal_sup_id) else { assert false; return }
+                assert ms.w == 360.0 && ms.x == vw - 360.0 && ms.h == vh
+            } else {
+                assert w.slab.shown.find(modal_sup_id) is .None
+            }
+        } else if vw < 1200.0 {
+            // Expanded: left 88pt rail + main + docked 360pt supporting pane side-by-side
+            assert nav_r.x == 0.0 && nav_r.w == 88.0 && nav_r.h == vh
+            assert w.slab.shown.find(modal_sup_id) is .None
+            if show_sup {
+                let .Some(ds) = rect_of(w.slab.shown, docked_sup_id) else { assert false; return }
+                assert ds.w == 360.0 && ds.x == vw - 360.0 && ds.h == vh
+                assert main_r.x == 89.0 && main_r.w == vw - 89.0 - 361.0
+            } else {
+                assert w.slab.shown.find(docked_sup_id) is .None
+                assert main_r.x == 89.0 && main_r.w == vw - 89.0
+            }
+        } else {
+            // Large: left 220pt expanded rail + main + docked 360pt supporting pane side-by-side
+            assert nav_r.x == 0.0 && nav_r.w == 220.0 && nav_r.h == vh
+            assert w.slab.shown.find(modal_sup_id) is .None
+            if show_sup {
+                let .Some(ds) = rect_of(w.slab.shown, docked_sup_id) else { assert false; return }
+                assert ds.w == 360.0 && ds.x == vw - 360.0 && ds.h == vh
+                assert main_r.x == 221.0 && main_r.w == vw - 221.0 - 361.0
+            } else {
+                assert w.slab.shown.find(docked_sup_id) is .None
+                assert main_r.x == 221.0 && main_r.w == vw - 221.0
+            }
+        }
+    }
+}
+
+test "scaffold live resize switches breakpoints and preserves stable body and nav Ids" {
+    let s = ScaffoldHarness { show_supporting: true, dark: false }
+    let w = ui.Scene.open<Msg>(256, 1440.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+
+    let app = ui.key("app")
+    let shell = app.child("shell")
+    let nav_id = shell.child("nav")
+    let body_id = shell.child("main").child("body")
+    let docked_sup_id = shell.child("supporting")
+    let modal_sup_id = app.child("supporting_overlay").child("anchor").child("supporting")
+
+    // Starts Large: 220pt ExpandedRail + docked supporting pane
+    let .Some(n0) = rect_of(w.slab.shown, nav_id) else { assert false; return }
+    assert n0.w == 220.0
+    assert w.slab.shown.find(docked_sup_id) is .Some(_)
+    assert w.slab.shown.find(body_id) is .Some(_)
+
+    // Resize -> Expanded (1024x768): rail narrows to 88pt, supporting stays docked
+    w.input_with(mut s, .Resize { width: 1024.0, height: 768.0 }, draw_scaffold_harness, on_scaffold_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+    let .Some(n1) = rect_of(w.slab.shown, nav_id) else { assert false; return }
+    assert n1.w == 88.0
+    assert w.slab.shown.find(docked_sup_id) is .Some(_)
+    assert w.slab.shown.find(body_id) is .Some(_)
+
+    // Resize -> Medium (720x900): rail stays 88pt, supporting transitions to modal overlay
+    w.input_with(mut s, .Resize { width: 720.0, height: 900.0 }, draw_scaffold_harness, on_scaffold_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+    let .Some(n2) = rect_of(w.slab.shown, nav_id) else { assert false; return }
+    assert n2.w == 88.0
+    assert w.slab.shown.find(docked_sup_id) is .None
+    assert w.slab.shown.find(modal_sup_id) is .Some(_)
+    assert w.slab.shown.find(body_id) is .Some(_)
+
+    // Resize -> Compact (390x844): switches to bottom Navigation Bar (390x80), modal sheet caps to 342pt
+    w.input_with(mut s, .Resize { width: 390.0, height: 844.0 }, draw_scaffold_harness, on_scaffold_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+    let .Some(n3) = rect_of(w.slab.shown, nav_id) else { assert false; return }
+    assert n3.w == 390.0 && n3.h == 80.0 && n3.bottom() == 844.0
+    let .Some(ms) = rect_of(w.slab.shown, modal_sup_id) else { assert false; return }
+    assert ms.w == 342.0
+    assert w.slab.shown.find(body_id) is .Some(_)
+}
+
+test "scaffold_dismissible closes modal supporting pane on scrim click and Escape" {
+    // 1. Scrim click on Compact (click inside the 48pt leading scrim strip at x = 16)
+    let s = ScaffoldHarness { show_supporting: true }
+    let w = ui.Scene.open<Msg>(256, 390.0, 844.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+    assert s.show_supporting
+
+    w.input_with(mut s, .Down { x: 16.0, y: 200.0 }, draw_scaffold_harness, on_scaffold_harness)
+    w.input_with(mut s, .Up { x: 16.0, y: 200.0 }, draw_scaffold_harness, on_scaffold_harness)
+    assert !s.show_supporting && s.dismissed == 1
+
+    // 2. Escape key on Medium closes modal supporting pane
+    s.show_supporting = true
+    w.input_with(mut s, .Resize { width: 720.0, height: 900.0 }, draw_scaffold_harness, on_scaffold_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_scaffold_harness, on_scaffold_harness)
+    assert !s.show_supporting && s.dismissed == 2
+}
+
+test "RTL scaffold mirrors navigation rail to right edge and supporting pane to left edge" {
+    // Expanded RTL: nav rail on right, docked supporting pane on left
+    let s = ScaffoldHarness { show_supporting: true, direction: .RightToLeft }
+    let w = ui.Scene.open<Msg>(256, 1024.0, 768.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+
+    let app = ui.key("app")
+    let shell = app.child("shell")
+    let .Some(nav_r) = rect_of(w.slab.shown, shell.child("nav")) else { assert false; return }
+    let .Some(main_r) = rect_of(w.slab.shown, shell.child("main")) else { assert false; return }
+    let .Some(sup_r) = rect_of(w.slab.shown, shell.child("supporting")) else { assert false; return }
+    assert nav_r.x == 1024.0 - 88.0 && nav_r.w == 88.0
+    assert sup_r.x == 0.0 && sup_r.w == 360.0
+    assert main_r.x == 361.0 && main_r.right() == nav_r.x - 1.0
+
+    // Medium RTL: modal supporting overlay anchors to the left (trailing) edge with right-side radii
+    w.input_with(mut s, .Resize { width: 720.0, height: 900.0 }, draw_scaffold_harness, on_scaffold_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+    let modal_id = app.child("supporting_overlay").child("anchor").child("supporting")
+    let .Some(ms_ix) = w.slab.shown.find(modal_id) else { assert false; return }
+    let ms_r = w.slab.shown.presented[ms_ix]
+    assert ms_r.x == 0.0 && ms_r.w == 360.0
+    assert w.slab.shown.style[ms_ix].radii == .Some(ui.CornerRadii.new(0.0, 16.0, 16.0, 0.0))
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 720.0, 900.0)
+        theme: .Dark
+        check_viewport_read: false
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+}
+
+test "explicit width_class avoids reads_viewport and passes unmodified strict lint" {
+    let s = ScaffoldHarness {
+        show_supporting: true
+        explicit_wc: .Some(.Expanded)
+        dark: false
+    }
+    let w = ui.Scene.open<Msg>(256, 1024.0, 768.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+    assert !w.reads_viewport()
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 1024.0, 768.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+}
+
+priv fn draw_supporting_harness(open: bool, mut v: ui.View<Msg>) {
+    let (bg, _nav_bg, sup_bg, div_c, ink) = test_palette(true)
+    let txt_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink) })
+    let root_st = v.style(ui.Style { bg: .Some(bg) })
+    v.col("wrap", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        let spec = material.layout.SupportingPaneSpec {
+            show_supporting: open
+            supporting_bg: .Some(sup_bg)
+            divider_color: .Some(div_c)
+        }
+        material.layout.supporting_pane_dismissible(
+            mut v, "sp", spec, .DismissSupporting,
+            |mut v| { v.text("m", "Main", txt_st) },
+            |mut v| { v.text("s", "Details", txt_st) },
+        )
+    }
+}
+
+priv fn on_supporting_harness(mut open: bool, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if m is .DismissSupporting { open = false }
+    move cmds
+}
+
+test "scaffold_nav and standalone supporting_pane adapt cleanly across Compact and Expanded" {
+    // scaffold_nav omits supporting pane
+    let w_nav = ui.Scene.open<Msg>(128, 1024.0, 768.0)
+    let sh = ui.FakeShell {}
+    let _ = w_nav.step_with(0u64, mut sh, ui.OutlineText {}, |_s, mut v| {
+        let (bg, nav_bg, _sup_bg, div_c, ink) = test_palette(true)
+        let txt_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink) })
+        let spec = material.layout.ScaffoldSpec {
+            show_supporting: true
+            bg: .Some(bg)
+            nav_bg: .Some(nav_bg)
+            divider_color: .Some(div_c)
+        }
+        material.layout.scaffold_nav(
+            mut v, "sn", spec,
+            |mut v, _k| { v.text("n", "Nav", txt_st) },
+            |mut v| { v.text("t", "Top", txt_st) },
+            |mut v| { v.text("b", "Body", txt_st) },
+        )
+    })
+    assert w_nav.slab.shown.find(ui.key("sn").child("shell").child("supporting")) is .None
+    assert w_nav.slab.shown.find(ui.key("sn").child("supporting_overlay")) is .None
+
+    // Standalone supporting_pane: docked at 1024pt, modal at 500pt
+    let sp_open = true
+    let w_sp = ui.Scene.open<Msg>(128, 1024.0, 768.0)
+    let _ = w_sp.step_with(sp_open, mut sh, ui.OutlineText {}, draw_supporting_harness)
+    let sp_id = ui.key("wrap").child("sp")
+    let .Some(dock_r) = rect_of(w_sp.slab.shown, sp_id.child("panes").child("supporting")) else { assert false; return }
+    assert dock_r.w == 360.0 && dock_r.x == 1024.0 - 360.0
+
+    w_sp.input_with(mut sp_open, .Resize { width: 500.0, height: 800.0 }, draw_supporting_harness, on_supporting_harness)
+    let _ = w_sp.step_with(sp_open, mut sh, ui.OutlineText {}, draw_supporting_harness)
+    let modal_id = sp_id.child("supporting_overlay").child("anchor").child("supporting")
+    let .Some(mod_r) = rect_of(w_sp.slab.shown, modal_id) else { assert false; return }
+    assert mod_r.w == 360.0 && mod_r.x == 140.0
+    let sp_findings = ui.lint_layout(w_sp, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 500.0, 800.0)
+        theme: .Dark
+        check_viewport_read: false
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert sp_findings.len() == 0
+    w_sp.input_with(mut sp_open, .Key { key: .Escape, mods: ui.Mods {} }, draw_supporting_harness, on_supporting_harness)
+    assert !sp_open
+
+    // Plain `scaffold` (no Clone bound required) with explicit Bar on Expanded + docked supporting pane
+    let w_plain = ui.Scene.open<Msg>(128, 1024.0, 768.0)
+    let _ = w_plain.step_with(0u64, mut sh, ui.OutlineText {}, |_s, mut v| {
+        let (bg, nav_bg, sup_bg, div_c, ink) = test_palette(false)
+        let txt_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink) })
+        let spec = material.layout.ScaffoldSpec {
+            nav_kind: .Some(.Bar)
+            nav_bar_height: 72.0
+            show_supporting: true
+            bg: .Some(bg)
+            nav_bg: .Some(nav_bg)
+            supporting_bg: .Some(sup_bg)
+            divider_color: .Some(div_c)
+        }
+        material.layout.scaffold(
+            mut v, "plain", spec,
+            |mut v, kind| {
+                assert kind == .Bar
+                v.text("n", "Bottom Nav", txt_st)
+            },
+            |mut v| { v.text("t", "Top", txt_st) },
+            |mut v| { v.text("b", "Body", txt_st) },
+            |mut v| { v.text("s", "Inspector", txt_st) },
+        )
+    })
+    let plain_shell = ui.key("plain").child("shell")
+    let .Some(p_nav) = rect_of(w_plain.slab.shown, plain_shell.child("nav")) else { assert false; return }
+    let .Some(p_sup) = rect_of(w_plain.slab.shown, plain_shell.child("panes").child("supporting")) else { assert false; return }
+    assert p_nav.h == 72.0 && p_nav.bottom() == 768.0
+    assert p_sup.w == 360.0 && p_sup.x == 1024.0 - 360.0 && p_sup.bottom() == p_nav.y - 1.0
+    let plain_findings = ui.lint_layout(w_plain, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 1024.0, 768.0)
+        theme: .Light
+        check_viewport_read: false
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert plain_findings.len() == 0
+
+    // Plain `supporting_pane` (non-dismissible)
+    let w_sp_plain = ui.Scene.open<Msg>(128, 1024.0, 768.0)
+    let _ = w_sp_plain.step_with(0u64, mut sh, ui.OutlineText {}, |_s, mut v| {
+        let (bg, _nav_bg, sup_bg, div_c, ink) = test_palette(true)
+        let txt_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink) })
+        let root_st = v.style(ui.Style { bg: .Some(bg) })
+        v.col("wrap", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            let spec = material.layout.SupportingPaneSpec {
+                show_supporting: true
+                supporting_bg: .Some(sup_bg)
+                divider_color: .Some(div_c)
+                pane_gap: 16.0
+            }
+            material.layout.supporting_pane(
+                mut v, "sp2", spec,
+                |mut v| { v.text("m", "Main", txt_st) },
+                |mut v| { v.text("s", "Support", txt_st) },
+            )
+        }
+    })
+    let sp2_id = ui.key("wrap").child("sp2").child("panes")
+    let .Some(sp2_m) = rect_of(w_sp_plain.slab.shown, sp2_id.child("main")) else { assert false; return }
+    let .Some(sp2_s) = rect_of(w_sp_plain.slab.shown, sp2_id.child("supporting")) else { assert false; return }
+    assert sp2_s.w == 360.0 && sp2_s.x == 1024.0 - 360.0
+    // 16pt gap before divider + 1pt divider + 16pt gap after divider = 33pt between main and supporting
+    assert sp2_m.w == 1024.0 - 360.0 - 33.0
+}
+
+test "warm-frame scaffold draw allocates zero heap memory for docked and modal layouts" {
+    let viewports: [(f32, f32); 2] = [
+        (1440.0, 900.0),
+        (390.0, 844.0),
+    ]
+    for (vw, vh) in viewports {
+        let s = ScaffoldHarness { show_supporting: true }
+        let w = ui.Scene.open<Msg>(256, vw, vh)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+
+        let before = std.perf.heap_allocs()
+        for i in 1u64..=10u64 {
+            w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_scaffold_harness, on_scaffold_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scaffold_harness)
+        }
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}

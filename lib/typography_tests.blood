@@ -1,0 +1,317 @@
+/// Tests for `material.typography`: all 30 M3E type scale tokens (15 baseline + 15 emphasized),
+/// `ui.Font` / `ui.Style` mapping, editorial treatments (brand faces, tabular numerals, trim),
+/// non-finite sanitization, zero-alloc budgets, and headless `ui.FakeShell` text layout.
+namespace material.typography
+
+priv fn check_token(
+    t: Typography,
+    role: TypeRole,
+    size_pt: f32,
+    line_height: f32,
+    letter_spacing: f32,
+    base_face: u8,
+    emph_face: u8,
+) {
+    let b = t.get(role)
+    let e = t.emphasized(role)
+
+    assert b.size_pt == size_pt
+    assert b.line_height == line_height
+    assert b.letter_spacing == letter_spacing
+    assert b.face == base_face
+    assert !b.tabular_digits
+    assert b.trim_line_height
+
+    assert e.size_pt == size_pt
+    assert e.line_height == line_height
+    assert e.letter_spacing == letter_spacing
+    assert e.face == emph_face
+    assert !e.tabular_digits
+    assert e.trim_line_height
+
+    assert t.resolve(role, .Baseline) == b
+    assert t.resolve(role, .Emphasized) == e
+    assert b.emphasized() == e
+}
+
+test "all 30 M3E type scale tokens (15 baseline + 15 emphasized) match spec" {
+    let t = Typography.baseline()
+    assert t == Typography {}
+    // Struct-update cloning works cleanly for non-Copy Typography (used by Theme layers).
+    assert Typography { ..t } == t
+
+    check_token(t, .DisplayLarge, 57.0, 64.0, -0.25, ui.FACE_REGULAR, ui.FACE_MEDIUM)
+    check_token(t, .DisplayMedium, 45.0, 52.0, 0.0, ui.FACE_REGULAR, ui.FACE_MEDIUM)
+    check_token(t, .DisplaySmall, 36.0, 44.0, 0.0, ui.FACE_REGULAR, ui.FACE_MEDIUM)
+
+    check_token(t, .HeadlineLarge, 32.0, 40.0, 0.0, ui.FACE_REGULAR, ui.FACE_MEDIUM)
+    check_token(t, .HeadlineMedium, 28.0, 36.0, 0.0, ui.FACE_REGULAR, ui.FACE_MEDIUM)
+    check_token(t, .HeadlineSmall, 24.0, 32.0, 0.0, ui.FACE_REGULAR, ui.FACE_MEDIUM)
+
+    check_token(t, .TitleLarge, 22.0, 28.0, 0.0, ui.FACE_REGULAR, ui.FACE_MEDIUM)
+    check_token(t, .TitleMedium, 16.0, 24.0, 0.15, ui.FACE_MEDIUM, ui.FACE_BOLD)
+    check_token(t, .TitleSmall, 14.0, 20.0, 0.1, ui.FACE_MEDIUM, ui.FACE_BOLD)
+
+    check_token(t, .BodyLarge, 16.0, 24.0, 0.5, ui.FACE_REGULAR, ui.FACE_MEDIUM)
+    check_token(t, .BodyMedium, 14.0, 20.0, 0.25, ui.FACE_REGULAR, ui.FACE_MEDIUM)
+    check_token(t, .BodySmall, 12.0, 16.0, 0.4, ui.FACE_REGULAR, ui.FACE_MEDIUM)
+
+    check_token(t, .LabelLarge, 14.0, 20.0, 0.1, ui.FACE_MEDIUM, ui.FACE_BOLD)
+    check_token(t, .LabelMedium, 12.0, 16.0, 0.5, ui.FACE_MEDIUM, ui.FACE_BOLD)
+    check_token(t, .LabelSmall, 11.0, 16.0, 0.5, ui.FACE_MEDIUM, ui.FACE_BOLD)
+
+    // Direct field access agrees with .get() / .emphasized() for all 30 tokens.
+    assert t.display_large == t.get(.DisplayLarge)
+    assert t.display_medium == t.get(.DisplayMedium)
+    assert t.display_small == t.get(.DisplaySmall)
+    assert t.headline_large == t.get(.HeadlineLarge)
+    assert t.headline_medium == t.get(.HeadlineMedium)
+    assert t.headline_small == t.get(.HeadlineSmall)
+    assert t.title_large == t.get(.TitleLarge)
+    assert t.title_medium == t.get(.TitleMedium)
+    assert t.title_small == t.get(.TitleSmall)
+    assert t.body_large == t.get(.BodyLarge)
+    assert t.body_medium == t.get(.BodyMedium)
+    assert t.body_small == t.get(.BodySmall)
+    assert t.label_large == t.get(.LabelLarge)
+    assert t.label_medium == t.get(.LabelMedium)
+    assert t.label_small == t.get(.LabelSmall)
+
+    assert t.display_large_emphasized == t.emphasized(.DisplayLarge)
+    assert t.display_medium_emphasized == t.emphasized(.DisplayMedium)
+    assert t.display_small_emphasized == t.emphasized(.DisplaySmall)
+    assert t.headline_large_emphasized == t.emphasized(.HeadlineLarge)
+    assert t.headline_medium_emphasized == t.emphasized(.HeadlineMedium)
+    assert t.headline_small_emphasized == t.emphasized(.HeadlineSmall)
+    assert t.title_large_emphasized == t.emphasized(.TitleLarge)
+    assert t.title_medium_emphasized == t.emphasized(.TitleMedium)
+    assert t.title_small_emphasized == t.emphasized(.TitleSmall)
+    assert t.body_large_emphasized == t.emphasized(.BodyLarge)
+    assert t.body_medium_emphasized == t.emphasized(.BodyMedium)
+    assert t.body_small_emphasized == t.emphasized(.BodySmall)
+    assert t.label_large_emphasized == t.emphasized(.LabelLarge)
+    assert t.label_medium_emphasized == t.emphasized(.LabelMedium)
+    assert t.label_small_emphasized == t.emphasized(.LabelSmall)
+}
+
+test "TextStyle maps faithfully to ui.Font and ui.Style" {
+    let t = Typography.baseline()
+
+    let dl = t.display_large.font()
+    assert dl.size_pt == 57.0
+    assert dl.effective_pt() == 57.0
+    assert std.f32.abs(dl.scale - (57.0 / 13.0)) < 1.0e-5
+    assert dl.face == ui.FACE_REGULAR
+    assert dl.explicit_face
+    assert dl.align == ui.TextAlign.Left
+    assert dl.line_height == 64.0
+    assert dl.trim_line_height
+    assert !dl.tabular_digits
+    assert dl.letter_spacing == -0.25
+
+    let centered = t.label_large_emphasized.font_aligned(ui.TextAlign.Center)
+    assert centered.size_pt == 14.0
+    assert centered.face == ui.FACE_BOLD
+    assert centered.align == ui.TextAlign.Center
+    assert centered.line_height == 20.0
+    assert centered.letter_spacing == 0.1
+
+    // .style() creates a plain Style carrying the font.
+    let plain_st = t.headline_small.style()
+    assert plain_st.font == t.headline_small.font()
+    assert plain_st.color is .None
+    assert plain_st.text_align is .None
+
+    // .apply() updates font without disturbing existing Style fields (including color & text_align).
+    let ink = ui.Color.srgb(200u8, 210u8, 255u8, 1.0)
+    let base_st = ui.Style { color: .Some(ink), text_align: .Some(ui.TextAlign.Right), radius: 12.0 }
+    let applied = t.body_medium.apply(base_st)
+    assert applied.font == t.body_medium.font()
+    assert applied.color == .Some(ink)
+    assert applied.text_align == .Some(ui.TextAlign.Right)
+    assert applied.radius == 12.0
+
+    // .apply_aligned() sets both Font.align and Style.text_align while keeping other fields intact.
+    let aligned_st = t.title_medium_emphasized.apply_aligned(base_st, ui.TextAlign.Center)
+    assert aligned_st.font == t.title_medium_emphasized.font_aligned(ui.TextAlign.Center)
+    assert aligned_st.text_align == .Some(ui.TextAlign.Center)
+    assert aligned_st.color == .Some(ink)
+    assert aligned_st.radius == 12.0
+}
+
+test "editorial treatments: tabular numerals, trim toggle, weight promotion, and brand faces" {
+    let t = Typography.baseline()
+
+    // Tabular proportional vs portable tabular monospace.
+    let kpi_prop = t.display_medium_emphasized.tabular()
+    assert kpi_prop.tabular_digits
+    assert kpi_prop.face == ui.FACE_MEDIUM
+    assert kpi_prop.font().tabular_digits
+
+    let kpi_mono = t.display_medium_emphasized.tabular_mono()
+    assert kpi_mono.tabular_digits
+    assert kpi_mono.face == ui.FACE_TABULAR_MONO
+    assert kpi_mono.font().face == ui.FACE_TABULAR_MONO
+    assert kpi_mono.font().tabular_digits
+
+    // Line-height trim toggle.
+    let untrimmed = t.body_large.with_trim_line_height(false)
+    assert !untrimmed.trim_line_height
+    assert !untrimmed.font().trim_line_height
+    assert untrimmed.font().line_height == 24.0
+
+    // Discrete weight promotion across all ui.FACE_* slots.
+    assert TextStyle.new(16.0, 24.0, 0.0, ui.FACE_LIGHT).emphasized().face == ui.FACE_REGULAR
+    assert TextStyle.new(16.0, 24.0, 0.0, ui.FACE_REGULAR).emphasized().face == ui.FACE_MEDIUM
+    assert TextStyle.new(16.0, 24.0, 0.0, ui.FACE_MEDIUM).emphasized().face == ui.FACE_BOLD
+    assert TextStyle.new(16.0, 24.0, 0.0, ui.FACE_SEMIBOLD).emphasized().face == ui.FACE_BOLD
+    assert TextStyle.new(16.0, 24.0, 0.0, ui.FACE_BOLD).emphasized().face == ui.FACE_BOLD
+    assert TextStyle.new(16.0, 24.0, 0.0, ui.FACE_MONO).emphasized().face == ui.FACE_MONO
+    assert TextStyle.new(16.0, 24.0, 0.0, ui.FACE_TABULAR_MONO).emphasized().face == ui.FACE_TABULAR_MONO
+    let user_slot: u8 = ui.FACE_USER + 2u8
+    assert TextStyle.new(16.0, 24.0, 0.0, user_slot).emphasized().face == user_slot
+
+    // Brand vs plain role classification and Typography.with_brand_faces().
+    let brand_reg: u8 = ui.FACE_USER
+    let brand_emph: u8 = ui.FACE_USER + 1u8
+    let branded = t.with_brand_faces(brand_reg, brand_emph)
+    let brand_count: u64 = 0
+    for role in TypeRole.all() {
+        assert !role.name().is_empty()
+        if role.is_brand() {
+            brand_count += 1
+            assert branded.get(role).face == brand_reg
+            assert branded.emphasized(role).face == brand_emph
+        } else {
+            assert branded.get(role) == t.get(role)
+            assert branded.emphasized(role) == t.emphasized(role)
+        }
+    }
+    assert brand_count == 7u64
+}
+
+test "non-finite and negative TextStyle inputs sanitize safely without NaN" {
+    let zero: f32 = 0.0
+    let nan: f32 = zero / zero
+    let pinf: f32 = 1.0 / zero
+    let ninf: f32 = -1.0 / zero
+    let neg_zero: f32 = -zero
+
+    let s_bad = TextStyle.new(nan, ninf, pinf, ui.FACE_REGULAR)
+    assert s_bad.size_pt == 0.0
+    assert s_bad.line_height == 0.0
+    assert s_bad.letter_spacing == 0.0
+
+    let s_neg = TextStyle.new(-12.0, -24.0, neg_zero, ui.FACE_MEDIUM)
+    assert s_neg.size_pt == 0.0
+    assert s_neg.line_height == 0.0
+    assert s_neg.letter_spacing == 0.0
+
+    // Direct struct literals with bad floats also sanitize when converted to ui.Font.
+    let raw = TextStyle { size_pt: nan, line_height: pinf, letter_spacing: nan, face: ui.FACE_BOLD }
+    let f = raw.font()
+    assert f.size_pt == 0.0 && f.scale == 0.0 && f.line_height == 0.0 && f.letter_spacing == 0.0
+
+    let updated = Typography.baseline().body_large.with_size(-1.0, nan).with_letter_spacing(ninf)
+    assert updated.size_pt == 0.0 && updated.line_height == 0.0 && updated.letter_spacing == 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_typography_exercise() -> ui.Style {
+    let t = Typography.baseline()
+    let branded = t.with_brand_faces(ui.FACE_USER, ui.FACE_USER + 1u8)
+    let dl = branded.resolve(.DisplayLarge, .Emphasized).tabular_mono()
+    let bm = branded.get(.BodyMedium).with_trim_line_height(false)
+    let _ = TypeRole.DisplayLarge.is_brand()
+    let _ = TypeRole.BodyMedium.name()
+    let st = dl.apply(ui.Style.plain())
+    bm.apply_aligned(st, ui.TextAlign.Center)
+}
+
+test "all typography helpers enforce zero-alloc budget" {
+    let st = zero_alloc_typography_exercise()
+    assert st.font.size_pt == 14.0
+    assert st.font.line_height == 20.0
+    assert !st.font.trim_line_height
+    assert st.text_align == .Some(ui.TextAlign.Center)
+}
+
+@derive(Copy)
+struct LayoutHarness {}
+
+priv fn draw_type_scale(_s: LayoutHarness, mut v: ui.View<u64>) {
+    let t = Typography.baseline()
+    let bg = ui.Color.srgb(20u8, 18u8, 24u8, 1.0)
+    let ink = ui.Color.srgb(230u8, 225u8, 229u8, 1.0)
+    let root_st = v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: root_st }) { mut v =>
+        let dl_st = v.style(t.display_large.apply(ui.Style { color: .Some(ink) }))
+        let hl_st = v.style(t.headline_large_emphasized.apply(ui.Style { color: .Some(ink) }))
+        let tm_st = v.style(t.title_medium_emphasized.apply(ui.Style { color: .Some(ink) }))
+        let bl_st = v.style(t.body_large.apply(ui.Style { color: .Some(ink) }))
+        let ls_st = v.style(t.label_small.apply(ui.Style { color: .Some(ink) }))
+        let untrim_st = v.style(t.body_large.with_trim_line_height(false).apply(ui.Style { color: .Some(ink) }))
+        let tight_st = v.style(t.body_large.with_letter_spacing(0.0).apply(ui.Style { color: .Some(ink) }))
+        let kpi_st = v.style(t.headline_medium_emphasized.tabular_mono().apply_aligned(ui.Style { color: .Some(ink) }, ui.TextAlign.Right))
+
+        v.text("display_large", "Display 57", dl_st)
+        v.text("headline_large_emph", "Headline 32", hl_st)
+        v.text("title_medium_emph", "Title 16", tm_st)
+        v.text("body_large", "Body 16", bl_st)
+        v.text("body_large_tight", "Body 16", tight_st)
+        v.text("label_small", "Label 11", ls_st)
+
+        // Two-line paragraphs comparing trimmed vs untrimmed M3 line_height (24 pt).
+        v.text("para_trim", "First line\nSecond line", bl_st)
+        v.text("para_untrim", "First line\nSecond line", untrim_st)
+
+        // Fixed-width box with right-aligned tabular mono numeral.
+        v.text_box("kpi", "12:34", ui.Sizing.fixed(160.0), ui.Sizing.Hug, kpi_st)
+    }
+}
+
+test "headless FakeShell text layout honors type scale sizes, weights, tracking, and line_height trim" {
+    let w = ui.Scene.open<u64>(64, 640.0, 960.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(LayoutHarness {}, mut sh, ui.OutlineText {}, draw_type_scale)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 640.0, 960.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    let root = ui.key("root")
+    let .Some(i_dl) = w.slab.shown.find(root.child("display_large")) else { assert false; return }
+    let .Some(i_hl) = w.slab.shown.find(root.child("headline_large_emph")) else { assert false; return }
+    let .Some(i_tm) = w.slab.shown.find(root.child("title_medium_emph")) else { assert false; return }
+    let .Some(i_bl) = w.slab.shown.find(root.child("body_large")) else { assert false; return }
+    let .Some(i_bt) = w.slab.shown.find(root.child("body_large_tight")) else { assert false; return }
+    let .Some(i_ls) = w.slab.shown.find(root.child("label_small")) else { assert false; return }
+    let .Some(i_pt) = w.slab.shown.find(root.child("para_trim")) else { assert false; return }
+    let .Some(i_pu) = w.slab.shown.find(root.child("para_untrim")) else { assert false; return }
+    let .Some(i_kpi) = w.slab.shown.find(root.child("kpi")) else { assert false; return }
+
+    // Monotonic visual hierarchy across Display -> Headline -> Title/Body -> Label.
+    assert w.slab.shown.presented[i_dl].h > w.slab.shown.presented[i_hl].h
+    assert w.slab.shown.presented[i_hl].h > w.slab.shown.presented[i_tm].h
+    assert w.slab.shown.presented[i_tm].h > w.slab.shown.presented[i_ls].h
+
+    // Positive tracking (+0.5 pt on BodyLarge) widens text compared to 0.0 tracking under OutlineText.
+    assert w.slab.shown.presented[i_bl].w > w.slab.shown.presented[i_bt].w
+
+    // Untrimmed 2-line BodyLarge reserves exact 2 * 24.0 = 48.0 pt box height; trimmed keeps
+    // first ascent + last descent natural (strictly shorter when natural < line_height).
+    assert std.f32.abs(w.slab.shown.presented[i_pu].h - 48.0) < 0.01
+    assert w.slab.shown.presented[i_pt].h < w.slab.shown.presented[i_pu].h
+    assert w.slab.shown.presented[i_pt].h > 24.0
+
+    // Discrete face slots and alignment propagate cleanly into presented styles.
+    assert w.slab.shown.style[i_dl].font.face == ui.FACE_REGULAR
+    assert w.slab.shown.style[i_hl].font.face == ui.FACE_MEDIUM
+    assert w.slab.shown.style[i_tm].font.face == ui.FACE_BOLD
+    assert w.slab.shown.style[i_kpi].font.face == ui.FACE_TABULAR_MONO
+    assert w.slab.shown.style[i_kpi].font.tabular_digits
+    assert w.slab.shown.style[i_kpi].text_align == .Some(ui.TextAlign.Right)
+}

@@ -1,0 +1,721 @@
+namespace material.surface_tests
+
+@derive(Copy, Eq)
+enum Action {
+    Card { tag: u64 }
+    Padded
+    Disabled
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+struct Harness {
+    dark: bool = true
+    dragged: bool = false
+    activations: u64 = 0
+    last_tag: u64 = 0
+    padded_hits: u64 = 0
+    disabled_hits: u64 = 0
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn read_ambient_content() -> ui.Color needs { material.surface.ContentColor } {
+    material.surface.ContentColor.color()
+}
+
+priv fn draw_ambient_label<M>(mut v: ui.View<M>, key: str, text: str) needs { material.surface.ContentColor } {
+    let fg = material.surface.ContentColor.color()
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+        color: .Some(fg)
+    })
+    v.text_box(key, text, .Fill, .Fill, st)
+    v.decorative()
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        v.row("levels", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            material.surface.surface(
+                mut v, "lvl0",
+                ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 48.0 } },
+                material.surface.SurfaceSpec {
+                    tonal: .Level0
+                    shadow: .Level0
+                    shape: sh.small
+                    border_w: 1.0
+                },
+            ) { mut v, move fg =>
+                provide { material.surface.ContentColor.Of(fg) } {
+                    draw_ambient_label(mut v, "lbl", "Level 0")
+                }
+            }
+            material.surface.surface(
+                mut v, "lvl2",
+                ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 48.0 } },
+                material.surface.SurfaceSpec {
+                    tonal: .Level2
+                    shadow: .Level2
+                    shape: sh.medium
+                },
+            ) { mut v, move fg =>
+                provide { material.surface.ContentColor.Of(fg) } {
+                    draw_ambient_label(mut v, "lbl", "Level 2")
+                }
+            }
+            material.surface.surface(
+                mut v, "primary_box",
+                ui.Box { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 48.0 } },
+                material.surface.SurfaceSpec {
+                    color: .Some(c.primary_container)
+                    shadow: .Level1
+                    shape: sh.large
+                },
+            ) { mut v, move fg =>
+                provide { material.surface.ContentColor.Of(fg) } {
+                    draw_ambient_label(mut v, "lbl", "Primary")
+                }
+            }
+        }
+        v.row("interactive", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+            material.surface.interactive_surface(
+                mut v, "card",
+                ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 64.0 } },
+                material.surface.SurfaceSpec {
+                    tonal: .Level1
+                    shadow: .Level1
+                    shape: sh.medium
+                    dragged: s.dragged
+                },
+                s.press,
+                wrap_interact,
+                .Card { tag: 7 },
+            ) { mut v, move fg =>
+                v.describe_label("Interactive card")
+                provide { material.surface.ContentColor.Of(fg) } {
+                    draw_ambient_label(mut v, "lbl", "Tap card")
+                }
+            }
+            material.surface.interactive_surface(
+                mut v, "padded_card",
+                ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 64.0 }, pad: ui.Insets.all(12.0) },
+                material.surface.SurfaceSpec {
+                    color: .Some(c.secondary_container)
+                    shape: sh.medium
+                },
+                s.press,
+                wrap_interact,
+                .Padded,
+            ) { mut v, move fg =>
+                provide { material.surface.ContentColor.Of(fg) } {
+                    draw_ambient_label(mut v, "lbl", "Padded")
+                }
+            }
+            v.describe_label("Padded card")
+            material.surface.interactive_surface(
+                mut v, "disabled_card",
+                ui.Box { w: .Fixed { pt: 140.0 }, h: .Fixed { pt: 64.0 } },
+                material.surface.SurfaceSpec {
+                    tonal: .Level2
+                    shadow: .Level2
+                    shape: sh.medium
+                    border_w: 1.0
+                    disabled: true
+                },
+                s.press,
+                wrap_interact,
+                .Disabled,
+            ) { mut v, move fg =>
+                v.describe_label("Disabled card")
+                provide { material.surface.ContentColor.Of(fg) } {
+                    draw_ambient_label(mut v, "lbl", "Locked")
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Interact(ev) => {
+            // Note: NO manual `s.press.release()` anywhere! `Press.route` guarantees it.
+            let .Some(action) = s.press.route(move ev) else { return move cmds }
+            match action {
+                .Card { tag } => {
+                    s.activations += 1
+                    s.last_tag = tag
+                }
+                .Padded => {
+                    s.padded_hits += 1
+                }
+                .Disabled => {
+                    s.disabled_hits += 1
+                }
+            }
+        }
+    }
+    move cmds
+}
+
+test "all 6 M3 elevation levels map to exact pt heights, tonal surface colors, and monotonic shadows" {
+    assert material.surface.Elevation.Level0.pt() == 0.0
+    assert material.surface.Elevation.Level1.pt() == 1.0
+    assert material.surface.Elevation.Level2.pt() == 3.0
+    assert material.surface.Elevation.Level3.pt() == 6.0
+    assert material.surface.Elevation.Level4.pt() == 8.0
+    assert material.surface.Elevation.Level5.pt() == 12.0
+
+    let schemes = [
+        material.color.ColorScheme.baseline_light(),
+        material.color.ColorScheme.baseline_dark(),
+        material.color.ColorScheme.from_seed(0x006a6au32, .Dark, .Expressive, .Standard),
+    ]
+    for sc in schemes {
+        assert material.surface.surface_at(sc, .Level0) == sc.surface
+        assert material.surface.surface_at(sc, .Level1) == sc.surface_container_low
+        assert material.surface.surface_at(sc, .Level2) == sc.surface_container
+        assert material.surface.surface_at(sc, .Level3) == sc.surface_container_high
+        assert material.surface.surface_at(sc, .Level4) == sc.surface_container_highest
+        assert material.surface.surface_at(sc, .Level5) == sc.surface_container_highest
+
+        let st3 = material.surface.apply_elevation(ui.Style.plain(), .Level3, sc)
+        let sh3 = material.surface.Shadow.for_level(.Level3, sc.is_dark())
+        assert st3.bg == .Some(sc.surface_container_high)
+        assert st3.shadow_blur == sh3.blur
+        assert st3.shadow_dy == sh3.dy
+        assert st3.shadow_alpha == sh3.alpha
+    }
+
+    let levels = [
+        material.surface.Elevation.Level0,
+        material.surface.Elevation.Level1,
+        material.surface.Elevation.Level2,
+        material.surface.Elevation.Level3,
+        material.surface.Elevation.Level4,
+        material.surface.Elevation.Level5,
+    ]
+    let sh0_l = material.surface.Shadow.for_level(.Level0, false)
+    let sh0_d = material.surface.Shadow.for_level(.Level0, true)
+    assert sh0_l == material.surface.Shadow.none() && sh0_d == material.surface.Shadow.none()
+
+    for i in 1u64..levels.len {
+        let prev_l = material.surface.Shadow.for_level(levels[i - 1u64], false)
+        let cur_l = material.surface.Shadow.for_level(levels[i], false)
+        let cur_d = material.surface.Shadow.for_level(levels[i], true)
+        assert cur_l.blur > prev_l.blur
+        assert cur_l.dy > prev_l.dy
+        assert cur_l.alpha > prev_l.alpha
+        assert cur_d.blur == cur_l.blur && cur_d.dy == cur_l.dy
+        assert cur_d.alpha > cur_l.alpha
+    }
+}
+
+test "content_color_for resolves every M3 container and surface role and falls back cleanly" {
+    let dark = material.color.ColorScheme.baseline_dark()
+    let light = material.color.ColorScheme.baseline_light()
+    let schemes = [dark, light]
+
+    for sc in schemes {
+        assert material.surface.content_color_for(sc, sc.primary) == sc.on_primary
+        assert material.surface.content_color_for(sc, sc.secondary) == sc.on_secondary
+        assert material.surface.content_color_for(sc, sc.tertiary) == sc.on_tertiary
+        assert material.surface.content_color_for(sc, sc.error) == sc.on_error
+        assert material.surface.content_color_for(sc, sc.primary_container) == sc.on_primary_container
+        assert material.surface.content_color_for(sc, sc.secondary_container) == sc.on_secondary_container
+        assert material.surface.content_color_for(sc, sc.tertiary_container) == sc.on_tertiary_container
+        assert material.surface.content_color_for(sc, sc.error_container) == sc.on_error_container
+        assert material.surface.content_color_for(sc, sc.inverse_surface) == sc.inverse_on_surface
+        assert material.surface.content_color_for(sc, sc.surface) == sc.on_surface
+        assert material.surface.content_color_for(sc, sc.background) == sc.on_background
+        assert material.surface.content_color_for(sc, sc.surface_dim) == sc.on_surface
+        assert material.surface.content_color_for(sc, sc.surface_bright) == sc.on_surface
+        assert material.surface.content_color_for(sc, sc.surface_container_lowest) == sc.on_surface
+        assert material.surface.content_color_for(sc, sc.surface_container_low) == sc.on_surface
+        assert material.surface.content_color_for(sc, sc.surface_container) == sc.on_surface
+        assert material.surface.content_color_for(sc, sc.surface_container_high) == sc.on_surface
+        assert material.surface.content_color_for(sc, sc.surface_container_highest) == sc.on_surface
+        assert material.surface.content_color_for(sc, sc.surface_variant) == sc.on_surface_variant
+
+        // Unrecognized custom color returns `.None` from `try_content_color_for` and falls back to `on_surface`.
+        let custom = ui.Color.from_rgb(0x123456u32, 1.0)
+        assert material.surface.try_content_color_for(sc, custom) is .None
+        assert material.surface.content_color_for(sc, custom) == sc.on_surface
+        assert material.surface.try_content_color_for(sc, ui.Color.clear()) is .None
+        assert material.surface.content_color_for(sc, ui.Color.clear()) == sc.on_surface
+    }
+
+    // Fixed accent roles: in dark mode `*_fixed` is distinct from `*_container`, and in light
+    // mode `*_fixed_dim` is distinct from `primary`/`secondary`/`tertiary` (matching Compose M3
+    // precedence when baseline roles share an exact sRGB hex).
+    let dark_only = material.color.ColorScheme.baseline_dark()
+    assert material.surface.content_color_for(dark_only, dark_only.primary_fixed) == dark_only.on_primary_fixed
+    assert material.surface.content_color_for(dark_only, dark_only.secondary_fixed) == dark_only.on_secondary_fixed
+    assert material.surface.content_color_for(dark_only, dark_only.tertiary_fixed) == dark_only.on_tertiary_fixed
+
+    let light_only = material.color.ColorScheme.baseline_light()
+    assert material.surface.content_color_for(light_only, light_only.primary_fixed_dim) == light_only.on_primary_fixed
+    assert material.surface.content_color_for(light_only, light_only.secondary_fixed_dim) == light_only.on_secondary_fixed
+    assert material.surface.content_color_for(light_only, light_only.tertiary_fixed_dim) == light_only.on_tertiary_fixed
+}
+
+test "ContentColor service supports Default, Of, For, and nested provide scoping" {
+    let dark = material.color.ColorScheme.baseline_dark()
+    let light = material.color.ColorScheme.baseline_light()
+
+    provide { material.surface.ContentColor.Default } {
+        assert read_ambient_content() == dark.on_surface
+    }
+
+    provide { material.Theme.BaselineLight } {
+        provide { material.surface.ContentColor.For(light.surface) } {
+            assert read_ambient_content() == light.on_surface
+            provide { material.surface.ContentColor.For(light.primary) } {
+                assert read_ambient_content() == light.on_primary
+                provide { material.surface.ContentColor.Of(light.error) } {
+                    assert read_ambient_content() == light.error
+                }
+                assert read_ambient_content() == light.on_primary
+            }
+            assert read_ambient_content() == light.on_surface
+        }
+    }
+}
+
+test "M3 state layer alphas and compositing handle opaque, transparent, disabled, and non-finite inputs" {
+    assert material.surface.HOVER_ALPHA == 0.08
+    assert material.surface.FOCUS_ALPHA == 0.10
+    assert material.surface.PRESSED_ALPHA == 0.10
+    assert material.surface.DRAGGED_ALPHA == 0.16
+    assert material.surface.DISABLED_CONTAINER_ALPHA == 0.12
+    assert material.surface.DISABLED_CONTENT_ALPHA == 0.38
+
+    assert material.surface.InteractionState.Enabled.alpha() == 0.0
+    assert material.surface.InteractionState.Hovered.alpha() == 0.08
+    assert material.surface.InteractionState.Focused.alpha() == 0.10
+    assert material.surface.InteractionState.Pressed.alpha() == 0.10
+    assert material.surface.InteractionState.Dragged.alpha() == 0.16
+    assert material.surface.InteractionState.Disabled.alpha() == 0.0
+
+    let sc = material.color.ColorScheme.baseline_dark()
+    let hover = material.surface.state_layer(sc.primary, sc.on_primary, material.surface.HOVER_ALPHA)
+    assert hover == ui.Color.over_srgb(sc.primary, sc.on_primary, 0.08)
+
+    // Transparent base produces a translucent state layer over the backdrop.
+    let clear_hover = material.surface.state_layer(ui.Color.clear(), sc.primary, material.surface.HOVER_ALPHA)
+    assert clear_hover == sc.primary.with_alpha(0.08)
+
+    // Non-positive or NaN alpha returns base unchanged; alpha > 1 clamps to 1.
+    assert material.surface.state_layer(sc.surface, sc.on_surface, 0.0) == sc.surface
+    assert material.surface.state_layer(sc.surface, sc.on_surface, -0.5) == sc.surface
+    assert material.surface.state_layer(sc.surface, sc.on_surface, std.f32.NAN) == sc.surface
+    assert material.surface.state_layer(ui.Color.clear(), sc.primary, 2.5) == sc.primary.with_alpha(1.0)
+
+    assert material.surface.disabled_container(sc) == sc.on_surface.with_alpha(0.12)
+    assert material.surface.disabled_content(sc) == sc.on_surface.with_alpha(0.38)
+}
+
+test "Press.route automatically clears active press on Activate without leaking stuck presses" {
+    let p = material.surface.Press {}
+    let id_a = ui.key("card_a")
+    let id_b = ui.key("card_b")
+
+    // Down sets active and ripple.
+    let r0 = p.route<Action>(.Press(.Down { id: id_a, x: 24.0, y: 12.0, w: 120.0, h: 48.0 }))
+    assert r0 is .None
+    assert p.is_pressed(id_a) && p.has_ripple(id_a)
+    assert !p.is_pressed(id_b)
+
+    // Release for another id does not clear id_a.
+    let r1 = p.route<Action>(.Press(.Release { id: id_b }))
+    assert r1 is .None && p.is_pressed(id_a)
+
+    // Activate automatically clears active press while preserving ripple origin for fade-out.
+    let r2 = p.route<Action>(.Activate(.Card { tag: 99 }))
+    assert r2 == .Some(.Card { tag: 99 })
+    assert !p.is_pressed(id_a)
+    assert p.has_ripple(id_a)
+
+    // Outside release also clears active press without activating.
+    let _ = p.route<Action>(.Press(.Down { id: id_b, x: 5.0, y: 5.0, w: 60.0, h: 40.0 }))
+    assert p.is_pressed(id_b)
+    let r3 = p.route<Action>(.Press(.Release { id: id_b }))
+    assert r3 is .None
+    assert !p.is_pressed(id_b) && p.has_ripple(id_b)
+
+    // Non-finite / negative coordinates sanitize safely.
+    let _ = p.route<Action>(.Press(.Down {
+        id: id_a, x: std.f32.NAN, y: -10.0, w: std.f32.INFINITY, h: 0.0,
+    }))
+    assert p.x == 0.0 && p.y == 0.0 && p.w == 0.0 && p.h == 0.0
+    assert material.surface.ripple_max_radius(std.f32.NAN, 0.0, 100.0, 50.0) > 0.0
+    assert material.surface.ripple_max_radius(10.0, 10.0, 0.0, 50.0) == 0.0
+}
+
+test "surface and interactive_surface emit tonal bg, shadow, ContentColor, single-layer ripple, and zero lint findings" {
+    let polarities = [true, false]
+    for dark in polarities {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(256, 800.0, 320.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 800.0, 320.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0
+
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let levels = ui.key("root").child("levels")
+        let .Some(i0) = w.slab.shown.find(levels.child("lvl0")) else { assert false; return }
+        let .Some(i2) = w.slab.shown.find(levels.child("lvl2")) else { assert false; return }
+        let .Some(ip) = w.slab.shown.find(levels.child("primary_box")) else { assert false; return }
+        let .Some(ip_lbl) = w.slab.shown.find(levels.child("primary_box").child("lbl")) else { assert false; return }
+
+        assert w.slab.shown.style[i0].bg == .Some(sc.surface)
+        assert w.slab.shown.style[i0].shadow_alpha == 0.0
+        assert w.slab.shown.style[i0].border == .Some(sc.outline_variant)
+        assert w.slab.shown.style[i0].border_w == 1.0
+
+        assert w.slab.shown.style[i2].bg == .Some(sc.surface_container)
+        assert w.slab.shown.style[i2].shadow_alpha > 0.0
+        assert w.slab.shown.style[i2].radius == material.shape.RADIUS_MEDIUM
+
+        assert w.slab.shown.style[ip].bg == .Some(sc.primary_container)
+        assert w.slab.shown.style[ip].color == .Some(sc.on_primary_container)
+        assert w.slab.shown.style[ip_lbl].color == .Some(sc.on_primary_container)
+    }
+}
+
+test "interactive_surface enforces single-layer opacity, corner-clamped ripples, auto-release, dragged, and disabled" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 800.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let sc = material.color.ColorScheme.baseline_dark()
+    let inter = ui.key("root").child("interactive")
+    let card_id = inter.child("card")
+    let padded_id = inter.child("padded_card")
+    let dis_id = inter.child("disabled_card")
+    let ripple_id = card_id.child("ripple_wrap").child("ripple")
+
+    // Resting state: 8% hover_bg, 10% focus pressed_bg, no ripple node yet.
+    let .Some(ix0) = w.slab.shown.find(card_id) else { assert false; return }
+    let card_r = w.slab.shown.presented[ix0]
+    let base_bg = sc.surface_container_low
+    let fg = sc.on_surface
+    assert w.slab.shown.style[ix0].bg == .Some(base_bg)
+    assert w.slab.shown.style[ix0].hover_bg == .Some(material.surface.state_layer(base_bg, fg, 0.08))
+    assert w.slab.shown.style[ix0].pressed_bg == .Some(material.surface.state_layer(base_bg, fg, 0.10))
+    assert w.slab.shown.style[ix0].clip_children
+    assert w.slab.shown.find(ripple_id) is .None
+
+    // Pointer down near bottom-right corner: single-layer invariant (hover_bg & pressed_bg == base_bg)
+    // and ripple expands cleanly inside clipped bounds with 0 strict layout-lint findings.
+    let edge_x = card_r.x + card_r.w - 1.0
+    let edge_y = card_r.y + card_r.h - 1.0
+    w.input_with(mut s, .Down { x: edge_x, y: edge_y }, draw_harness, on_harness)
+    assert s.press.is_pressed(card_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 48_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(ix_down) = w.slab.shown.find(card_id) else { assert false; return }
+    assert w.slab.shown.style[ix_down].hover_bg == .Some(base_bg)
+    assert w.slab.shown.style[ix_down].pressed_bg == .Some(base_bg)
+    let .Some(rip_ix) = w.slab.shown.find(ripple_id) else { assert false; return }
+    assert w.slab.shown.style[rip_ix].corners == ui.CornerShape.Circle
+    assert w.slab.shown.style[rip_ix].scale > 1.0
+    let .Some(rip_bg) = w.slab.shown.style[rip_ix].bg else { assert false; return }
+    assert rip_bg.a > 0.0 && rip_bg.a <= material.surface.PRESSED_ALPHA + 0.005
+
+    let edge_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 800.0, 320.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert edge_findings.len() == 0
+
+    // Pointer up OUTSIDE bounds releases press without activating.
+    w.input_with(mut s, .Up { x: card_r.x + card_r.w + 40.0, y: edge_y }, draw_harness, on_harness)
+    assert !s.press.is_pressed(card_id)
+    assert s.activations == 0
+
+    // Input.Cancel releases active press without activating.
+    let cx = card_r.x + card_r.w * 0.5
+    let cy = card_r.y + card_r.h * 0.5
+    w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+    assert s.press.is_pressed(card_id)
+    w.input_with(mut s, .Cancel, draw_harness, on_harness)
+    assert !s.press.is_pressed(card_id)
+    assert s.activations == 0
+
+    // Pointer down then up INSIDE bounds activates AND auto-releases press via Press.route!
+    w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+    assert s.press.is_pressed(card_id)
+    w.input_with(mut s, .Up { x: cx, y: cy }, draw_harness, on_harness)
+    assert !s.press.is_pressed(card_id)
+    assert s.activations == 1 && s.last_tag == 7
+
+    // Keyboard / a11y Activate works too.
+    w.input_with(mut s, .Activate { id: card_id }, draw_harness, on_harness)
+    assert s.activations == 2 && s.last_tag == 7
+
+    // Padded interactive surface keeps edge-to-edge ripple alignment, attaches a11y label, and clicks cleanly.
+    let .Some(pad_sem) = w.a11y.node(padded_id) else { assert false; return }
+    assert pad_sem.label_len == 11u32
+    let .Some(pr) = rect_of(w.slab.shown, padded_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: pr.x + 1.0, y: pr.y + 1.0 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 96_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let pad_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 800.0, 320.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert pad_findings.len() == 0
+    w.input_with(mut s, .Up { x: pr.x + 1.0, y: pr.y + 1.0 }, draw_harness, on_harness)
+    assert !s.press.is_pressed(padded_id)
+    assert s.padded_hits == 1
+
+    // Dragged state applies single 16% state layer and clears hover/pressed overrides.
+    s.dragged = true
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 900_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix_drag) = w.slab.shown.find(card_id) else { assert false; return }
+    let want_drag = material.surface.state_layer(base_bg, fg, 0.16)
+    let .Some(got_drag) = w.slab.shown.style[ix_drag].bg else { assert false; return }
+    assert std.f32.abs(got_drag.r - want_drag.r) < 0.002
+    assert std.f32.abs(got_drag.g - want_drag.g) < 0.002
+    assert std.f32.abs(got_drag.b - want_drag.b) < 0.002
+    assert w.slab.shown.style[ix_drag].hover_bg is .None
+    assert w.slab.shown.style[ix_drag].pressed_bg is .None
+    s.dragged = false
+
+    // Disabled surface flattens shadow, exposes ui.DISABLED, and ignores pointer + Activate.
+    let .Some(ix_dis) = w.slab.shown.find(dis_id) else { assert false; return }
+    let dis_r = w.slab.shown.presented[ix_dis]
+    assert w.slab.shown.style[ix_dis].shadow_alpha == 0.0
+    assert w.slab.shown.style[ix_dis].bg == .Some(material.surface.disabled_container(sc))
+    assert w.slab.shown.style[ix_dis].color == .Some(material.surface.disabled_content(sc))
+    let .Some(dis_sem) = w.a11y.node(dis_id) else { assert false; return }
+    assert (dis_sem.flags & ui.DISABLED) != 0u8
+    w.input_with(mut s, .Down { x: dis_r.x + 10.0, y: dis_r.y + 10.0 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: dis_r.x + 10.0, y: dis_r.y + 10.0 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: dis_id }, draw_harness, on_harness)
+    assert s.disabled_hits == 0
+}
+
+@derive(Copy)
+struct DirectModel {
+    press: material.surface.Press = material.surface.Press {}
+    clicks: u64 = 0
+}
+
+priv fn draw_direct(s: DirectModel, mut v: ui.View<material.surface.PressAction<u64>>) {
+    provide { material.Theme.BaselineDark } {
+        let sh = material.Theme.shapes()
+        v.col("root", ui.Box { h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+            material.surface.clickable_surface(
+                mut v, "tile",
+                ui.Box { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 48.0 } },
+                material.surface.SurfaceSpec { tonal: .Level2, shape: sh.medium },
+                s.press,
+                42u64,
+            ) { mut v, move fg =>
+                v.describe_label("Direct tile")
+                provide { material.surface.ContentColor.Of(fg) } {
+                    draw_ambient_label(mut v, "lbl", "Click")
+                }
+            }
+        }
+    }
+}
+
+priv fn on_direct(
+    mut s: DirectModel,
+    move ev: material.surface.PressAction<u64>,
+    move cmds: ui.Cmds<material.surface.PressAction<u64>>,
+) -> ui.Cmds<material.surface.PressAction<u64>> {
+    let .Some(tag) = s.press.route(move ev) else { return move cmds }
+    s.clicks += tag
+    move cmds
+}
+
+test "clickable_surface works directly on ui.View<PressAction<A>> with zero wrapper boilerplate" {
+    let s = DirectModel {}
+    let w = ui.Scene.open<material.surface.PressAction<u64>>(64, 320.0, 160.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_direct)
+
+    let tile_id = ui.key("root").child("tile")
+    let .Some(r) = rect_of(w.slab.shown, tile_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + 20.0, y: r.y + 20.0 }, draw_direct, on_direct)
+    assert s.press.is_pressed(tile_id)
+    w.input_with(mut s, .Up { x: r.x + 20.0, y: r.y + 20.0 }, draw_direct, on_direct)
+    assert !s.press.is_pressed(tile_id)
+    assert s.clicks == 42u64
+}
+
+test "warm-frame surface and interactive_surface draw allocates zero heap memory" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 800.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Activate a ripple so the ripple_wrap / ripple_quad path is also warmed and measured.
+    let card_id = ui.key("root").child("interactive").child("card")
+    let .Some(r) = rect_of(w.slab.shown, card_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + 20.0, y: r.y + 20.0 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 16_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let before = std.perf.heap_allocs()
+    for i in 2u64..=12u64 {
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}
+
+priv fn draw_nested_and_hug(s: DirectModel, mut v: ui.View<material.surface.PressAction<u64>>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let sh = material.Theme.shapes()
+        v.col("root", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            material.surface.surface(
+                mut v, "outer",
+                ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0) },
+                material.surface.SurfaceSpec {
+                    color: .Some(c.primary_container)
+                    shape: sh.large
+                },
+            ) { mut v, move outer_fg =>
+                provide { material.surface.ContentColor.Of(outer_fg) } {
+                    v.col("inner_col", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                        let st_outer = v.style(ui.Style {
+                            font: ui.Font.body()
+                            color: .Some(material.surface.ContentColor.color())
+                        })
+                        v.text("outer_txt", "Outer primary container", st_outer)
+                        material.surface.surface(
+                            mut v, "inner",
+                            ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(8.0) },
+                            material.surface.SurfaceSpec.elevated(.Level3),
+                        ) { mut v, move inner_fg =>
+                            provide { material.surface.ContentColor.Of(inner_fg) } {
+                                let st_inner = v.style(ui.Style {
+                                    font: ui.Font.body()
+                                    color: .Some(material.surface.ContentColor.color())
+                                })
+                                v.text("inner_txt", "Inner elevated surface", st_inner)
+                            }
+                        }
+                        let st_after = v.style(ui.Style {
+                            font: ui.Font.body()
+                            color: .Some(material.surface.ContentColor.color())
+                        })
+                        v.text("after_txt", "Restored outer content color", st_after)
+                    }
+                }
+            }
+            material.surface.clickable_surface(
+                mut v, "hug_card",
+                ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0) },
+                material.surface.SurfaceSpec { tonal: .Level2, shape: sh.medium },
+                s.press,
+                1u64,
+            ) { mut v, move fg =>
+                let st = v.style(ui.Style { font: ui.Font.body(), color: .Some(fg) })
+                v.text("hug_lbl", "Hug height interactive card", st)
+            }
+            v.describe_label("Hug card")
+        }
+    }
+}
+
+test "nested surfaces scope ContentColor cleanly and hug-sized interactive surfaces clamp ripples at all 4 corners" {
+    let s = DirectModel {}
+    let w = ui.Scene.open<material.surface.PressAction<u64>>(128, 480.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_nested_and_hug)
+
+    let sc = material.color.ColorScheme.baseline_dark()
+    let root = ui.key("root")
+    let inner_col = root.child("outer").child("inner_col")
+    let .Some(io) = w.slab.shown.find(inner_col.child("outer_txt")) else { assert false; return }
+    let .Some(ii) = w.slab.shown.find(inner_col.child("inner").child("inner_txt")) else { assert false; return }
+    let .Some(ia) = w.slab.shown.find(inner_col.child("after_txt")) else { assert false; return }
+    assert w.slab.shown.style[io].color == .Some(sc.on_primary_container)
+    assert w.slab.shown.style[ii].color == .Some(sc.on_surface)
+    assert w.slab.shown.style[ia].color == .Some(sc.on_primary_container)
+
+    let hug_id = root.child("hug_card")
+    let .Some(hr0) = rect_of(w.slab.shown, hug_id) else { assert false; return }
+    assert hr0.h > 0.0
+
+    // Press near all 4 corners of the hug-sized interactive surface; height must remain stable
+    // and strict layout lint must report 0 findings on every corner.
+    let corners: [(f32, f32); 4] = [
+        (hr0.x + 0.5, hr0.y + 0.5),
+        (hr0.x + hr0.w - 0.5, hr0.y + 0.5),
+        (hr0.x + 0.5, hr0.y + hr0.h - 0.5),
+        (hr0.x + hr0.w - 0.5, hr0.y + hr0.h - 0.5),
+    ]
+    let tick: u64 = 1u64
+    for pt in corners {
+        w.input_with(mut s, .Down { x: pt.0, y: pt.1 }, draw_nested_and_hug, on_direct)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_nested_and_hug)
+        w.input_with(mut s, .Tick { now_ns: tick * 32_000_000u64 }, draw_nested_and_hug, on_direct)
+        tick += 1u64
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_nested_and_hug)
+
+        let .Some(hr_cur) = rect_of(w.slab.shown, hug_id) else { assert false; return }
+        assert std.f32.abs(hr_cur.h - hr0.h) < 0.01
+        let f = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 480.0, 320.0)
+            theme: .Dark
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert f.len() == 0
+
+        w.input_with(mut s, .Up { x: pt.0, y: pt.1 }, draw_nested_and_hug, on_direct)
+        assert !s.press.is_pressed(hug_id)
+    }
+    assert s.clicks == 4u64
+}

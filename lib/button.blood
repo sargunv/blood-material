@@ -1,19 +1,15 @@
 /// Material 3 Expressive Buttons (Filled, Tonal, Elevated, Outlined, Text, Toggle)
-/// built on Blood `pkg/ui`, `material.Theme`, `material.motion`, and `material.shape`.
+/// built on `material.Theme`, `material.typography`, `material.surface`, `material.icon`,
+/// `material.motion`, and `material.shape`.
 ///
 /// Implements the 5-tier M3E size scale (`ExtraSmall` 32 pt .. `ExtraLarge` 136 pt),
-/// `Round` and `Square` container shapes, M3E state layers (`0.08` hover, `0.10` pressed),
-/// springy corner-radius morphing on toggle and press, portable clipped circular press
-/// ripples (`clip_children: true` + `corners: .Circle` + `v.spring` from `v.on_input`),
-/// disabled state, and keyboard + screen-reader accessibility with zero warm-frame heap
-/// allocations.
+/// `Round` and `Square` container shapes, optional leading `material.icon.Icon` and
+/// icon-only presentation, unified `material.surface` tonal elevation, `ContentColor`,
+/// state layers (`0.08` hover, `0.10` focus/pressed), springy corner-radius morphing on
+/// toggle and press, portable clipped circular press ripples via `PressAction<A>` (making
+/// stuck presses impossible), disabled state, and keyboard + screen-reader accessibility
+/// with zero warm-frame heap allocations.
 namespace material
-
-priv const HOVER_STATE_ALPHA: f32 = 0.08
-priv const PRESSED_STATE_ALPHA: f32 = 0.10
-priv const DISABLED_CONTAINER_ALPHA: f32 = 0.12
-priv const DISABLED_CONTENT_ALPHA: f32 = 0.38
-priv const RIPPLE_BASE_DIAM: f32 = 4.0
 
 /// Visual emphasis variant for standard M3E buttons.
 @derive(Copy, Eq, Hash, Show)
@@ -65,16 +61,37 @@ pub struct ButtonMetrics {
     pub outline_w: f32
 }
 
+/// M3E typography scale role associated with `size`.
+@budget(max_heap_allocs: 0)
+pub fn ButtonSize.type_role(size: ButtonSize) -> material.typography.TypeRole {
+    match size {
+        .ExtraSmall | .Small => .LabelLarge
+        .Medium => .TitleMedium
+        .Large => .HeadlineSmall
+        .ExtraLarge => .HeadlineLarge
+    }
+}
+
+/// Resolves the `TextStyle` for `size` against `ty` (`Theme.typography()`).
+@budget(max_heap_allocs: 0)
+pub fn ButtonSize.text_style_for(
+    size: ButtonSize,
+    ty: material.typography.Typography,
+) -> material.typography.TextStyle {
+    ty.get(size.type_role())
+}
+
 /// Returns the M3E layout and corner-radius metrics for `size`.
 @budget(max_heap_allocs: 0)
 pub fn ButtonSize.metrics(size: ButtonSize) -> ButtonMetrics {
+    let ts = material.typography.Typography.baseline().get(size.type_role())
     match size {
         .ExtraSmall => ButtonMetrics {
             height: 32.0
             pad_x: 12.0
-            font_pt: 14.0
-            face: ui.FACE_MEDIUM
-            icon_size: 20.0
+            font_pt: ts.size_pt
+            face: ts.face
+            icon_size: material.icon.SIZE_SMALL
             icon_gap: 8.0
             square_radius: material.shape.RADIUS_MEDIUM
             pressed_radius: material.shape.RADIUS_SMALL
@@ -83,9 +100,9 @@ pub fn ButtonSize.metrics(size: ButtonSize) -> ButtonMetrics {
         .Small => ButtonMetrics {
             height: 40.0
             pad_x: 16.0
-            font_pt: 14.0
-            face: ui.FACE_MEDIUM
-            icon_size: 20.0
+            font_pt: ts.size_pt
+            face: ts.face
+            icon_size: material.icon.SIZE_SMALL
             icon_gap: 8.0
             square_radius: material.shape.RADIUS_MEDIUM
             pressed_radius: material.shape.RADIUS_SMALL
@@ -94,9 +111,9 @@ pub fn ButtonSize.metrics(size: ButtonSize) -> ButtonMetrics {
         .Medium => ButtonMetrics {
             height: 56.0
             pad_x: 24.0
-            font_pt: 16.0
-            face: ui.FACE_MEDIUM
-            icon_size: 24.0
+            font_pt: ts.size_pt
+            face: ts.face
+            icon_size: material.icon.SIZE_DEFAULT
             icon_gap: 8.0
             square_radius: material.shape.RADIUS_LARGE
             pressed_radius: material.shape.RADIUS_MEDIUM
@@ -105,9 +122,9 @@ pub fn ButtonSize.metrics(size: ButtonSize) -> ButtonMetrics {
         .Large => ButtonMetrics {
             height: 96.0
             pad_x: 48.0
-            font_pt: 24.0
-            face: ui.FACE_REGULAR
-            icon_size: 32.0
+            font_pt: ts.size_pt
+            face: ts.face
+            icon_size: material.icon.SIZE_MEDIUM
             icon_gap: 12.0
             square_radius: material.shape.RADIUS_EXTRA_LARGE
             pressed_radius: material.shape.RADIUS_LARGE
@@ -116,9 +133,9 @@ pub fn ButtonSize.metrics(size: ButtonSize) -> ButtonMetrics {
         .ExtraLarge => ButtonMetrics {
             height: 136.0
             pad_x: 64.0
-            font_pt: 32.0
-            face: ui.FACE_REGULAR
-            icon_size: 40.0
+            font_pt: ts.size_pt
+            face: ts.face
+            icon_size: material.icon.SIZE_LARGE
             icon_gap: 16.0
             square_radius: material.shape.RADIUS_EXTRA_LARGE
             pressed_radius: material.shape.RADIUS_LARGE
@@ -202,6 +219,11 @@ pub struct ButtonStyle {
     pub variant: ButtonVariant = .Filled
     pub size: ButtonSize = .Small
     pub shape: ButtonShape = .Round
+    /// Optional leading Material Symbol icon (`material.icon.Icon`).
+    pub icon: Option<material.icon.Icon> = .None
+    /// When `true` and `icon` is `.Some`, renders a square icon-only button while
+    /// preserving `label` as the accessible screen-reader name.
+    pub icon_only: bool = false
     pub disabled: bool = false
     pub fill: bool = false
 }
@@ -212,78 +234,13 @@ pub struct ToggleButtonStyle {
     pub variant: ToggleVariant = .Filled
     pub size: ButtonSize = .Small
     pub shape: ButtonShape = .Round
+    /// Optional leading Material Symbol icon (`material.icon.Icon`).
+    pub icon: Option<material.icon.Icon> = .None
+    /// When `true` and `icon` is `.Some`, renders a square icon-only toggle button while
+    /// preserving `label` as the accessible screen-reader name.
+    pub icon_only: bool = false
     pub disabled: bool = false
     pub fill: bool = false
-}
-
-/// Pointer press-state event emitted by `press_button` and `press_toggle_button`.
-///
-/// Forward into `press.apply(ev)` inside your `on` update function. Because `v.on_input_masked`
-/// returns a single `ui.Reply<Msg>`, releasing the pointer *inside* the button dispatches your
-/// click/toggle `msg` directly without a separate `PressEvent.Release`; call `press.release()`
-/// when handling button/toggle messages in `on` so the button never stays stuck pressed.
-@derive(Copy, Eq)
-pub enum PressEvent {
-    Down { id: ui.Id, x: f32, y: f32, w: f32, h: f32 }
-    Release { id: ui.Id }
-}
-
-/// Lightweight press and ripple state for a screen or surface (one `Press` in `Model`
-/// serves any number of buttons on that screen).
-///
-/// Contract in `on`:
-/// 1. Pass `PressEvent` into `s.press.apply(ev)`.
-/// 2. Call `s.press.release()` when handling click/toggle messages dispatched by
-///    `press_button` or `press_toggle_button` (an inside-bounds pointer release sends `msg`
-///    directly without a separate `PressEvent.Release`).
-@derive(Copy, Eq)
-pub struct Press {
-    pub active: ui.Id = ui.NO_KEY
-    pub ripple: ui.Id = ui.NO_KEY
-    pub x: f32 = 0.0
-    pub y: f32 = 0.0
-    pub w: f32 = 0.0
-    pub h: f32 = 0.0
-}
-
-/// Updates `p` in response to `ev`. Retains the last ripple origin across `Release`
-/// so the clipped circular ripple fades out cleanly from where the press began.
-@budget(max_heap_allocs: 0)
-pub fn Press.apply(mut p: Press, ev: PressEvent) {
-    match ev {
-        .Down { id, x, y, w, h } => {
-            p.active = id
-            p.ripple = id
-            p.x = x
-            p.y = y
-            p.w = w
-            p.h = h
-        }
-        .Release { id } => {
-            if p.active == id {
-                p.active = ui.NO_KEY
-            }
-        }
-    }
-}
-
-/// Clears any active press while preserving the ripple origin for its fade-out animation.
-/// Call when a `press_button` / `press_toggle_button` click message is handled in `on`.
-@budget(max_heap_allocs: 0)
-pub fn Press.release(mut p: Press) {
-    p.active = ui.NO_KEY
-}
-
-/// True while `id` is actively pointer-pressed.
-@budget(max_heap_allocs: 0)
-pub fn Press.is_pressed(p: Press, id: ui.Id) -> bool {
-    !id.is_none() && p.active == id
-}
-
-/// True while `id` owns the most recent ripple origin.
-@budget(max_heap_allocs: 0)
-pub fn Press.has_ripple(p: Press, id: ui.Id) -> bool {
-    !id.is_none() && p.ripple == id
 }
 
 priv struct ResolvedColors {
@@ -292,7 +249,7 @@ priv struct ResolvedColors {
     state_layer: ui.Color
     border: ui.Color
     border_w: f32
-    elevated: bool
+    elevation: material.surface.Elevation
 }
 
 @budget(max_heap_allocs: 0)
@@ -303,45 +260,45 @@ priv fn resolve_button_colors(
     disabled: bool,
 ) -> ResolvedColors {
     if disabled {
-        let dis_fg = c.on_surface.with_alpha(DISABLED_CONTENT_ALPHA)
-        let dis_bg = c.on_surface.with_alpha(DISABLED_CONTAINER_ALPHA)
+        let dis_fg = material.surface.disabled_content(c)
+        let dis_bg = material.surface.disabled_container(c)
         return match variant {
             .Filled | .Tonal | .Elevated => ResolvedColors {
                 bg: dis_bg, fg: dis_fg, state_layer: ui.Color.clear(),
-                border: ui.Color.clear(), border_w: 0.0, elevated: false,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
             }
             .Outlined => ResolvedColors {
                 bg: ui.Color.clear(), fg: dis_fg, state_layer: ui.Color.clear(),
-                border: dis_bg, border_w: outline_w, elevated: false,
+                border: dis_bg, border_w: outline_w, elevation: .Level0,
             }
             .Text => ResolvedColors {
                 bg: ui.Color.clear(), fg: dis_fg, state_layer: ui.Color.clear(),
-                border: ui.Color.clear(), border_w: 0.0, elevated: false,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
             }
         }
     }
     match variant {
         .Filled => ResolvedColors {
             bg: c.primary, fg: c.on_primary, state_layer: c.on_primary,
-            border: ui.Color.clear(), border_w: 0.0, elevated: false,
+            border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
         }
         .Tonal => ResolvedColors {
             bg: c.secondary_container, fg: c.on_secondary_container,
             state_layer: c.on_secondary_container,
-            border: ui.Color.clear(), border_w: 0.0, elevated: false,
+            border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
         }
         .Elevated => ResolvedColors {
-            bg: c.surface_container_low, fg: c.primary, state_layer: c.primary,
-            border: ui.Color.clear(), border_w: 0.0, elevated: true,
+            bg: material.surface.surface_at(c, .Level1), fg: c.primary, state_layer: c.primary,
+            border: ui.Color.clear(), border_w: 0.0, elevation: .Level1,
         }
         .Outlined => ResolvedColors {
             bg: ui.Color.clear(), fg: c.on_surface_variant,
             state_layer: c.on_surface_variant,
-            border: c.outline_variant, border_w: outline_w, elevated: false,
+            border: c.outline_variant, border_w: outline_w, elevation: .Level0,
         }
         .Text => ResolvedColors {
             bg: ui.Color.clear(), fg: c.primary, state_layer: c.primary,
-            border: ui.Color.clear(), border_w: 0.0, elevated: false,
+            border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
         }
     }
 }
@@ -355,16 +312,16 @@ priv fn resolve_toggle_colors(
     disabled: bool,
 ) -> ResolvedColors {
     if disabled {
-        let dis_fg = c.on_surface.with_alpha(DISABLED_CONTENT_ALPHA)
-        let dis_bg = c.on_surface.with_alpha(DISABLED_CONTAINER_ALPHA)
+        let dis_fg = material.surface.disabled_content(c)
+        let dis_bg = material.surface.disabled_container(c)
         return match variant {
             .Outlined => ResolvedColors {
                 bg: ui.Color.clear(), fg: dis_fg, state_layer: ui.Color.clear(),
-                border: dis_bg, border_w: outline_w, elevated: false,
+                border: dis_bg, border_w: outline_w, elevation: .Level0,
             }
             .Filled | .Tonal | .Elevated => ResolvedColors {
                 bg: dis_bg, fg: dis_fg, state_layer: ui.Color.clear(),
-                border: ui.Color.clear(), border_w: 0.0, elevated: false,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
             }
         }
     }
@@ -372,131 +329,128 @@ priv fn resolve_toggle_colors(
         .Filled => if checked {
             ResolvedColors {
                 bg: c.primary, fg: c.on_primary, state_layer: c.on_primary,
-                border: ui.Color.clear(), border_w: 0.0, elevated: false,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
             }
         } else {
             ResolvedColors {
-                bg: c.surface_container, fg: c.on_surface_variant,
+                bg: material.surface.surface_at(c, .Level2), fg: c.on_surface_variant,
                 state_layer: c.on_surface_variant,
-                border: ui.Color.clear(), border_w: 0.0, elevated: false,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
             }
         }
         .Tonal => if checked {
             ResolvedColors {
                 bg: c.secondary, fg: c.on_secondary, state_layer: c.on_secondary,
-                border: ui.Color.clear(), border_w: 0.0, elevated: false,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
             }
         } else {
             ResolvedColors {
                 bg: c.secondary_container, fg: c.on_secondary_container,
                 state_layer: c.on_secondary_container,
-                border: ui.Color.clear(), border_w: 0.0, elevated: false,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
             }
         }
         .Elevated => if checked {
             ResolvedColors {
                 bg: c.primary, fg: c.on_primary, state_layer: c.on_primary,
-                border: ui.Color.clear(), border_w: 0.0, elevated: true,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level1,
             }
         } else {
             ResolvedColors {
-                bg: c.surface_container_low, fg: c.primary, state_layer: c.primary,
-                border: ui.Color.clear(), border_w: 0.0, elevated: true,
+                bg: material.surface.surface_at(c, .Level1), fg: c.primary, state_layer: c.primary,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level1,
             }
         }
         .Outlined => if checked {
             ResolvedColors {
                 bg: c.inverse_surface, fg: c.inverse_on_surface,
                 state_layer: c.inverse_on_surface,
-                border: ui.Color.clear(), border_w: 0.0, elevated: false,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
             }
         } else {
             ResolvedColors {
                 bg: ui.Color.clear(), fg: c.on_surface_variant,
                 state_layer: c.on_surface_variant,
-                border: c.outline_variant, border_w: outline_w, elevated: false,
+                border: c.outline_variant, border_w: outline_w, elevation: .Level0,
             }
         }
     }
 }
 
-/// Composes Material 3 hover (`0.08`) and pressed (`0.10`) state layers over `bg`.
-@budget(max_heap_allocs: 0)
-priv fn state_layer_fills(bg: ui.Color, layer: ui.Color) -> (ui.Color, ui.Color) {
-    if bg.a > 0.0 {
-        (
-            ui.Color.over_srgb(bg, layer, HOVER_STATE_ALPHA),
-            ui.Color.over_srgb(bg, layer, PRESSED_STATE_ALPHA),
-        )
-    } else {
-        (
-            layer.with_alpha(HOVER_STATE_ALPHA),
-            layer.with_alpha(PRESSED_STATE_ALPHA),
-        )
-    }
-}
-
-@budget(max_heap_allocs: 0)
-priv fn elevation_shadow(elevated: bool, dark: bool) -> (f32, f32, f32) {
-    if !elevated { return (0.0, 0.0, 0.0) }
-    (3.0, 1.0, if dark { 0.32 } else { 0.18 })
-}
-
-@budget(max_heap_allocs: 0)
-priv fn ripple_max_radius(x: f32, y: f32, w: f32, h: f32) -> f32 {
-    let dx = std.num.max<f32>(x, w - x)
-    let dy = std.num.max<f32>(y, h - y)
-    let r = std.f32.sqrt(dx * dx + dy * dy)
-    if std.f32.is_finite(r) && r > 0.0 { r * 1.05 } else { 0.0 }
-}
-
-/// Computes an unclipped button width from measured label text + M3E horizontal padding,
-/// padded slightly so platform sans-serif fonts wider than `OutlineText` never clip at the edge.
-priv fn button_width<Msg>(mut v: ui.View<Msg>, label: str, font: ui.Font, m: ButtonMetrics, fill: bool) -> ui.Sizing {
+/// Computes an unclipped button width from measured label text, optional leading icon,
+/// and M3E horizontal padding, leaving headroom for platform sans-serif fonts wider than
+/// `OutlineText`.
+priv fn button_width<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    font: ui.Font,
+    m: ButtonMetrics,
+    icon: Option<material.icon.Icon>,
+    icon_only: bool,
+    fill: bool,
+) -> ui.Sizing {
     if fill { return .Fill }
-    let text_w = v.measure_text(label, font)
-    let want = std.num.max<f32>(text_w * 1.12 + 2.0 * m.pad_x, m.height)
+    if icon is .Some(_) && icon_only {
+        return .Fixed { pt: m.height }
+    }
+    let raw_w = v.measure_text(label, font)
+    let want = match icon {
+        .Some(_) => {
+            let text_w = std.f32.ceil(raw_w * 1.08 + 4.0)
+            let lead_pad = std.num.max<f32>((text_w - raw_w * 0.94) * 0.5, 0.0)
+            let gap = std.num.max<f32>(m.icon_gap - lead_pad, 2.0)
+            std.num.max<f32>(lead_pad + m.icon_size + gap + text_w + 2.0 * m.pad_x, m.height)
+        }
+        .None => std.num.max<f32>(raw_w * 1.16 + 2.0 * m.pad_x, m.height)
+    }
     .Fixed { pt: std.f32.ceil(want) }
 }
 
-/// Emits a portable clipped circular press ripple (`QuadInst` with `corners: .Circle` scaled
-/// outward from `(cx, cy)`) inside a `clip_children: true` container. Clamps the 4x4 origin
-/// box within `[0, max(w - 4, 0)] x [0, max(h - 4, 0)]` so clicks near the right/bottom edge
-/// never overflow `ripple_wrap`. Works identically on WebGPU, Canvas 2D, Metal, Vulkan, and D3D12.
-priv fn emit_ripple_quad<Msg>(
+/// Renders the button interior (either centered text, centered icon+label row,
+/// or centered icon-only) using ambient `material.surface.ContentColor`.
+priv fn draw_button_content<Msg>(
     mut v: ui.View<Msg>,
-    cx: f32,
-    cy: f32,
-    w: f32,
-    h: f32,
-    radius: f32,
-    color: ui.Color,
-    alpha: f32,
-) {
-    if !(radius > 0.5) || !(alpha > 0.002) { return }
-    let half = RIPPLE_BASE_DIAM * 0.5
-    let max_left = std.num.max<f32>(w - RIPPLE_BASE_DIAM, 0.0)
-    let max_top = std.num.max<f32>(h - RIPPLE_BASE_DIAM, 0.0)
-    let left = std.num.clamp<f32>(cx - half, 0.0, max_left)
-    let top = std.num.clamp<f32>(cy - half, 0.0, max_top)
-    let scale = (2.0 * radius) / RIPPLE_BASE_DIAM
-    let wrap_st = v.style(ui.Style {
-        pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 }
-    })
-    let dot_st = v.style(ui.Style {
-        bg: .Some(color.with_alpha(alpha))
-        corners: .Circle
-        scale
-        anchor_x: 0.5
-        anchor_y: 0.5
-    })
-    v.col("ripple_wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
-        v.decorative()
-        v.rect("ripple", ui.Box {
-            w: .Fixed { pt: RIPPLE_BASE_DIAM }
-            h: .Fixed { pt: RIPPLE_BASE_DIAM }
-            style: dot_st
-        })
+    label: str,
+    font: ui.Font,
+    m: ButtonMetrics,
+    icon: Option<material.icon.Icon>,
+    icon_only: bool,
+) needs { material.surface.ContentColor } {
+    let fg = material.surface.ContentColor.color()
+    let label_st = v.style(ui.Style { font, color: .Some(fg) })
+    match icon {
+        .Some(ic) if icon_only => {
+            v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                material.icon.draw(mut v, "icon", ic, m.icon_size, fg)
+            }
+        }
+        .Some(ic) => {
+            let raw_w = v.measure_text(label, font)
+            let text_w = std.f32.ceil(raw_w * 1.08 + 4.0)
+            let lead_pad = std.num.max<f32>((text_w - raw_w * 0.94) * 0.5, 0.0)
+            let gap = std.num.max<f32>(m.icon_gap - lead_pad, 2.0)
+            let row_st = v.style(ui.Style {
+                pad: ui.Insets { left: lead_pad, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+            })
+            v.row("content", ui.Box {
+                w: .Fill
+                h: .Fill
+                style: row_st
+                gap
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                v.decorative()
+                material.icon.draw(mut v, "icon", ic, m.icon_size, fg)
+                v.text_box("label", label, .Fixed { pt: text_w }, .Hug, label_st)
+                v.decorative()
+            }
+        }
+        .None => {
+            v.text_box("label", label, .Fill, .Fill, label_st)
+            v.decorative()
+        }
     }
 }
 
@@ -504,15 +458,17 @@ priv fn draw_disabled_button<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     label: str,
+    font: ui.Font,
     m: ButtonMetrics,
     radius: f32,
     rc: ResolvedColors,
+    icon: Option<material.icon.Icon>,
+    icon_only: bool,
     fill: bool,
     is_toggle: bool,
     checked: bool,
 ) {
-    let font = ui.Font.aligned(m.font_pt, m.face, .Center)
-    let w = button_width(mut v, label, font, m, fill)
+    let w = button_width(mut v, label, font, m, icon, icon_only, fill)
     let box_st = v.style(ui.Style {
         bg: .Some(rc.bg)
         border_w: rc.border_w
@@ -521,10 +477,6 @@ priv fn draw_disabled_button<Msg>(
         corners: .Rounded
         pad: ui.Insets.zero()
     })
-    let label_st = v.style(ui.Style {
-        font
-        color: .Some(rc.fg)
-    })
     v.stack(key, ui.Box { style: box_st, w, h: .Fixed { pt: m.height } }) { mut v =>
         v.describe_label(label)
         if is_toggle {
@@ -532,8 +484,9 @@ priv fn draw_disabled_button<Msg>(
         }
         let flags = if is_toggle && checked { ui.DISABLED | ui.CHECKED } else { ui.DISABLED }
         v.describe(flags, "")
-        v.text_box("label", label, .Fill, .Fill, label_st)
-        v.decorative()
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            draw_button_content(mut v, label, font, m, icon, icon_only)
+        }
     }
 }
 
@@ -541,23 +494,26 @@ priv fn draw_stateless_button<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     label: str,
+    font: ui.Font,
     m: ButtonMetrics,
     radius: f32,
     rc: ResolvedColors,
     dark: bool,
     mo: material.motion.MotionScheme,
+    icon: Option<material.icon.Icon>,
+    icon_only: bool,
     fill: bool,
     is_toggle: bool,
     checked: bool,
     move msg: Msg,
 ) {
-    let font = ui.Font.aligned(m.font_pt, m.face, .Center)
-    let w = button_width(mut v, label, font, m, fill)
-    let (hover_bg, pressed_bg) = state_layer_fills(rc.bg, rc.state_layer)
-    let (sh_blur, sh_dy, sh_alpha) = elevation_shadow(rc.elevated, dark)
+    let w = button_width(mut v, label, font, m, icon, icon_only, fill)
+    let hover_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)
+    let pressed_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.PRESSED_ALPHA)
+    let sh = material.surface.Shadow.for_level(rc.elevation, dark)
     let id = v.scope_id().child(key)
     let transition = if is_toggle { mo.transition(.FastSpatial) } else { mo.transition(.FastEffects) }
-    let st = v.style(ui.Style {
+    let st = v.style(sh.apply(ui.Style {
         font
         bg: .Some(rc.bg)
         hover_bg: .Some(hover_bg)
@@ -568,106 +524,95 @@ priv fn draw_stateless_button<Msg>(
         radius
         corners: .Rounded
         pad: ui.Insets.zero()
-        shadow_blur: sh_blur
-        shadow_dy: sh_dy
-        shadow_alpha: sh_alpha
         transition
         focus_for: id
-    })
-    v.button_box(key, label, w, .Fixed { pt: m.height }, st, move msg)
-    if is_toggle {
-        v.describe_switch(checked)
+    }))
+    if icon is .None {
+        v.button_box(key, label, w, .Fixed { pt: m.height }, st, move msg)
+        if is_toggle {
+            v.describe_switch(checked)
+        }
+        return
+    }
+    v.stack(key, ui.Box { w, h: .Fixed { pt: m.height }, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        if is_toggle {
+            v.describe_switch(checked)
+        }
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            draw_button_content(mut v, label, font, m, icon, icon_only)
+        }
     }
 }
 
-priv fn draw_pressable_button<Msg: std.Clone>(
+priv fn draw_pressable_button<Msg, A: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
     label: str,
+    font: ui.Font,
     m: ButtonMetrics,
     resting_radius: f32,
     pressed_radius: f32,
     rc: ResolvedColors,
     dark: bool,
     mo: material.motion.MotionScheme,
+    icon: Option<material.icon.Icon>,
+    icon_only: bool,
     fill: bool,
     is_toggle: bool,
     checked: bool,
-    press: Press,
-    on_press: fn(PressEvent) -> Msg,
-    move msg: Msg,
-) {
-    let font = ui.Font.aligned(m.font_pt, m.face, .Center)
-    let w = button_width(mut v, label, font, m, fill)
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let w = button_width(mut v, label, font, m, icon, icon_only, fill)
     let id = v.scope_id().child(key)
     let pressed = press.is_pressed(id)
     let target_r = if pressed { pressed_radius } else { resting_radius }
-    let (hover_bg, _) = state_layer_fills(rc.bg, rc.state_layer)
-    let (sh_blur, sh_dy, sh_alpha) = elevation_shadow(rc.elevated, dark)
+    let sh = material.surface.Shadow.for_level(rc.elevation, dark)
 
-    // Leave `pressed_bg` unset so the clipped circular ripple provides the single 10% M3E
-    // pressed state layer without double-stacking opacity over a static `pressed_bg`.
-    let box_st = v.style(ui.Style {
+    // Preserve M3's single-state-layer invariant (matching `material.surface.interactive_surface`):
+    // base `bg` on hover/pressed while pointer-pressed so `pkg/ui` never double-stacks under the
+    // 10% circular ripple; 8% hover / 10% keyboard-focus at rest.
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if pressed {
+        (.Some(rc.bg), .Some(rc.bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.FOCUS_ALPHA)),
+        )
+    }
+
+    let box_st = v.style(sh.apply(ui.Style {
         bg: .Some(rc.bg)
-        hover_bg: .Some(hover_bg)
-        pressed_bg: .None
+        hover_bg
+        pressed_bg
+        color: .Some(rc.fg)
         border_w: rc.border_w
         border: if rc.border_w > 0.0 { .Some(rc.border) } else { .None }
         radius: target_r
         corners: .Rounded
         clip_children: true
         pad: ui.Insets.zero()
-        shadow_blur: sh_blur
-        shadow_dy: sh_dy
-        shadow_alpha: sh_alpha
         transition: mo.transition(.FastSpatial)
         focus_for: id
-    })
-    let label_st = v.style(ui.Style {
-        font
-        color: .Some(rc.fg)
-    })
+    }))
 
-    v.stack(key, ui.Box { style: box_st, w, h: .Fixed { pt: m.height } }) { mut v =>
-        v.on_click(msg.clone())
-        v.describe_label(label)
-        if is_toggle {
-            v.describe_switch(checked)
-        }
-        // Keep ripple springs alive inside the button scope so press expansion starts at 0.0.
-        let rip_r = v.spring("ripple_r", if pressed { 1.0 } else { 0.0 }, mo.token(.DefaultEffects))
-        let rip_a = v.spring("ripple_a", if pressed { PRESSED_STATE_ALPHA } else { 0.0 }, mo.token(.FastEffects))
-        if press.has_ripple(id) && rip_a > 0.002 {
-            let max_r = ripple_max_radius(press.x, press.y, press.w, press.h)
-            let cur_r = max_r * (if pressed { rip_r } else { 1.0 })
-            emit_ripple_quad(mut v, press.x, press.y, press.w, press.h, cur_r, rc.state_layer, rip_a)
-        }
-        v.text_box("label", label, .Fill, .Fill, label_st)
-        v.decorative()
-    }
-
-    let mask = ui.InputMask.of(.Down).with(.Up).with(.Cancel)
-    v.on_input_masked(mask) { move e =>
-        match e.kind {
-            .Down { button: .Left, .. } => .Send(on_press(.Down {
-                id
-                x: e.x
-                y: e.y
-                w: e.rect.w
-                h: e.rect.h
-            }))
-            .Up { button: .Left } => {
-                let inside = e.x >= 0.0 && e.x <= e.rect.w && e.y >= 0.0 && e.y <= e.rect.h
-                if inside {
-                    .Send(msg.clone())
-                } else {
-                    .Send(on_press(.Release { id }))
-                }
-            }
-            .Cancel => .Send(on_press(.Release { id }))
-            _ => .Pass
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box { style: box_st, w, h: .Fixed { pt: m.height } })
+        defer v.end(move g)
+        material.surface.ripple_overlay(mut v, id, press, rc.state_layer)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            draw_button_content(mut v, label, font, m, icon, icon_only)
         }
     }
+    v.on_click(on_action(.Activate(action.clone())))
+    v.describe_label(label)
+    if is_toggle {
+        v.describe_switch(checked)
+    }
+    material.surface.attach_press(mut v, id, on_action, move action)
 }
 
 /// Emits a themed M3E push button with zero extra model state.
@@ -681,15 +626,22 @@ pub fn button<Msg>(
     let c = Theme.colors()
     let mo = Theme.motion()
     let sh = Theme.shapes()
+    let ty = Theme.typography()
     let m = spec.size.metrics()
+    let font = spec.size.text_style_for(ty).font_aligned(.Center)
     let radius = spec.size.resting_radius_for(spec.shape, sh)
     let rc = resolve_button_colors(c, spec.variant, m.outline_w, spec.disabled)
     if spec.disabled {
         let _ = move msg
-        draw_disabled_button(mut v, key, label, m, radius, rc, spec.fill, false, false)
+        draw_disabled_button(
+            mut v, key, label, font, m, radius, rc, spec.icon, spec.icon_only, spec.fill, false, false,
+        )
         return
     }
-    draw_stateless_button(mut v, key, label, m, radius, rc, c.is_dark(), mo, spec.fill, false, false, move msg)
+    draw_stateless_button(
+        mut v, key, label, font, m, radius, rc, c.is_dark(), mo,
+        spec.icon, spec.icon_only, spec.fill, false, false, move msg,
+    )
 }
 
 /// Emits a default-sized (`Small`, `Round`) M3E Filled button.
@@ -730,80 +682,96 @@ pub fn toggle_button<Msg>(
     let c = Theme.colors()
     let mo = Theme.motion()
     let sh = Theme.shapes()
+    let ty = Theme.typography()
     let m = spec.size.metrics()
+    let font = spec.size.text_style_for(ty).font_aligned(.Center)
     let radius = spec.size.toggle_radius_for(spec.shape, checked, sh)
     let rc = resolve_toggle_colors(c, spec.variant, checked, m.outline_w, spec.disabled)
     if spec.disabled {
         let _ = move msg
-        draw_disabled_button(mut v, key, label, m, radius, rc, spec.fill, true, checked)
+        draw_disabled_button(
+            mut v, key, label, font, m, radius, rc, spec.icon, spec.icon_only, spec.fill, true, checked,
+        )
         return
     }
-    draw_stateless_button(mut v, key, label, m, radius, rc, c.is_dark(), mo, spec.fill, true, checked, move msg)
+    draw_stateless_button(
+        mut v, key, label, font, m, radius, rc, c.is_dark(), mo,
+        spec.icon, spec.icon_only, spec.fill, true, checked, move msg,
+    )
 }
 
 /// Emits an expressive M3E push button with springy pressed corner-radius morphing
-/// and a clipped circular press ripple emanating from the pointer press origin.
+/// and a clipped circular press ripple via `material.surface` (`ripple_overlay` and `attach_press`).
 ///
-/// Caller contract in `on`: forward `PressEvent` to `press.apply(ev)`, and call
-/// `press.release()` when handling `msg` (releasing inside bounds sends `msg` directly
-/// without a separate `PressEvent.Release`).
-pub fn press_button<Msg: std.Clone>(
+/// Route `material.surface.PressAction<A>` through `s.press.route(move act)` in `on`:
+/// activation automatically clears the active press while preserving ripple fade-out.
+pub fn press_button<Msg, A: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
     label: str,
     spec: ButtonStyle,
-    press: Press,
-    on_press: fn(PressEvent) -> Msg,
-    move msg: Msg,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
 ) needs { Theme } {
     let c = Theme.colors()
     let mo = Theme.motion()
     let sh = Theme.shapes()
+    let ty = Theme.typography()
     let m = spec.size.metrics()
+    let font = spec.size.text_style_for(ty).font_aligned(.Center)
     let radius = spec.size.resting_radius_for(spec.shape, sh)
     let pressed_r = spec.size.pressed_radius_for(sh)
     let rc = resolve_button_colors(c, spec.variant, m.outline_w, spec.disabled)
     if spec.disabled {
-        let _ = move msg
-        draw_disabled_button(mut v, key, label, m, radius, rc, spec.fill, false, false)
+        let _ = move action
+        draw_disabled_button(
+            mut v, key, label, font, m, radius, rc, spec.icon, spec.icon_only, spec.fill, false, false,
+        )
         return
     }
     draw_pressable_button(
-        mut v, key, label, m, radius, pressed_r, rc, c.is_dark(), mo, spec.fill, false, false,
-        press, on_press, move msg,
+        mut v, key, label, font, m, radius, pressed_r, rc, c.is_dark(), mo,
+        spec.icon, spec.icon_only, spec.fill, false, false,
+        press, on_action, move action,
     )
 }
 
 /// Emits an expressive M3E toggle button combining `Round <-> Square` checked morphing,
-/// springy pressed corner-radius morphing, and a clipped circular press ripple.
+/// springy pressed corner-radius morphing, and a clipped circular press ripple via
+/// `material.surface` (`ripple_overlay` and `attach_press`).
 ///
-/// Caller contract in `on`: forward `PressEvent` to `press.apply(ev)`, and call
-/// `press.release()` when handling `msg` (releasing inside bounds sends `msg` directly
-/// without a separate `PressEvent.Release`).
-pub fn press_toggle_button<Msg: std.Clone>(
+/// Route `material.surface.PressAction<A>` through `s.press.route(move act)` in `on`:
+/// activation automatically clears the active press while preserving ripple fade-out.
+pub fn press_toggle_button<Msg, A: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
     label: str,
     checked: bool,
     spec: ToggleButtonStyle,
-    press: Press,
-    on_press: fn(PressEvent) -> Msg,
-    move msg: Msg,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
 ) needs { Theme } {
     let c = Theme.colors()
     let mo = Theme.motion()
     let sh = Theme.shapes()
+    let ty = Theme.typography()
     let m = spec.size.metrics()
+    let font = spec.size.text_style_for(ty).font_aligned(.Center)
     let radius = spec.size.toggle_radius_for(spec.shape, checked, sh)
     let pressed_r = spec.size.pressed_radius_for(sh)
     let rc = resolve_toggle_colors(c, spec.variant, checked, m.outline_w, spec.disabled)
     if spec.disabled {
-        let _ = move msg
-        draw_disabled_button(mut v, key, label, m, radius, rc, spec.fill, true, checked)
+        let _ = move action
+        draw_disabled_button(
+            mut v, key, label, font, m, radius, rc, spec.icon, spec.icon_only, spec.fill, true, checked,
+        )
         return
     }
     draw_pressable_button(
-        mut v, key, label, m, radius, pressed_r, rc, c.is_dark(), mo, spec.fill, true, checked,
-        press, on_press, move msg,
+        mut v, key, label, font, m, radius, pressed_r, rc, c.is_dark(), mo,
+        spec.icon, spec.icon_only, spec.fill, true, checked,
+        press, on_action, move action,
     )
 }

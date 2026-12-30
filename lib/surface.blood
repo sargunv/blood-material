@@ -1,0 +1,774 @@
+/// Material 3 Expressive Elevation, Tonal Surfaces, Ambient `ContentColor`,
+/// and Unified Interaction State Layers & Ripples.
+///
+/// Built strictly on `pkg/ui`'s portable primitive set (`ui.Style` shadows, rounded/capsule
+/// corner clipping, `View.stack`, `View.spring`, and `View.on_input_masked`) so surfaces,
+/// tonal elevation, state layers, and circular ripples behave identically across Wasm
+/// (WebGPU + Canvas 2D), macOS, Linux, Windows, iOS, and Android with zero warm-frame
+/// heap allocations.
+namespace material.surface
+
+// ---------------------------------------------------------------------------
+// 1. Elevation, Tonal Surfaces & Portable Shadows
+// ---------------------------------------------------------------------------
+
+/// Material 3 six-level elevation scale (`Level0`..`Level5` = `0, 1, 3, 6, 8, 12` pt).
+///
+/// M3 expresses resting hierarchy primarily through tonal `surface_container_*` roles
+/// (Levels 0..3) and reserves shadows and Levels 4..5 for elevated components and active
+/// interaction states (hover, drag).
+@derive(Copy, Eq, Hash, Show)
+pub enum Elevation {
+    /// 0 pt — base canvas, filled/tonal/outlined buttons, unscrolled app bars.
+    Level0
+    /// 1 pt — elevated cards, elevated buttons, elevated chips, modal sheets/drawers.
+    Level1
+    /// 3 pt — menus, navigation bars, scrolled app bars, rich tooltips, toolbars.
+    Level2
+    /// 6 pt — dialogs, FABs, search bars, date/time pickers.
+    Level3
+    /// 8 pt — dynamic elevated interaction state (e.g. hovered/dragged surfaces).
+    Level4
+    /// 12 pt — maximum elevation for dragged or prominent floating surfaces.
+    Level5
+}
+
+/// Elevation distance in logical points (`0, 1, 3, 6, 8, 12`).
+@budget(max_heap_allocs: 0)
+pub fn Elevation.pt(level: Elevation) -> f32 {
+    match level {
+        .Level0 => 0.0
+        .Level1 => 1.0
+        .Level2 => 3.0
+        .Level3 => 6.0
+        .Level4 => 8.0
+        .Level5 => 12.0
+    }
+}
+
+/// Maps `level` to its Material 3 tone-based surface color in `scheme`:
+/// `Level0` -> `surface`, `Level1` -> `surface_container_low`,
+/// `Level2` -> `surface_container`, `Level3` -> `surface_container_high`,
+/// `Level4` & `Level5` -> `surface_container_highest`.
+@budget(max_heap_allocs: 0)
+pub fn surface_at(scheme: material.color.ColorScheme, level: Elevation) -> ui.Color {
+    match level {
+        .Level0 => scheme.surface
+        .Level1 => scheme.surface_container_low
+        .Level2 => scheme.surface_container
+        .Level3 => scheme.surface_container_high
+        .Level4 | .Level5 => scheme.surface_container_highest
+    }
+}
+
+/// Portable single-pass drop shadow parameters matching `ui.Style`'s `shadow_*` fields.
+@derive(Copy, Eq, Hash, Show)
+pub struct Shadow {
+    pub blur: f32 = 0.0
+    pub dy: f32 = 0.0
+    pub alpha: f32 = 0.0
+}
+
+/// No shadow (`blur = 0`, `dy = 0`, `alpha = 0`).
+@budget(max_heap_allocs: 0)
+pub fn Shadow.none() -> Shadow {
+    Shadow {}
+}
+
+/// Returns the portable Material 3 drop shadow approximation for `level` and theme polarity.
+///
+/// Dark mode uses slightly higher shadow alpha so depth separation remains legible over
+/// low-luminance surfaces.
+@budget(max_heap_allocs: 0)
+pub fn Shadow.for_level(level: Elevation, dark: bool) -> Shadow {
+    match level {
+        .Level0 => Shadow {}
+        .Level1 => Shadow { blur: 3.0, dy: 1.0, alpha: if dark { 0.32 } else { 0.18 } }
+        .Level2 => Shadow { blur: 6.0, dy: 2.0, alpha: if dark { 0.36 } else { 0.20 } }
+        .Level3 => Shadow { blur: 10.0, dy: 4.0, alpha: if dark { 0.40 } else { 0.22 } }
+        .Level4 => Shadow { blur: 14.0, dy: 6.0, alpha: if dark { 0.44 } else { 0.24 } }
+        .Level5 => Shadow { blur: 20.0, dy: 8.0, alpha: if dark { 0.48 } else { 0.26 } }
+    }
+}
+
+/// Applies `sh` onto `st`'s `shadow_blur`, `shadow_dy`, and `shadow_alpha` fields.
+@budget(max_heap_allocs: 0)
+pub fn Shadow.apply(sh: Shadow, st: ui.Style) -> ui.Style {
+    ui.Style {
+        shadow_blur: sh.blur
+        shadow_dy: sh.dy
+        shadow_alpha: sh.alpha
+        ..st
+    }
+}
+
+/// Applies both M3 tonal surface color (`surface_at(scheme, level)`) and portable drop
+/// shadow (`Shadow.for_level(level, scheme.is_dark())`) onto `st`.
+@budget(max_heap_allocs: 0)
+pub fn apply_elevation(st: ui.Style, level: Elevation, scheme: material.color.ColorScheme) -> ui.Style {
+    let sh = Shadow.for_level(level, scheme.is_dark())
+    ui.Style {
+        bg: .Some(surface_at(scheme, level))
+        shadow_blur: sh.blur
+        shadow_dy: sh.dy
+        shadow_alpha: sh.alpha
+        ..st
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Ambient `ContentColor` Service & `content_color_for`
+// ---------------------------------------------------------------------------
+
+/// Ambient preferred foreground ink (text and icon color) for content inside a surface.
+///
+/// Mirrors Jetpack Compose's `LocalContentColor`. Because Blood services use lexical
+/// dictionary passing, `provide { ContentColor.Of(fg) } { ... }` scopes all direct calls
+/// inside its block (including nested `provide` blocks), while `surface` and
+/// `interactive_surface` pass the resolved `fg: ui.Color` directly to their child closure
+/// `{ mut v, fg => ... }` so callers can use `fg` immediately or re-provide it via
+/// `provide { ContentColor.Of(fg) } { ... }` for deeper components that `needs { ContentColor }`.
+pub service ContentColor default ContentColor.Default {
+    fn color() -> ui.Color
+}
+
+/// Default fallback content color (M3 baseline dark `on_surface`).
+pub layer ContentColor.Default: ContentColor {
+    fn color() -> ui.Color { material.color.ColorScheme.baseline_dark().on_surface }
+}
+
+/// Provides an explicit ambient `ContentColor` to a lexical subtree.
+pub layer ContentColor.Of(color: ui.Color): ContentColor {
+    fn color() -> ui.Color { color }
+}
+
+priv fn resolve_content_for(bg: ui.Color) -> ui.Color needs { material.Theme } {
+    content_color_for(material.Theme.colors(), bg)
+}
+
+/// Resolves and provides `content_color_for(Theme.colors(), bg)` once on layer entry.
+pub layer ContentColor.For(bg: ui.Color): ContentColor needs { material.Theme } {
+    let fg: ui.Color = resolve_content_for(bg)
+    fn color() -> ui.Color { fg }
+}
+
+/// Looks up the Material 3 `on_*` content color paired with `bg` in `scheme`, returning
+/// `.None` when `bg` does not match any container or surface role in `scheme`.
+@budget(max_heap_allocs: 0)
+pub fn try_content_color_for(scheme: material.color.ColorScheme, bg: ui.Color) -> Option<ui.Color> {
+    if bg == scheme.primary { return .Some(scheme.on_primary) }
+    if bg == scheme.secondary { return .Some(scheme.on_secondary) }
+    if bg == scheme.tertiary { return .Some(scheme.on_tertiary) }
+    if bg == scheme.error { return .Some(scheme.on_error) }
+    if bg == scheme.primary_container { return .Some(scheme.on_primary_container) }
+    if bg == scheme.secondary_container { return .Some(scheme.on_secondary_container) }
+    if bg == scheme.tertiary_container { return .Some(scheme.on_tertiary_container) }
+    if bg == scheme.error_container { return .Some(scheme.on_error_container) }
+    if bg == scheme.inverse_surface { return .Some(scheme.inverse_on_surface) }
+    if bg == scheme.surface
+        || bg == scheme.background
+        || bg == scheme.surface_dim
+        || bg == scheme.surface_bright
+        || bg == scheme.surface_container_lowest
+        || bg == scheme.surface_container_low
+        || bg == scheme.surface_container
+        || bg == scheme.surface_container_high
+        || bg == scheme.surface_container_highest
+    {
+        return .Some(scheme.on_surface)
+    }
+    if bg == scheme.surface_variant { return .Some(scheme.on_surface_variant) }
+    if bg == scheme.primary_fixed || bg == scheme.primary_fixed_dim {
+        return .Some(scheme.on_primary_fixed)
+    }
+    if bg == scheme.secondary_fixed || bg == scheme.secondary_fixed_dim {
+        return .Some(scheme.on_secondary_fixed)
+    }
+    if bg == scheme.tertiary_fixed || bg == scheme.tertiary_fixed_dim {
+        return .Some(scheme.on_tertiary_fixed)
+    }
+    .None
+}
+
+/// Returns the Material 3 `on_*` content color for `bg` in `scheme`, falling back to
+/// `scheme.on_surface` for custom or transparent backgrounds.
+@budget(max_heap_allocs: 0)
+pub fn content_color_for(scheme: material.color.ColorScheme, bg: ui.Color) -> ui.Color {
+    try_content_color_for(scheme, bg) ?? scheme.on_surface
+}
+
+// ---------------------------------------------------------------------------
+// 3. Interaction States, State Layers & Unified Press / Ripple Controller
+// ---------------------------------------------------------------------------
+
+/// Canonical Material 3 state layer and disabled opacity tokens.
+pub const HOVER_ALPHA: f32 = 0.08
+pub const FOCUS_ALPHA: f32 = 0.10
+pub const PRESSED_ALPHA: f32 = 0.10
+pub const DRAGGED_ALPHA: f32 = 0.16
+pub const DISABLED_CONTAINER_ALPHA: f32 = 0.12
+pub const DISABLED_CONTENT_ALPHA: f32 = 0.38
+
+priv const RIPPLE_BASE_DIAM: f32 = 4.0
+priv const RIPPLE_MIN_ALPHA: f32 = 0.002
+
+/// Material 3 interactive state classification (only one state layer applies at a time).
+@derive(Copy, Eq, Hash, Show)
+pub enum InteractionState {
+    Enabled
+    Hovered
+    Focused
+    Pressed
+    Dragged
+    Disabled
+}
+
+/// Canonical M3 state layer opacity for `state` (`0.0` for `Enabled` and `Disabled`).
+@budget(max_heap_allocs: 0)
+pub fn InteractionState.alpha(state: InteractionState) -> f32 {
+    match state {
+        .Enabled | .Disabled => 0.0
+        .Hovered => HOVER_ALPHA
+        .Focused => FOCUS_ALPHA
+        .Pressed => PRESSED_ALPHA
+        .Dragged => DRAGGED_ALPHA
+    }
+}
+
+/// Composites a Material 3 state layer (`content` at `alpha`) over `base` in encoded sRGB.
+///
+/// For transparent containers (`base.a <= 0.0`, such as Outlined/Text buttons or transparent
+/// list items), returns `content.with_alpha(clamped_alpha)` so the tint overlays the backdrop
+/// directly. Non-finite or non-positive `alpha` returns `base` unchanged.
+@budget(max_heap_allocs: 0)
+pub fn state_layer(base: ui.Color, content: ui.Color, alpha: f32) -> ui.Color {
+    if !std.f32.is_finite(alpha) || !(alpha > 0.0) {
+        return base
+    }
+    let a = if alpha > 1.0 { 1.0 } else { alpha }
+    if base.a > 0.0 {
+        ui.Color.over_srgb(base, content, a)
+    } else {
+        content.with_alpha(a)
+    }
+}
+
+/// Disabled container tint (`scheme.on_surface` at `DISABLED_CONTAINER_ALPHA` = `0.12`).
+@budget(max_heap_allocs: 0)
+pub fn disabled_container(scheme: material.color.ColorScheme) -> ui.Color {
+    scheme.on_surface.with_alpha(DISABLED_CONTAINER_ALPHA)
+}
+
+/// Disabled content ink (`scheme.on_surface` at `DISABLED_CONTENT_ALPHA` = `0.38`).
+@budget(max_heap_allocs: 0)
+pub fn disabled_content(scheme: material.color.ColorScheme) -> ui.Color {
+    scheme.on_surface.with_alpha(DISABLED_CONTENT_ALPHA)
+}
+
+/// Low-level pointer press lifecycle event recorded by interactive surfaces and buttons.
+@derive(Copy, Eq)
+pub enum PressEvent {
+    Down { id: ui.Id, x: f32, y: f32, w: f32, h: f32 }
+    Release { id: ui.Id }
+}
+
+/// Unified message envelope pairing pointer press/ripple tracking with activation `A`.
+///
+/// Route `PressAction<A>` through `Press.route(move ev)` in your `on` handler: `.Press`
+/// updates press/ripple tracking and returns `.None`, while `.Activate(a)` automatically
+/// clears any active press (preserving the ripple origin for fade-out) and returns
+/// `.Some(a)` — making it impossible to forget `press.release()` and leave a control stuck.
+@derive(Copy, Eq)
+pub enum PressAction<A> {
+    Press(PressEvent)
+    Activate(A)
+}
+
+/// Lightweight per-screen press and ripple tracker (one `Press` in `Model` serves any
+/// number of interactive surfaces, buttons, cards, chips, list items, or nav items).
+@derive(Copy, Eq)
+pub struct Press {
+    pub active: ui.Id = ui.NO_KEY
+    pub ripple: ui.Id = ui.NO_KEY
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+/// Routes one `PressAction<A>` through `p`:
+/// - `.Press(ev)` updates press and ripple state and returns `.None`.
+/// - `.Activate(action)` automatically releases any active press (while preserving the
+///   ripple origin for its fade-out animation) and returns `.Some(action)`.
+@budget(max_heap_allocs: 0)
+pub fn Press.route<A>(mut p: Press, move ev: PressAction<A>) -> Option<A> {
+    match ev {
+        .Press(pe) => {
+            p.apply(pe)
+            .None
+        }
+        .Activate(action) => {
+            p.release()
+            .Some(move action)
+        }
+    }
+}
+
+/// Low-level update for a raw `PressEvent`. Retains the last ripple origin across
+/// `Release` so the clipped circular ripple fades out from where the press began.
+@budget(max_heap_allocs: 0)
+pub fn Press.apply(mut p: Press, ev: PressEvent) {
+    match ev {
+        .Down { id, x, y, w, h } => {
+            p.active = id
+            p.ripple = id
+            p.x = clean_nonneg(x)
+            p.y = clean_nonneg(y)
+            p.w = clean_nonneg(w)
+            p.h = clean_nonneg(h)
+        }
+        .Release { id } => {
+            if p.active == id {
+                p.active = ui.NO_KEY
+            }
+        }
+    }
+}
+
+/// Clears any active press while preserving the ripple origin for its fade-out animation.
+/// Prefer `PressAction<A>` + `Press.route` so release happens automatically on activation.
+@budget(max_heap_allocs: 0)
+pub fn Press.release(mut p: Press) {
+    p.active = ui.NO_KEY
+}
+
+/// True while `id` is actively pointer-pressed.
+@budget(max_heap_allocs: 0)
+pub fn Press.is_pressed(p: Press, id: ui.Id) -> bool {
+    !id.is_none() && p.active == id
+}
+
+/// True while `id` owns the most recent ripple origin.
+@budget(max_heap_allocs: 0)
+pub fn Press.has_ripple(p: Press, id: ui.Id) -> bool {
+    !id.is_none() && p.ripple == id
+}
+
+/// Computes the circular ripple radius needed to cover a box of size `(w, h)` from `(x, y)`
+/// with a 5% corner margin. Returns `0.0` for degenerate or non-finite inputs.
+@budget(max_heap_allocs: 0)
+pub fn ripple_max_radius(x: f32, y: f32, w: f32, h: f32) -> f32 {
+    let bw = clean_nonneg(w)
+    let bh = clean_nonneg(h)
+    if !(bw > 0.0 && bh > 0.0) { return 0.0 }
+    let cx = std.num.clamp<f32>(clean_nonneg(x), 0.0, bw)
+    let cy = std.num.clamp<f32>(clean_nonneg(y), 0.0, bh)
+    let dx = std.num.max<f32>(cx, bw - cx)
+    let dy = std.num.max<f32>(cy, bh - cy)
+    let r = std.f32.sqrt(dx * dx + dy * dy)
+    if std.f32.is_finite(r) && r > 0.0 { r * 1.05 } else { 0.0 }
+}
+
+/// Emits a portable clipped circular press ripple (`QuadInst` with `corners: .Circle`
+/// scaled outward from `(press.x, press.y)`) inside a `clip_children: true` container `id`.
+///
+/// Must be called unconditionally inside `id`'s container scope on every frame so the
+/// underlying `v.spring` tracks stay alive and expand smoothly from `0.0`. Clamps the
+/// ripple origin box strictly within `[0, w] x [0, h]` so clicks at any edge or corner
+/// produce zero layout-lint overflows.
+pub fn ripple_overlay<Msg>(
+    mut v: ui.View<Msg>,
+    id: ui.Id,
+    press: Press,
+    color: ui.Color,
+) needs { material.Theme } {
+    let mo = material.Theme.motion()
+    let pressed = press.is_pressed(id)
+    let rip_r = v.spring("ripple_r", if pressed { 1.0 } else { 0.0 }, mo.token(.DefaultEffects))
+    let rip_a = v.spring("ripple_a", if pressed { PRESSED_ALPHA } else { 0.0 }, mo.token(.FastEffects))
+    if !press.has_ripple(id) || !(rip_a > RIPPLE_MIN_ALPHA) {
+        return
+    }
+    let bw = clean_nonneg(press.w)
+    let bh = clean_nonneg(press.h)
+    let min_side = std.num.min<f32>(bw, bh)
+    if !(min_side > 0.0) { return }
+    let max_r = ripple_max_radius(press.x, press.y, bw, bh)
+    let cur_r = max_r * (if pressed { rip_r } else { 1.0 })
+    if !(cur_r > 0.5) { return }
+
+    let diam = std.num.min<f32>(RIPPLE_BASE_DIAM, min_side)
+    let half = diam * 0.5
+    let max_left = std.num.max<f32>(bw - diam, 0.0)
+    let max_top = std.num.max<f32>(bh - diam, 0.0)
+    let left = std.num.clamp<f32>(press.x - half, 0.0, max_left)
+    let top = std.num.clamp<f32>(press.y - half, 0.0, max_top)
+    let scale = (2.0 * cur_r) / diam
+
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 }
+    })
+    let dot_st = v.style(ui.Style {
+        bg: .Some(color.with_alpha(rip_a))
+        corners: .Circle
+        scale
+        anchor_x: 0.5
+        anchor_y: 0.5
+    })
+    v.col("ripple_wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.rect("ripple", ui.Box {
+            w: .Fixed { pt: diam }
+            h: .Fixed { pt: diam }
+            style: dot_st
+        })
+    }
+}
+
+/// Attaches masked pointer press/release/cancel routing to the just-declared container `id`,
+/// emitting `PressAction.Press` on pointer down / outside-up / cancel and
+/// `PressAction.Activate(action)` on inside-bounds release.
+pub fn attach_press<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    id: ui.Id,
+    on_action: fn(move PressAction<A>) -> Msg,
+    move action: A,
+) {
+    let mask = ui.InputMask.of(.Down).with(.Up).with(.Cancel)
+    v.on_input_masked(mask) { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(on_action(.Press(.Down {
+                id
+                x: e.x
+                y: e.y
+                w: e.rect.w
+                h: e.rect.h
+            })))
+            .Up { button: .Left } => {
+                let inside = e.x >= 0.0 && e.x <= e.rect.w && e.y >= 0.0 && e.y <= e.rect.h
+                if inside {
+                    .Send(on_action(.Activate(action.clone())))
+                } else {
+                    .Send(on_action(.Press(.Release { id })))
+                }
+            }
+            .Cancel => .Send(on_action(.Press(.Release { id })))
+            _ => .Pass
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Material Surface Container Primitives
+// ---------------------------------------------------------------------------
+
+/// Visual and interaction configuration for `surface`, `interactive_surface`, and
+/// `clickable_surface`. Non-`Copy` (passed by borrow) to stay within Blood's `Copy` budget.
+@derive(Eq)
+pub struct SurfaceSpec {
+    /// Tonal elevation level selecting `surface_at(scheme, tonal)` when `color` is `.None`.
+    pub tonal: Elevation = .Level0
+    /// Drop shadow elevation level (`Level0` = shadowless by default, per M3 guidelines).
+    pub shadow: Elevation = .Level0
+    /// Optional explicit container fill color overriding `surface_at(scheme, tonal)`.
+    pub color: Option<ui.Color> = .None
+    /// Optional explicit content ink color overriding `content_color_for(scheme, bg)`.
+    pub content_color: Option<ui.Color> = .None
+    /// Optional explicit state layer color overriding the resolved content color.
+    pub state_layer_color: Option<ui.Color> = .None
+    /// Container corner shape from `material.shape` (default: sharp rectangle).
+    pub shape: material.shape.Shape = material.shape.Shape.none()
+    /// Optional inward border stroke width in logical points (`0.0` = no border).
+    pub border_w: f32 = 0.0
+    /// Optional border stroke color (defaults to `scheme.outline_variant` when `border_w > 0`).
+    pub border: Option<ui.Color> = .None
+    /// Clips child subtrees to the container's rounded shape (`interactive_surface` always clips).
+    pub clip: bool = false
+    /// Disabled interaction state (applies M3 disabled tints and suppresses input/shadows).
+    pub disabled: bool = false
+    /// Dragged interaction state (applies `DRAGGED_ALPHA` = `0.16` single state layer).
+    pub dragged: bool = false
+}
+
+/// Shadowless tonal surface at `level` (M3's default hierarchy mechanism).
+@budget(max_heap_allocs: 0)
+pub fn SurfaceSpec.tonal(level: Elevation) -> SurfaceSpec {
+    SurfaceSpec { tonal: level }
+}
+
+/// Elevated surface pairing tonal color and drop shadow at `level`.
+@budget(max_heap_allocs: 0)
+pub fn SurfaceSpec.elevated(level: Elevation) -> SurfaceSpec {
+    SurfaceSpec { tonal: level, shadow: level }
+}
+
+/// Resolved container fill, content ink, state layer tint, border, and shadow for a
+/// `SurfaceSpec` under a concrete `ColorScheme`.
+@derive(Eq)
+pub struct ResolvedSurface {
+    pub bg: ui.Color
+    pub content_color: ui.Color
+    pub state_layer_color: ui.Color
+    pub border: Option<ui.Color>
+    pub border_w: f32
+    pub shadow: Shadow
+}
+
+/// Resolves `spec` against `scheme` into concrete fill, content, state-layer, border,
+/// and shadow tokens with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn SurfaceSpec.resolve(spec: SurfaceSpec, scheme: material.color.ColorScheme) -> ResolvedSurface {
+    let bw = clean_nonneg(spec.border_w)
+    let base_bg = spec.color ?? surface_at(scheme, spec.tonal)
+    if spec.disabled {
+        let dis_fg = disabled_content(scheme)
+        let dis_c = disabled_container(scheme)
+        let dis_bg = if base_bg.a > 0.0 { dis_c } else { ui.Color.clear() }
+        let dis_border: Option<ui.Color> = if bw > 0.0 { .Some(dis_c) } else { .None }
+        return ResolvedSurface {
+            bg: dis_bg
+            content_color: dis_fg
+            state_layer_color: ui.Color.clear()
+            border: dis_border
+            border_w: bw
+            shadow: Shadow.none()
+        }
+    }
+    let fg = spec.content_color ?? content_color_for(scheme, base_bg)
+    let sl = spec.state_layer_color ?? fg
+    let border: Option<ui.Color> = if bw > 0.0 {
+        .Some(spec.border ?? scheme.outline_variant)
+    } else {
+        .None
+    }
+    let shadow = Shadow.for_level(spec.shadow, scheme.is_dark())
+    ResolvedSurface {
+        bg: base_bg
+        content_color: fg
+        state_layer_color: sl
+        border
+        border_w: bw
+        shadow
+    }
+}
+
+priv fn base_style_of<Msg>(v: ui.View<Msg>, box: ui.Box) -> ui.Style from {} {
+    if box.style == ui.StyleId.none() {
+        ui.Style.plain()
+    } else {
+        v.lookup_style(box.style)
+    }
+}
+
+/// Emits a Material 3 container surface with tonal/custom background, optional drop shadow,
+/// shape, border, and smooth M3 effects transition.
+///
+/// Resolves `content_color` automatically via `content_color_for(Theme.colors(), bg)` (unless
+/// overridden in `spec.content_color`) and passes it to `body(mut v, move fg)`. To propagate
+/// `fg` ambiently to deeper helpers that `needs { ContentColor }`, wrap them in
+/// `provide { material.surface.ContentColor.Of(fg) } { ... }` inside `body`.
+pub fn surface<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    box: ui.Box,
+    spec: SurfaceSpec,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let rs = spec.resolve(scheme)
+    let base = base_style_of(v, box)
+    let transition = if base.transition is .Inherit {
+        mo.transition(.DefaultEffects)
+    } else {
+        base.transition
+    }
+    let styled = spec.shape.apply(rs.shadow.apply(ui.Style {
+        bg: .Some(rs.bg)
+        color: .Some(rs.content_color)
+        border_w: rs.border_w
+        border: rs.border
+        clip_children: spec.clip || base.clip_children
+        transition
+        ..base
+    }))
+    let st_id = v.style(styled)
+    let out_box = ui.Box { style: st_id, ..box }
+    let fg = rs.content_color
+    let g: ui.Group = v.open_stack(key, out_box)
+    defer v.end(move g)
+    body(mut v, move fg)
+}
+
+priv fn emit_padded_body<Msg>(
+    mut v: ui.View<Msg>,
+    box: ui.Box,
+    content_pad: ui.Insets,
+    fg: ui.Color,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) {
+    if content_pad.specified {
+        let inner_h: ui.Sizing = if box.h is .Hug { .Hug } else { .Fill }
+        let inner_w: ui.Sizing = if box.w is .Hug { .Hug } else { .Fill }
+        let ig: ui.Group = v.open_stack("content", ui.Box {
+            w: inner_w
+            h: inner_h
+            gap: box.gap
+            align: box.align
+            justify: box.justify
+            pad: content_pad
+        })
+        defer v.end(move ig)
+        body(mut v, move fg)
+    } else {
+        body(mut v, move fg)
+    }
+}
+
+/// Emits an interactive Material 3 surface with unified state layers (8% hover, 10% focus,
+/// 16% dragged, single 10% clipped circular press ripple without double-stacking), keyboard
+/// focus + activation, disabled handling, and automatic press-release via `PressAction<A>`.
+///
+/// Caller contract in `on`: pass `PressAction<A>` to `s.press.route(move act)` — press state
+/// is cleared automatically on `.Activate(a)` so stuck presses cannot occur. Call accessibility
+/// descriptors (`v.describe_label`, `v.describe_switch`, etc.) immediately after
+/// `interactive_surface` returns (or inside `body` when no outer padding is set) so they
+/// attach directly to the focusable surface node.
+pub fn interactive_surface<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    box: ui.Box,
+    spec: SurfaceSpec,
+    press: Press,
+    on_action: fn(move PressAction<A>) -> Msg,
+    move action: A,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let rs = spec.resolve(scheme)
+    let base = base_style_of(v, box)
+    let transition = if base.transition is .Inherit {
+        mo.transition(.FastEffects)
+    } else {
+        base.transition
+    }
+    let fg = rs.content_color
+
+    if spec.disabled {
+        let _ = move action
+        let styled = spec.shape.apply(ui.Style {
+            bg: .Some(rs.bg)
+            hover_bg: .None
+            pressed_bg: .None
+            color: .Some(fg)
+            border_w: rs.border_w
+            border: rs.border
+            shadow_blur: 0.0
+            shadow_dy: 0.0
+            shadow_alpha: 0.0
+            clip_children: true
+            transition
+            ..base
+        })
+        let st_id = v.style(styled)
+        let out_box = ui.Box { style: st_id, ..box }
+        let g: ui.Group = v.open_stack(key, out_box)
+        defer v.end(move g)
+        v.describe(ui.DISABLED, "")
+        body(mut v, move fg)
+        return
+    }
+
+    let id = v.scope_id().child(key)
+    let pressed = press.is_pressed(id)
+
+    // Preserve M3's single-state-layer invariant:
+    // - Dragged: single 16% state layer.
+    // - Pointer-pressed: base `bg` on both `hover_bg` and `pressed_bg` so `pkg/ui`'s
+    //   paint-only fallback never stacks an 8% hover fill underneath the 10% circular ripple.
+    // - Resting: 8% hover state layer and 10% keyboard-focus state layer.
+    let (fill_bg, hover_bg, pressed_bg): (ui.Color, Option<ui.Color>, Option<ui.Color>) = if spec.dragged {
+        (
+            state_layer(rs.bg, rs.state_layer_color, DRAGGED_ALPHA),
+            .None,
+            .None,
+        )
+    } else if pressed {
+        (
+            rs.bg,
+            .Some(rs.bg),
+            .Some(rs.bg),
+        )
+    } else {
+        (
+            rs.bg,
+            .Some(state_layer(rs.bg, rs.state_layer_color, HOVER_ALPHA)),
+            .Some(state_layer(rs.bg, rs.state_layer_color, FOCUS_ALPHA)),
+        )
+    }
+
+    // Move any outer padding onto an inner content wrapper so the clipped circular ripple
+    // spans the full container edge-to-edge and aligns exactly with `e.x, e.y, e.rect`.
+    let content_pad = if box.pad.specified {
+        box.pad
+    } else if base.pad.specified {
+        base.pad
+    } else {
+        ui.Insets.unset()
+    }
+    let styled = spec.shape.apply(rs.shadow.apply(ui.Style {
+        bg: .Some(fill_bg)
+        hover_bg
+        pressed_bg
+        color: .Some(fg)
+        border_w: rs.border_w
+        border: rs.border
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition
+        focus_for: id
+        ..base
+    }))
+    let st_id = v.style(styled)
+    let outer_box = ui.Box {
+        style: st_id
+        pad: ui.Insets.unset()
+        ..box
+    }
+    let sl_color = rs.state_layer_color
+
+    {
+        let g: ui.Group = v.open_stack(key, outer_box)
+        defer v.end(move g)
+        ripple_overlay(mut v, id, press, sl_color)
+        emit_padded_body(mut v, box, content_pad, fg, body)
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    attach_press(mut v, id, on_action, move action)
+}
+
+priv fn identity_action<A>(move act: PressAction<A>) -> PressAction<A> {
+    move act
+}
+
+/// Shorthand for `interactive_surface` when the enclosing `ui.View` carries `PressAction<A>`
+/// directly (e.g. top-level `ui.View<PressAction<Action>>` or via `v.scope`), requiring no
+/// wrapper function.
+pub fn clickable_surface<A: std.Clone>(
+    mut v: ui.View<PressAction<A>>,
+    key: str,
+    box: ui.Box,
+    spec: SurfaceSpec,
+    press: Press,
+    move action: A,
+    body: (mut ui.View<PressAction<A>>, move ui.Color) -> (),
+) needs { material.Theme } {
+    interactive_surface(mut v, key, box, spec, press, identity_action, move action, body)
+}

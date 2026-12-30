@@ -1,63 +1,112 @@
 namespace material.demo
 
-test "demo toggles theme, dynamic color, motion, buttons, and shape morphs headlessly" {
+priv fn lint_viewport(w: ui.Scene<Msg>, vw: f32, vh: f32, dark: bool) -> Vec<ui.LayoutFinding> {
+    ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, vw, vh)
+        theme: if dark { .Dark } else { .Light }
+        check_viewport_read: false
+        ..ui.LayoutLintConfig.strict()
+    })
+}
+
+test "all 7 showcase pages pass strict layout lint at Desktop and Compact viewports" {
+    let pages = Page.all()
     let s = Model.new()
-    let w = ui.Scene.open<Msg>(512, 1260.0, 860.0)
+    let sh = ui.FakeShell {}
+
+    // Desktop Large (1280x860) with ExpandedRail
+    let w_desk = ui.Scene.open<Msg>(2048, 1280.0, 860.0)
+    for p in pages {
+        s.page = p
+        let _ = w_desk.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let findings = lint_viewport(w_desk, 1280.0, 860.0, true)
+        assert findings.len() == 0
+    }
+
+    // Compact mobile (390x844) with bottom Navigation Bar
+    let w_mob = ui.Scene.open<Msg>(2048, 390.0, 844.0)
+    for p in pages {
+        s.page = p
+        let _ = w_mob.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let findings = lint_viewport(w_mob, 390.0, 844.0, true)
+        assert findings.len() == 0
+    }
+}
+
+test "navigation, real-time theme settings (docked and modal), and page interactions work headlessly" {
+    let s = Model.new()
+    let w = ui.Scene.open<Msg>(2048, 1280.0, 860.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 
-    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
-        viewport: ui.Rect.new(0.0, 0.0, 1260.0, 860.0)
-        theme: .Dark
-        ..ui.LayoutLintConfig.strict()
-    })
-    assert findings.len() == 0
-    assert w.slab.v.decl.tris.len() > 0u64
+    let sc = ui.key("scaffold")
+    let shell = sc.child("shell")
+    let nav_col = shell.child("nav").child("rail_col")
+    let top_actions = shell.child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions")
 
-    let content = ui.key("root").child("content")
-    let top_row = content.child("top_row")
-    let controls = top_row.child("controls")
-    let theme_row = controls.child("theme_row")
-    let variant_row = controls.child("variant_row")
-    let seed_row = controls.child("seed_row")
-    let buttons_card = content.child("buttons_card")
-    let btn_top_grid = buttons_card.child("btn_top_grid")
-    let shapes_card = top_row.child("shapes_card")
+    // Open Theme Settings supporting pane (docked on 1280pt Large viewport).
+    assert !s.settings_open
+    w.input_with(mut s, .Activate { id: top_actions.child("top_settings") }, draw, on)
+    assert s.settings_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let docked_findings = lint_viewport(w, 1280.0, 860.0, true)
+    assert docked_findings.len() == 0
 
-    // Toggle brightness dark -> light and check ColorScheme updates.
-    assert s.brightness is .Dark
-    w.input_with(mut s, .Activate { id: theme_row.child("dark_toggle") }, draw, on)
-    assert s.brightness is .Light && !s.scheme.is_dark()
-
-    // Toggle motion Expressive -> Standard.
-    assert s.expressive_motion
-    w.input_with(mut s, .Activate { id: theme_row.child("motion_toggle") }, draw, on)
-    assert !s.expressive_motion
-
-    // Switch seed color & variant.
+    // Tweak Light mode, Teal seed, TonalSpot variant, High contrast, Standard motion, Compact density.
+    let set_in = shell.child("supporting").child("settings_inner")
     let prev_primary = s.scheme.primary
-    w.input_with(mut s, .Activate { id: seed_row.child("seed_2") }, draw, on)
-    w.input_with(mut s, .Activate { id: variant_row.child("var_tonal") }, draw, on)
-    assert s.seed_index == 2u64 && s.variant is .TonalSpot
+    w.input_with(mut s, .Activate { id: set_in.child("sec_mode").child("mode_grid").child("set_light") }, draw, on)
+    assert s.brightness is .Light && !s.scheme.is_dark()
+    w.input_with(mut s, .Activate { id: set_in.child("sec_seed").child("seed_dots").child("seed_dot_2") }, draw, on)
+    w.input_with(mut s, .Activate { id: set_in.child("sec_variant").child("var_grid").child("sv_ton") }, draw, on)
+    w.input_with(mut s, .Activate { id: set_in.child("sec_contrast").child("con_grid").child("sc_hi") }, draw, on)
+    w.input_with(mut s, .Activate { id: set_in.child("sec_motion").child("mo_grid").child("sm_std") }, draw, on)
+    w.input_with(mut s, .Activate { id: set_in.child("sec_density").child("den_grid").child("sd_cmp") }, draw, on)
+    assert s.seed_index == 2u64 && s.variant is .TonalSpot && s.contrast is .High
+    assert !s.expressive_motion && s.density is .Compact
     assert s.scheme.primary != prev_primary
 
-    // Activate button variants and toggle demo buttons.
-    w.input_with(mut s, .Activate { id: btn_top_grid.child("variants_sec").child("variants_row").child("btn_filled") }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let light_findings = lint_viewport(w, 1280.0, 860.0, false)
+    assert light_findings.len() == 0
+
+    // Navigate via rail to Motion & Shapes and morph shape.
+    w.input_with(mut s, .Activate { id: nav_col.child("nav_shapes") }, draw, on)
+    assert s.page is .MotionShapes
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.v.decl.tris.len() > 0u64 && w.slab.v.decl.strokes.len() > 0u64
+
+    let page_wrap = shell.child("main").child("body").child("page_wrap")
+    w.input_with(mut s, .Activate { id: page_wrap.child("morph_card").child("morph_col").child("morph_top").child("next_shape") }, draw, on)
+    assert s.morph_forward
+
+    // Navigate to Buttons and exercise standard + toggle buttons.
+    w.input_with(mut s, .Activate { id: nav_col.child("nav_buttons") }, draw, on)
+    assert s.page is .Buttons
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: page_wrap.child("variants_card").child("vc").child("variants_grid").child("btn_filled") }, draw, on)
     assert s.tap_count == 1u64 && s.last_action == 1u64
     let tg0_before = s.toggles[0]
-    w.input_with(mut s, .Activate { id: btn_top_grid.child("toggles_sec").child("toggles_row").child("tg_filled") }, draw, on)
+    w.input_with(mut s, .Activate { id: page_wrap.child("toggles_card").child("tc").child("toggles_grid").child("tg_filled") }, draw, on)
     assert s.toggles[0] == !tg0_before
 
-    // Morph shape to Clover 4 (index 2).
-    w.input_with(mut s, .Activate { id: shapes_card.child("shapes_body").child("preset_controls").child("presets_grid").child("sh_2") }, draw, on)
-    assert s.morph_forward && s.shape_b == 2u64
-
-    // Light-mode layout lint check after state changes.
+    // Navigate to Surfaces and tap interactive surface.
+    w.input_with(mut s, .Activate { id: nav_col.child("nav_surfaces") }, draw, on)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let light_findings = ui.lint_layout(w, ui.LayoutLintConfig {
-        viewport: ui.Rect.new(0.0, 0.0, 1260.0, 860.0)
-        theme: .Light
-        ..ui.LayoutLintConfig.strict()
-    })
-    assert light_findings.len() == 0
+    w.input_with(mut s, .Activate { id: page_wrap.child("int_grid").child("is_tonal") }, draw, on)
+    assert s.surface_taps == 1u64
+
+    // Compact viewport modal Theme Settings overlay passes strict lint and closes cleanly.
+    let w_mob = ui.Scene.open<Msg>(2048, 390.0, 844.0)
+    let _ = w_mob.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let modal_findings = lint_viewport(w_mob, 390.0, 844.0, false)
+    assert modal_findings.len() == 0
+    w_mob.input_with(
+        mut s,
+        .Activate { id: sc.child("supporting_overlay").child("anchor").child("supporting").child("settings_inner").child("set_hdr").child("close_settings") },
+        draw, on,
+    )
+    assert !s.settings_open
 }

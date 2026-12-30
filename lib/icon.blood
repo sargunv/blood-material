@@ -1,0 +1,499 @@
+/// Material 3 Symbols icon primitives drawn portably via `ui.canvas.Ctx` strokes.
+///
+/// Renders a curated starter set of 24 Material Symbols on a normalized 24×24 optical
+/// grid using round-capped vector strokes (`ui.CAP_ROUND`) inside `View.canvas_static`,
+/// guaranteeing identical, crisp rendering across Wasm (WebGPU + Canvas 2D), macOS,
+/// Linux, Windows, iOS, and Android, full `View.memo` capture/replay compatibility,
+/// decorative vs semantic accessibility, and zero warm-frame heap allocations.
+namespace material.icon
+
+/// Normalized Material Symbols optical grid dimension in logical units (`24 × 24`).
+pub const GRID: f32 = 24.0
+
+/// Material 3 icon optical size tokens in logical points (`dp`).
+pub const SIZE_COMPACT: f32 = 18.0
+pub const SIZE_SMALL: f32 = 20.0
+pub const SIZE_DEFAULT: f32 = 24.0
+pub const SIZE_MEDIUM: f32 = 32.0
+pub const SIZE_LARGE: f32 = 40.0
+pub const SIZE_EXTRA_LARGE: f32 = 48.0
+
+/// Baseline stroke weight on the 24-unit optical grid (`~1.9` pt at `24.0` pt,
+/// scaling proportionally to `~1.43` pt at `18.0` pt and `~1.58` pt at `20.0` pt).
+pub const DEFAULT_STROKE_GRID: f32 = 1.9
+
+/// Number of curated Material Symbols in `Icon`.
+pub const COUNT: u64 = 24u64
+
+priv const HALF_PI: f32 = 1.5707964
+priv const THREE_HALF_PI: f32 = 4.712389
+priv const TAU: f32 = 6.2831853
+
+/// Curated Material Symbols drawn on a normalized 24×24 optical grid.
+@derive(Copy, Eq, Hash, Show)
+pub enum Icon {
+    Home
+    Palette
+    TextFields
+    Shapes
+    Motion
+    Buttons
+    Layers
+    Tune
+    DarkMode
+    LightMode
+    Check
+    Close
+    Add
+    Remove
+    ChevronRight
+    ArrowBack
+    Menu
+    Refresh
+    Info
+    Star
+    Favorite
+    Search
+    ExpandMore
+    Sparkles
+}
+
+/// Returns all 24 curated Material Symbols in canonical gallery order without allocating.
+@budget(max_heap_allocs: 0)
+pub fn Icon.all() -> [Icon; 24] {
+    [
+        .Home,
+        .Palette,
+        .TextFields,
+        .Shapes,
+        .Motion,
+        .Buttons,
+        .Layers,
+        .Tune,
+        .DarkMode,
+        .LightMode,
+        .Check,
+        .Close,
+        .Add,
+        .Remove,
+        .ChevronRight,
+        .ArrowBack,
+        .Menu,
+        .Refresh,
+        .Info,
+        .Star,
+        .Favorite,
+        .Search,
+        .ExpandMore,
+        .Sparkles,
+    ]
+}
+
+/// Returns a concise human-readable display name for `icon`.
+@budget(max_heap_allocs: 0)
+pub fn Icon.name(icon: Icon) -> str {
+    match icon {
+        .Home => "Home"
+        .Palette => "Palette"
+        .TextFields => "Text Fields"
+        .Shapes => "Shapes"
+        .Motion => "Motion"
+        .Buttons => "Buttons"
+        .Layers => "Layers"
+        .Tune => "Tune"
+        .DarkMode => "Dark Mode"
+        .LightMode => "Light Mode"
+        .Check => "Check"
+        .Close => "Close"
+        .Add => "Add"
+        .Remove => "Remove"
+        .ChevronRight => "Chevron Right"
+        .ArrowBack => "Arrow Back"
+        .Menu => "Menu"
+        .Refresh => "Refresh"
+        .Info => "Info"
+        .Star => "Star"
+        .Favorite => "Favorite"
+        .Search => "Search"
+        .ExpandMore => "Expand More"
+        .Sparkles => "Sparkles"
+    }
+}
+
+/// Visual and accessibility specification for `draw_spec`.
+///
+/// - `size_pt`: square layout box and optical scale in logical points (defaults to `24.0`).
+/// - `color`: optional ink override; `.None` falls back to the caller's content color.
+/// - `stroke_w`: stroke thickness in logical points; `0.0` auto-scales from `size_pt`.
+/// - `label`: accessible label; empty (`""`) marks the icon decorative (`View.decorative`).
+@derive(Eq)
+pub struct IconSpec {
+    pub size_pt: f32 = SIZE_DEFAULT
+    pub color: Option<ui.Color> = .None
+    pub stroke_w: f32 = 0.0
+    pub label: str = ""
+}
+
+impl ui.Stamp for Icon {
+    fn stamp(v: Self) -> u64 {
+        let ord: u64 = match v {
+            .Home => 0u64
+            .Palette => 1u64
+            .TextFields => 2u64
+            .Shapes => 3u64
+            .Motion => 4u64
+            .Buttons => 5u64
+            .Layers => 6u64
+            .Tune => 7u64
+            .DarkMode => 8u64
+            .LightMode => 9u64
+            .Check => 10u64
+            .Close => 11u64
+            .Add => 12u64
+            .Remove => 13u64
+            .ChevronRight => 14u64
+            .ArrowBack => 15u64
+            .Menu => 16u64
+            .Refresh => 17u64
+            .Info => 18u64
+            .Star => 19u64
+            .Favorite => 20u64
+            .Search => 21u64
+            .ExpandMore => 22u64
+            .Sparkles => 23u64
+        }
+        ui.stamp_mix(0x4d33_4943_4f4e_0001u64, ord)
+    }
+}
+
+impl ui.Stamp for IconSpec {
+    fn stamp(v: Self) -> u64 {
+        let h = ui.stamp_mix(0x4d33_4943_4f4e_0002u64, ui.Stamp.stamp(v.size_pt))
+        let h = ui.stamp_mix(h, ui.Stamp.stamp(v.color))
+        let h = ui.stamp_mix(h, ui.Stamp.stamp(v.stroke_w))
+        ui.stamp_mix(h, ui.Stamp.stamp(v.label))
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_size(size_pt: f32) -> f32 {
+    if !std.f32.is_finite(size_pt) || !(size_pt > 0.0) { 0.0 } else { size_pt }
+}
+
+/// Resolves an effective stroke width in points for `size_pt`.
+///
+/// Positive finite `stroke_w` overrides the default; `0.0` (or non-positive / non-finite)
+/// auto-scales from `size_pt` using the 24-unit optical grid (`1.9` pt at `24.0` pt).
+@budget(max_heap_allocs: 0)
+pub fn resolve_stroke_w(size_pt: f32, stroke_w: f32) -> f32 {
+    if std.f32.is_finite(stroke_w) && stroke_w > 0.0 {
+        return stroke_w
+    }
+    let size = sanitize_size(size_pt)
+    if !(size > 0.0) { return 0.0 }
+    size * (DEFAULT_STROKE_GRID / GRID)
+}
+
+priv struct Brush {
+    ox: f32
+    oy: f32
+    s: f32
+    st: ui.canvas.StrokeStyle
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pt(b: Brush, gx: f32, gy: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(b.ox + gx * b.s, b.oy + gy * b.s)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn line(b: Brush, mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32) {
+    c.line(pt(b, x0, y0), pt(b, x1, y1), b.st)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quad(b: Brush, mut c: ui.canvas.Ctx, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32) {
+    c.quad_bezier(pt(b, x0, y0), pt(b, cx, cy), pt(b, x1, y1), b.st)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn arc(b: Brush, mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, a0: f32, a1: f32) {
+    c.arc(pt(b, cx, cy), r * b.s, a0, a1, b.st)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn circle(b: Brush, mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32) {
+    c.arc(pt(b, cx, cy), r * b.s, 0.0, TAU, b.st)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dot(b: Brush, mut c: ui.canvas.Ctx, gx: f32, gy: f32, diam_pt: f32) {
+    let p = pt(b, gx, gy)
+    let st = ui.canvas.StrokeStyle { width: diam_pt, ..b.st }
+    c.line(p, p, st)
+}
+
+/// Paints `icon` into `c` within the square `[origin.x, origin.x + size_pt] × [origin.y, origin.y + size_pt]`.
+///
+/// Passing `stroke_w <= 0.0` auto-scales stroke thickness from `size_pt`. Non-positive or
+/// non-finite `size_pt`, non-finite `origin`, or transparent `color` emit zero strokes.
+@budget(max_heap_allocs: 0)
+pub fn paint_at(
+    mut c: ui.canvas.Ctx,
+    icon: Icon,
+    origin: ui.canvas.Pt,
+    size_pt: f32,
+    color: ui.Color,
+    stroke_w: f32 = 0.0,
+) {
+    if !std.f32.is_finite(origin.x) || !std.f32.is_finite(origin.y) { return }
+    let size = sanitize_size(size_pt)
+    if !(size > 0.0) { return }
+    let w = resolve_stroke_w(size, stroke_w)
+    if !(w > 0.0) { return }
+
+    let b = Brush {
+        ox: origin.x
+        oy: origin.y
+        s: size / GRID
+        st: ui.canvas.StrokeStyle { width: w, ink: color, caps: ui.CAP_ROUND }
+    }
+
+    match icon {
+        .Home => {
+            // Roof
+            line(b, mut c, 3.5, 10.5, 12.0, 3.5)
+            line(b, mut c, 12.0, 3.5, 20.5, 10.5)
+            // Walls & floor
+            line(b, mut c, 5.5, 9.0, 5.5, 20.0)
+            line(b, mut c, 5.5, 20.0, 9.5, 20.0)
+            line(b, mut c, 14.5, 20.0, 18.5, 20.0)
+            line(b, mut c, 18.5, 20.0, 18.5, 9.0)
+            // Doorway
+            line(b, mut c, 9.5, 20.0, 9.5, 14.0)
+            line(b, mut c, 9.5, 14.0, 14.5, 14.0)
+            line(b, mut c, 14.5, 14.0, 14.5, 20.0)
+        }
+        .Palette => {
+            // Outer artist-palette arc (bottom-center clockwise around left, top, and right)
+            arc(b, mut c, 12.0, 12.0, 8.5, HALF_PI, 6.440265)
+            // Smooth bottom-right thumb shelf returning to (12.0, 20.5)
+            quad(b, mut c, 20.395, 13.330, 19.0, 14.7, 16.0, 14.6)
+            quad(b, mut c, 16.0, 14.6, 13.2, 14.5, 13.4, 17.5)
+            quad(b, mut c, 13.4, 17.5, 13.5, 20.4, 12.0, 20.5)
+            // Four paint wells
+            let well_d = 2.2 * b.s
+            dot(b, mut c, 7.4, 11.4, well_d)
+            dot(b, mut c, 9.0, 7.7, well_d)
+            dot(b, mut c, 12.8, 6.9, well_d)
+            dot(b, mut c, 16.4, 9.0, well_d)
+        }
+        .TextFields => {
+            // Large T
+            line(b, mut c, 3.0, 5.5, 15.0, 5.5)
+            line(b, mut c, 9.0, 5.5, 9.0, 19.0)
+            // Small T
+            line(b, mut c, 13.5, 11.5, 21.0, 11.5)
+            line(b, mut c, 17.25, 11.5, 17.25, 19.0)
+        }
+        .Shapes => {
+            // Top triangle
+            line(b, mut c, 12.0, 3.5, 16.0, 10.5)
+            line(b, mut c, 16.0, 10.5, 8.0, 10.5)
+            line(b, mut c, 8.0, 10.5, 12.0, 3.5)
+            // Bottom-left circle
+            circle(b, mut c, 7.5, 16.5, 3.5)
+            // Bottom-right square
+            line(b, mut c, 13.5, 13.2, 20.3, 13.2)
+            line(b, mut c, 20.3, 13.2, 20.3, 20.0)
+            line(b, mut c, 20.3, 20.0, 13.5, 20.0)
+            line(b, mut c, 13.5, 20.0, 13.5, 13.2)
+        }
+        .Motion => {
+            // Leading circle + two cascading motion-trail arcs (Material `animation`)
+            circle(b, mut c, 15.0, 15.0, 5.0)
+            arc(b, mut c, 11.0, 11.0, 4.5, 1.947787, 5.906194)
+            arc(b, mut c, 7.5, 7.5, 3.8, 2.042035, 5.811946)
+        }
+        .Buttons => {
+            // Stadium pill button outline with centered label bar
+            line(b, mut c, 7.5, 7.0, 16.5, 7.0)
+            arc(b, mut c, 16.5, 12.0, 5.0, -HALF_PI, HALF_PI)
+            line(b, mut c, 16.5, 17.0, 7.5, 17.0)
+            arc(b, mut c, 7.5, 12.0, 5.0, HALF_PI, THREE_HALF_PI)
+            line(b, mut c, 8.0, 12.0, 16.0, 12.0)
+        }
+        .Layers => {
+            // Top diamond
+            line(b, mut c, 12.0, 3.5, 20.5, 8.0)
+            line(b, mut c, 20.5, 8.0, 12.0, 12.5)
+            line(b, mut c, 12.0, 12.5, 3.5, 8.0)
+            line(b, mut c, 3.5, 8.0, 12.0, 3.5)
+            // Middle layer
+            line(b, mut c, 3.5, 12.2, 12.0, 16.7)
+            line(b, mut c, 12.0, 16.7, 20.5, 12.2)
+            // Bottom layer
+            line(b, mut c, 3.5, 16.4, 12.0, 20.9)
+            line(b, mut c, 12.0, 20.9, 20.5, 16.4)
+        }
+        .Tune => {
+            // Three staggered slider tracks with vertical thumb bars
+            line(b, mut c, 3.5, 6.0, 11.0, 6.0)
+            line(b, mut c, 14.5, 6.0, 20.5, 6.0)
+            line(b, mut c, 14.5, 4.0, 14.5, 8.0)
+
+            line(b, mut c, 3.5, 12.0, 9.5, 12.0)
+            line(b, mut c, 9.5, 10.0, 9.5, 14.0)
+            line(b, mut c, 13.0, 12.0, 20.5, 12.0)
+
+            line(b, mut c, 3.5, 18.0, 12.5, 18.0)
+            line(b, mut c, 16.0, 18.0, 20.5, 18.0)
+            line(b, mut c, 16.0, 16.0, 16.0, 20.0)
+        }
+        .DarkMode => {
+            // Outer circular crescent arc + inner concave Bézier curve joining both tips
+            arc(b, mut c, 12.0, 12.0, 8.0, 0.376991, THREE_HALF_PI)
+            quad(b, mut c, 12.0, 4.0, 9.30, 13.83, 19.438, 14.945)
+        }
+        .LightMode => {
+            // Sun disc + 4 cardinal rays + 4 diagonal rays
+            circle(b, mut c, 12.0, 12.0, 4.2)
+            line(b, mut c, 12.0, 2.8, 12.0, 5.2)
+            line(b, mut c, 12.0, 18.8, 12.0, 21.2)
+            line(b, mut c, 2.8, 12.0, 5.2, 12.0)
+            line(b, mut c, 18.8, 12.0, 21.2, 12.0)
+            line(b, mut c, 5.49, 5.49, 7.19, 7.19)
+            line(b, mut c, 16.81, 16.81, 18.51, 18.51)
+            line(b, mut c, 18.51, 5.49, 16.81, 7.19)
+            line(b, mut c, 7.19, 16.81, 5.49, 18.51)
+        }
+        .Check => {
+            line(b, mut c, 4.5, 12.5, 9.5, 17.5)
+            line(b, mut c, 9.5, 17.5, 19.5, 7.0)
+        }
+        .Close => {
+            line(b, mut c, 5.5, 5.5, 18.5, 18.5)
+            line(b, mut c, 18.5, 5.5, 5.5, 18.5)
+        }
+        .Add => {
+            line(b, mut c, 12.0, 5.0, 12.0, 19.0)
+            line(b, mut c, 5.0, 12.0, 19.0, 12.0)
+        }
+        .Remove => {
+            line(b, mut c, 5.0, 12.0, 19.0, 12.0)
+        }
+        .ChevronRight => {
+            line(b, mut c, 9.0, 6.0, 15.0, 12.0)
+            line(b, mut c, 15.0, 12.0, 9.0, 18.0)
+        }
+        .ArrowBack => {
+            line(b, mut c, 19.5, 12.0, 5.0, 12.0)
+            line(b, mut c, 11.5, 5.5, 5.0, 12.0)
+            line(b, mut c, 5.0, 12.0, 11.5, 18.5)
+        }
+        .Menu => {
+            line(b, mut c, 4.0, 6.0, 20.0, 6.0)
+            line(b, mut c, 4.0, 12.0, 20.0, 12.0)
+            line(b, mut c, 4.0, 18.0, 20.0, 18.0)
+        }
+        .Refresh => {
+            arc(b, mut c, 12.0, 12.0, 7.5, 0.565487, 5.623451)
+            line(b, mut c, 17.93, 3.6, 17.93, 7.40)
+            line(b, mut c, 14.1, 7.40, 17.93, 7.40)
+        }
+        .Info => {
+            circle(b, mut c, 12.0, 12.0, 8.5)
+            line(b, mut c, 12.0, 11.2, 12.0, 16.5)
+            let dot_d = std.num.max<f32>(w * 1.1, 2.1 * b.s)
+            dot(b, mut c, 12.0, 7.8, dot_d)
+        }
+        .Star => {
+            let xs: [f32; 10] = [12.0, 14.234, 20.179, 15.614, 17.055, 12.0, 6.945, 8.386, 3.821, 9.766]
+            let ys: [f32; 10] = [3.8, 9.326, 9.742, 13.574, 19.357, 16.2, 19.357, 13.574, 9.742, 9.326]
+            for i in 0u64..10u64 {
+                let next = (i + 1u64) % 10u64
+                line(b, mut c, xs[i], ys[i], xs[next], ys[next])
+            }
+        }
+        .Favorite => {
+            // Left and right symmetric circular lobes joining cleanly at cleft (12.0, 7.520)
+            arc(b, mut c, 8.0, 8.8, 4.2, 2.261947, 5.973366)
+            arc(b, mut c, 16.0, 8.8, 4.2, 3.451412, 7.162831)
+            // Lower V curves meeting at bottom tip (12.0, 20.0)
+            quad(b, mut c, 5.323, 12.036, 7.5, 15.2, 12.0, 20.0)
+            quad(b, mut c, 18.677, 12.036, 16.5, 15.2, 12.0, 20.0)
+        }
+        .Search => {
+            circle(b, mut c, 10.5, 10.5, 6.2)
+            line(b, mut c, 14.9, 14.9, 20.0, 20.0)
+        }
+        .ExpandMore => {
+            line(b, mut c, 6.0, 9.0, 12.0, 15.0)
+            line(b, mut c, 12.0, 15.0, 18.0, 9.0)
+        }
+        .Sparkles => {
+            // Primary 4-point expressive sparkle (Material `auto_awesome`)
+            quad(b, mut c, 10.0, 6.0, 10.0, 12.5, 16.5, 12.5)
+            quad(b, mut c, 16.5, 12.5, 10.0, 12.5, 10.0, 19.0)
+            quad(b, mut c, 10.0, 19.0, 10.0, 12.5, 3.5, 12.5)
+            quad(b, mut c, 3.5, 12.5, 10.0, 12.5, 10.0, 6.0)
+            // Upper-right accent sparkle
+            line(b, mut c, 18.0, 3.8, 18.0, 8.6)
+            line(b, mut c, 15.6, 6.2, 20.4, 6.2)
+            // Lower-right accent sparkle
+            line(b, mut c, 18.5, 15.8, 18.5, 19.2)
+            line(b, mut c, 16.8, 17.5, 20.2, 17.5)
+        }
+    }
+}
+
+/// Paints `icon` at the canvas origin `(0, 0)` within `[0, size_pt] × [0, size_pt]`.
+///
+/// Passing `stroke_w <= 0.0` auto-scales stroke thickness from `size_pt`.
+@budget(max_heap_allocs: 0)
+pub fn paint_into(
+    mut c: ui.canvas.Ctx,
+    icon: Icon,
+    size_pt: f32,
+    color: ui.Color,
+    stroke_w: f32 = 0.0,
+) {
+    paint_at(mut c, icon, ui.canvas.Pt.new(0.0, 0.0), size_pt, color, stroke_w)
+}
+
+/// Emits a static, `View.memo`-compatible icon leaf sized `spec.size_pt × spec.size_pt`.
+///
+/// Resolves ink via `spec.color ?? fallback_color`, marks the node `View.decorative` when
+/// `spec.label` is empty, and attaches `View.describe_label(spec.label)` when non-empty.
+pub fn draw_spec<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: Icon,
+    spec: IconSpec,
+    fallback_color: ui.Color,
+) {
+    let size = sanitize_size(spec.size_pt)
+    let ink = spec.color ?? fallback_color
+    let stroke_w = spec.stroke_w
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        paint_into(mut c, icon, size, ink, stroke_w)
+    }
+    if spec.label.is_empty() {
+        v.decorative()
+    } else {
+        v.describe_label(spec.label)
+    }
+}
+
+/// Emits a decorative icon leaf sized `size_pt × size_pt` in `color`.
+///
+/// Equivalent to `draw_spec` with `IconSpec { size_pt, color: .Some(color) }`.
+pub fn draw<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: Icon,
+    size_pt: f32,
+    color: ui.Color,
+) {
+    draw_spec(mut v, key, icon, IconSpec { size_pt, color: .Some(color) }, color)
+}

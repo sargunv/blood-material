@@ -40,6 +40,7 @@ mkdir -p "$out"
 cp "$ui_web_dir/js/"{abi.js,trap.js,host.js,window.js,render.js,editor.js} "$out/"
 cp "$ui_dir/linux/shaders.wgsl.inc" "$out/ui.wgsl"
 cp "$root/demo/web/index.html" "$out/index.html"
+cp "$root/demo/web/boot.js" "$out/boot.js"
 chmod 644 "$out/"*.js "$out/ui.wgsl" "$out/index.html" "$out/surface.wasm"
 
 printf 'built web demo -> %s\n' "$out"

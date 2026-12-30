@@ -1,0 +1,423 @@
+namespace material.icon_tests
+
+@derive(Copy, Eq)
+enum IconMsg {
+    Tap
+}
+
+@derive(Copy)
+struct GalleryHarness {
+    dark: bool = true
+    size_pt: f32 = material.icon.SIZE_DEFAULT
+    use_memo: bool = false
+}
+
+@derive(Copy)
+struct OffsetHarness {
+    icon: material.icon.Icon = .Sparkles
+}
+
+priv fn memo_draw_icon(mut v: ui.View<IconMsg>, a: (material.icon.Icon, f32, ui.Color)) {
+    material.icon.draw(mut v, "glyph", a.0, a.1, a.2)
+}
+
+priv fn memo_assert_hit(mut _v: ui.View<IconMsg>, _a: (material.icon.Icon, f32, ui.Color)) {
+    assert false
+}
+
+/// Verifies every stroke in `strokes` has finite geometry, round caps, positive width,
+/// and exact ink bounds strictly inside `rect` (within `tol` pt).
+priv fn assert_strokes_finite_in_rect(strokes: [ui.engine.StrokeInst], rect: ui.Rect, tol: f32) {
+    for st in strokes {
+        let c = std.simd.f32x4.to_array(st.ctrl)
+        let e = std.simd.f32x4.to_array(st.end_w)
+        let a = std.simd.f16x4.to_array(st.arc)
+        let ink = std.simd.f16x4.to_array(st.ink)
+        let m = std.simd.u32x4.to_array(st.meta)
+
+        for i in 0u64..4u64 {
+            assert std.f32.is_finite(c[i])
+            assert std.f32.is_finite(e[i])
+            assert std.f32.is_finite(a[i].to_f32())
+            assert std.f32.is_finite(ink[i].to_f32())
+        }
+        let hw = e[2u64]
+        assert hw > 0.0
+        assert (m[2u64] & ui.CAP_ROUND) != 0u32
+
+        let kind = m[3u64]
+        if kind == ui.engine.STROKE_ARC {
+            let cx = c[0u64]
+            let cy = c[1u64]
+            let a0 = c[2u64]
+            let a1 = c[3u64]
+            let r = e[0u64]
+            let sweep = std.f32.abs(a1 - a0)
+            assert r >= 0.0 && sweep > 0.0 && sweep <= 6.29
+            assert cx - r - hw >= rect.x - tol
+            assert cy - r - hw >= rect.y - tol
+            assert cx + r + hw <= rect.right() + tol
+            assert cy + r + hw <= rect.bottom() + tol
+        } else {
+            let x0 = c[0u64]
+            let y0 = c[1u64]
+            let x1 = c[2u64]
+            let y1 = c[3u64]
+            let x2 = e[0u64]
+            let y2 = e[1u64]
+            // Guard against folded quadratic Bézier (p0 == p2 != ctrl) divergence across backends.
+            if kind == ui.engine.STROKE_BEZIER {
+                assert !(x0 == x2 && y0 == y2 && (x0 != x1 || y0 != y1))
+            }
+            let lo_x = std.num.min<f32>(x0, std.num.min<f32>(x1, x2)) - hw
+            let lo_y = std.num.min<f32>(y0, std.num.min<f32>(y1, y2)) - hw
+            let hi_x = std.num.max<f32>(x0, std.num.max<f32>(x1, x2)) + hw
+            let hi_y = std.num.max<f32>(y0, std.num.max<f32>(y1, y2)) + hw
+            assert lo_x >= rect.x - tol
+            assert lo_y >= rect.y - tol
+            assert hi_x <= rect.right() + tol
+            assert hi_y <= rect.bottom() + tol
+        }
+    }
+}
+
+priv fn draw_gallery(h: GalleryHarness, mut v: ui.View<IconMsg>) {
+    let scheme = if h.dark {
+        material.color.ColorScheme.baseline_dark()
+    } else {
+        material.color.ColorScheme.baseline_light()
+    }
+    let root_st = v.style(ui.Style { bg: .Some(scheme.surface), pad: ui.Insets.all(16.0) })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(scheme.primary_container)
+        pad: ui.Insets.all(8.0)
+        radius: 12.0
+    })
+
+    let all = material.icon.Icon.all()
+    let sz = h.size_pt
+    let ink = scheme.on_surface
+    let accent = scheme.primary
+
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        // 4 rows × 6 icons = all 24 curated Material Symbols
+        for row in 0u64..4u64 {
+            let row_key = match row {
+                0u64 => "row0"
+                1u64 => "row1"
+                2u64 => "row2"
+                _ => "row3"
+            }
+            v.row(row_key, ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                for col in 0u64..6u64 {
+                    let ix = row * 6u64 + col
+                    let icon = all[ix]
+                    let k = material.icon.Icon.name(icon)
+                    if h.use_memo {
+                        v.memo(k, (icon, sz, ink), memo_draw_icon)
+                    } else {
+                        material.icon.draw(mut v, k, icon, sz, ink)
+                    }
+                }
+            }
+        }
+
+        // Decorative vs labeled a11y + color fallback vs override checks
+        v.row("a11y", ui.Box { h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            // Decorative icon via draw_spec (empty label)
+            material.icon.draw_spec(
+                mut v,
+                "dec_spec",
+                .Info,
+                material.icon.IconSpec { size_pt: sz },
+                ink,
+            )
+            // Semantic icon via draw_spec (non-empty label + explicit color override)
+            material.icon.draw_spec(
+                mut v,
+                "sem_spec",
+                .Tune,
+                material.icon.IconSpec { size_pt: sz, color: .Some(accent), label: "Theme settings" },
+                ink,
+            )
+            // Icon-only clickable control owns the button label and renders its icon decoratively
+            v.row("icon_btn", ui.Box { w: .Hug, h: .Hug, align: .Center, style: btn_st }) { mut v =>
+                material.icon.draw(mut v, "glyph", .Refresh, 20.0, scheme.on_primary_container)
+            }
+            v.on_click(.Tap)
+            v.describe_label("Reload theme")
+
+            // Button with text + decorative leading icon does not duplicate/pollute spoken name
+            v.row("text_btn", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, style: btn_st }) { mut v =>
+                material.icon.draw(mut v, "lead", .Add, 20.0, scheme.on_primary_container)
+                let txt_st = v.style(ui.Style { color: .Some(scheme.on_primary_container) })
+                v.text("lbl", "Create", txt_st)
+            }
+            v.on_click(.Tap)
+        }
+    }
+}
+
+priv fn draw_offset_canvas(h: OffsetHarness, mut v: ui.View<IconMsg>) {
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let root_st = v.style(ui.Style { bg: .Some(scheme.surface), pad: ui.Insets.all(10.0) })
+    v.col("root", ui.Box { h: .Fill, style: root_st }) { mut v =>
+        v.canvas_static("box", ui.Size { w: 80.0, h: 80.0 }) { mut c =>
+            material.icon.paint_at(
+                mut c,
+                h.icon,
+                ui.canvas.Pt.new(20.0, 28.0),
+                32.0,
+                scheme.primary,
+                0.0,
+            )
+        }
+        v.decorative()
+    }
+}
+
+test "optical size tokens, Icon.all completeness, and resolve_stroke_w math" {
+    assert material.icon.GRID == 24.0
+    assert material.icon.SIZE_COMPACT == 18.0
+    assert material.icon.SIZE_SMALL == 20.0
+    assert material.icon.SIZE_DEFAULT == 24.0
+    assert material.icon.SIZE_MEDIUM == 32.0
+    assert material.icon.SIZE_LARGE == 40.0
+    assert material.icon.SIZE_EXTRA_LARGE == 48.0
+
+    let all = material.icon.Icon.all()
+    assert all.len() == material.icon.COUNT
+    assert all.len() == 24u64
+
+    // Every icon in Icon.all() is distinct and has a non-empty display name.
+    for i in 0u64..all.len() {
+        assert !material.icon.Icon.name(all[i]).is_empty()
+        for j in (i + 1u64)..all.len() {
+            assert all[i] != all[j]
+        }
+    }
+
+    // Auto-scaled stroke width scales monotonically across M3 optical sizes.
+    let w18 = material.icon.resolve_stroke_w(18.0, 0.0)
+    let w20 = material.icon.resolve_stroke_w(20.0, 0.0)
+    let w24 = material.icon.resolve_stroke_w(24.0, 0.0)
+    let w32 = material.icon.resolve_stroke_w(32.0, 0.0)
+    let w40 = material.icon.resolve_stroke_w(40.0, 0.0)
+    assert w18 > 1.3 && w18 < 1.6
+    assert w20 > w18 && w20 < w24
+    assert std.f32.abs(w24 - material.icon.DEFAULT_STROKE_GRID) < 0.001
+    assert w32 > w24 && w40 > w32
+
+    // Explicit positive stroke_w overrides auto-scaling; non-positive / non-finite falls back.
+    assert material.icon.resolve_stroke_w(24.0, 2.5) == 2.5
+    assert material.icon.resolve_stroke_w(24.0, -3.0) == w24
+    assert material.icon.resolve_stroke_w(24.0, 0.0 / 0.0) == w24
+    assert material.icon.resolve_stroke_w(0.0, 0.0) == 0.0
+    assert material.icon.resolve_stroke_w(-10.0, 0.0) == 0.0
+    assert material.icon.resolve_stroke_w(0.0 / 0.0, 0.0) == 0.0
+}
+
+test "paint_into emits bounded non-empty strokes with zero drops and zero heap allocs for all 24 icons" {
+    let all = material.icon.Icon.all()
+    let sizes: [f32; 6] = [18.0, 20.0, 24.0, 32.0, 40.0, 48.0]
+    let ink = ui.Color.srgb(230u8, 224u8, 233u8, 1.0)
+
+    let a0 = std.perf.heap_allocs()
+    for sz in sizes {
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, sz, sz), 0u64)
+        for icon in all {
+            c.begin()
+            material.icon.paint_into(mut c, icon, sz, ink)
+            assert c.len() >= 1u64
+            assert c.len() <= ui.canvas.CTX_STROKES
+            assert c.tri_len() == 0u64
+            assert c.dropped() == 0u64
+        }
+    }
+    assert std.perf.heap_allocs() == a0
+
+    // Invalid size, non-finite origin, and transparent ink emit zero strokes and zero drops.
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 24.0, 24.0), 0u64)
+    material.icon.paint_into(mut c, .Home, 0.0, ink)
+    material.icon.paint_into(mut c, .Home, -12.0, ink)
+    material.icon.paint_into(mut c, .Home, 0.0 / 0.0, ink)
+    material.icon.paint_into(mut c, .Home, 24.0, ui.Color.clear())
+    material.icon.paint_at(mut c, .Home, ui.canvas.Pt.new(0.0 / 0.0, 0.0), 24.0, ink)
+    assert c.len() == 0u64 && c.dropped() == 0u64
+}
+
+test "all 24 icons render finite in-bounds strokes, pure canvases, and zero strict layout lint findings" {
+    let polarities = [true, false]
+    for dark in polarities {
+        let h = GalleryHarness { dark, size_pt: 24.0 }
+        let w = ui.Scene.open<IconMsg>(256u64, 520.0, 360.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_gallery)
+
+        // Strict layout lint passes cleanly in both dark and light themes.
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 520.0, 360.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        // Every emitted canvas is pure (memo-safe), non-drifting, and drops 0 strokes.
+        assert w.slab.v.decl.canvases.len() == 28u64
+        for rec in w.slab.v.decl.canvases {
+            assert rec.pure
+            assert !rec.drifts
+            assert rec.dropped == 0u32
+            let from = rec.from.to_u64()
+            let to = rec.to.to_u64()
+            assert to > from
+            let node_r = w.slab.shown.presented[rec.node.to_u64()]
+            assert node_r.w > 0.0 && node_r.w == node_r.h
+            let local_rect = ui.Rect.new(0.0, 0.0, node_r.w, node_r.h)
+            let local_slice = w.slab.v.decl.strokes.slice(from, to)
+            assert_strokes_finite_in_rect(local_slice.view_of(), local_rect, 0.05)
+        }
+
+        // Encoded GPU strokes match the scene and stay strictly inside the viewport.
+        let fb = ui.engine.FrameBuffers.new()
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+        assert fb.strokes.len() == w.slab.v.decl.strokes.len()
+        assert sh.strokes >= fb.strokes.len()
+        assert_strokes_finite_in_rect(fb.strokes.view_of(), ui.Rect.new(0.0, 0.0, 520.0, 360.0), 0.05)
+    }
+}
+
+test "paint_at translates strokes to the requested sub-rect inside a larger canvas" {
+    let h = OffsetHarness { icon: .Sparkles }
+    let w = ui.Scene.open<IconMsg>(32u64, 160.0, 160.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_offset_canvas)
+
+    let fb = ui.engine.FrameBuffers.new()
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb)
+    assert fb.strokes.len() == 8u64
+    // Root pad is (10, 10) and paint_at origin is (20, 28) -> screen sub-rect is (30, 38, 32, 32).
+    assert_strokes_finite_in_rect(fb.strokes.view_of(), ui.Rect.new(30.0, 38.0, 32.0, 32.0), 0.05)
+}
+
+test "decorative icons are hidden from a11y while labeled icons expose semantic labels and color overrides" {
+    let h = GalleryHarness { dark: true, size_pt: 24.0 }
+    let w = ui.Scene.open<IconMsg>(256u64, 520.0, 360.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_gallery)
+
+    let root = ui.key("root")
+    let a11y_row = root.child("a11y")
+
+    // Decorative icons (both `draw` and `draw_spec` with empty label) are absent from the a11y tree.
+    assert w.a11y.node(root.child("row0").child("Home")) is .None
+    assert w.a11y.node(a11y_row.child("dec_spec")) is .None
+
+    // Semantic icon via `draw_spec` with non-empty label is present with its accessible name.
+    let sem_id = a11y_row.child("sem_spec")
+    assert w.a11y.node(sem_id) is .Some(_)
+    assert w.a11y.speak(sem_id) == "Theme settings, group"
+
+    // Clickable icon-only button speaks its label while its decorative icon stays hidden.
+    assert w.a11y.speak(a11y_row.child("icon_btn")) == "Reload theme, button"
+    assert w.a11y.node(a11y_row.child("icon_btn").child("glyph")) is .None
+
+    // Clickable text + decorative icon button speaks only the text label.
+    assert w.a11y.speak(a11y_row.child("text_btn")) == "Create, button"
+    assert w.a11y.node(a11y_row.child("text_btn").child("lead")) is .None
+
+    // Verify `IconSpec.color` override vs fallback ink on encoded strokes.
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let .Some(dec_ix) = w.slab.v.decl.find(a11y_row.child("dec_spec")) else { assert false; return }
+    let .Some(sem_ix) = w.slab.v.decl.find(sem_id) else { assert false; return }
+    let dec_stroke_ix: u64 = 0u64
+    let sem_stroke_ix: u64 = 0u64
+    let found_dec = false
+    let found_sem = false
+    for rec in w.slab.v.decl.canvases {
+        if rec.node == dec_ix {
+            dec_stroke_ix = rec.from.to_u64()
+            found_dec = true
+        }
+        if rec.node == sem_ix {
+            sem_stroke_ix = rec.from.to_u64()
+            found_sem = true
+        }
+    }
+    assert found_dec && found_sem
+    let dec_ink = std.simd.f16x4.to_array(w.slab.v.decl.strokes[dec_stroke_ix].ink)
+    let sem_ink = std.simd.f16x4.to_array(w.slab.v.decl.strokes[sem_stroke_ix].ink)
+    let expected_sem = std.simd.f16x4.to_array(ui.engine.stroke_inst(
+        0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 255u32,
+        ui.engine.STROKE_LINE, ui.CAP_ROUND, scheme.primary, 1.0, ui.engine.NO_CLIP,
+    ).ink)
+    let differs = false
+    for i in 0u64..4u64 {
+        if dec_ink[i] != sem_ink[i] { differs = true }
+        assert sem_ink[i] == expected_sem[i]
+    }
+    assert differs
+}
+
+test "icons work inside View.memo and warm frames allocate zero heap memory" {
+    let h = GalleryHarness { dark: true, size_pt: 24.0, use_memo: true }
+    let w = ui.Scene.open<IconMsg>(256u64, 520.0, 360.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    // Frame 1 + warm-up Frame 2 (memo populates and slab buffers stabilize).
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_gallery)
+    w.pending = .Rebuild(.Msg)
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_gallery)
+    assert sh.strokes > 0u64
+
+    let before = std.perf.heap_allocs()
+    for _ in 0u64..10u64 {
+        w.pending = .Rebuild(.Msg)
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_gallery)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+
+    // Prove directly that `draw` inside `View.memo` replays from cache without re-running the body.
+    let v = ui.View.new<IconMsg>(32u64, 120.0, 120.0)
+    let ink = ui.Color.srgb(230u8, 224u8, 233u8, 1.0)
+    let args: (material.icon.Icon, f32, ui.Color) = (.Sparkles, 24.0, ink)
+    v.memo("icon_slot", args, memo_draw_icon)
+    assert v.decl.canvases.len() == 1u64
+    assert v.decl.strokes.len() == 8u64
+    v.finish_build()
+    v.begin()
+    let memo_allocs = std.perf.heap_allocs()
+    v.memo("icon_slot", args, memo_assert_hit)
+    assert std.perf.heap_allocs() == memo_allocs
+    assert v.decl.canvases.len() == 1u64
+    assert v.decl.strokes.len() == 8u64
+    v.finish_build()
+
+    // `IconSpec` implements `ui.Stamp` and distinguishes visual/label changes.
+    let s0 = material.icon.IconSpec { size_pt: 24.0 }
+    let s1 = material.icon.IconSpec { size_pt: 24.0, label: "Save" }
+    let s2 = material.icon.IconSpec { size_pt: 20.0 }
+    assert ui.Stamp.stamp(s0) != ui.Stamp.stamp(s1)
+    assert ui.Stamp.stamp(s0) != ui.Stamp.stamp(s2)
+
+    // Also verify zero warm-frame heap allocations without memoization.
+    let h2 = GalleryHarness { dark: false, size_pt: 20.0, use_memo: false }
+    let w2 = ui.Scene.open<IconMsg>(256u64, 520.0, 360.0)
+    w2.prefer(.Instant)
+    let sh2 = ui.FakeShell {}
+    let _ = w2.step_with(h2, mut sh2, ui.OutlineText {}, draw_gallery)
+    w2.pending = .Rebuild(.Msg)
+    let _ = w2.step_with(h2, mut sh2, ui.OutlineText {}, draw_gallery)
+
+    let before2 = std.perf.heap_allocs()
+    for _ in 0u64..10u64 {
+        w2.pending = .Rebuild(.Msg)
+        let _ = w2.step_with(h2, mut sh2, ui.OutlineText {}, draw_gallery)
+    }
+    let after2 = std.perf.heap_allocs()
+    assert after2 == before2
+}

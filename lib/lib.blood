@@ -1,29 +1,35 @@
 /// Material 3 Expressive design system for Blood (`pkg/ui`).
 ///
-/// Wires `material.color`, `material.motion`, and `material.shape` together through
-/// the ambient `material.Theme` service (`provide { material.Theme.BaselineDark } { ... }`).
+/// Wires `material.color`, `material.motion`, `material.shape`, and `material.typography`
+/// together through the ambient `material.Theme` service
+/// (`provide { material.Theme.BaselineDark } { ... }`).
 namespace material
 
 /// Ambient Material 3 Expressive theme service providing color roles, motion physics,
-/// and the 10-level shape scale to all `material` components.
+/// the 10-level shape scale, and the 30-style typography scale to all `material` components.
 pub service Theme default Theme.BaselineDark {
     fn colors() -> material.color.ColorScheme
     fn motion() -> material.motion.MotionScheme
     fn shapes() -> material.shape.Shapes
+    fn typography() -> material.typography.Typography
 }
 
-/// Official Material 3 baseline dark theme with Expressive motion and baseline shapes.
+/// Official Material 3 baseline dark theme with Expressive motion, baseline shapes,
+/// and the official 30-style M3E typography scale.
 pub layer Theme.BaselineDark: Theme {
     fn colors() -> material.color.ColorScheme { material.color.ColorScheme.baseline_dark() }
     fn motion() -> material.motion.MotionScheme { material.motion.MotionScheme.expressive() }
     fn shapes() -> material.shape.Shapes { material.shape.Shapes.baseline() }
+    fn typography() -> material.typography.Typography { material.typography.Typography.baseline() }
 }
 
-/// Official Material 3 baseline light theme with Expressive motion and baseline shapes.
+/// Official Material 3 baseline light theme with Expressive motion, baseline shapes,
+/// and the official 30-style M3E typography scale.
 pub layer Theme.BaselineLight: Theme {
     fn colors() -> material.color.ColorScheme { material.color.ColorScheme.baseline_light() }
     fn motion() -> material.motion.MotionScheme { material.motion.MotionScheme.expressive() }
     fn shapes() -> material.shape.Shapes { material.shape.Shapes.baseline() }
+    fn typography() -> material.typography.Typography { material.typography.Typography.baseline() }
 }
 
 /// Dynamic Material 3 theme derived once on layer entry from an `0xRRGGBB` sRGB seed,
@@ -39,16 +45,19 @@ pub layer Theme.Dynamic(
     fn colors() -> material.color.ColorScheme { material.color.ColorScheme { ..scheme } }
     fn motion() -> material.motion.MotionScheme { motion_scheme }
     fn shapes() -> material.shape.Shapes { material.shape.Shapes.baseline() }
+    fn typography() -> material.typography.Typography { material.typography.Typography.baseline() }
 }
 
-/// Fully custom Material 3 theme wrapping precomputed colors, motion, and shapes
+/// Fully custom Material 3 theme wrapping precomputed colors, motion, shapes, and typography
 /// (zero color-math cost per frame when callers cache `ColorScheme` in `Model`).
 pub layer Theme.Custom(
     scheme: material.color.ColorScheme,
     motion_scheme: material.motion.MotionScheme,
     shape_scale: material.shape.Shapes,
+    type_scale: material.typography.Typography,
 ): Theme {
     fn colors() -> material.color.ColorScheme { material.color.ColorScheme { ..scheme } }
     fn motion() -> material.motion.MotionScheme { motion_scheme }
     fn shapes() -> material.shape.Shapes { material.shape.Shapes { ..shape_scale } }
+    fn typography() -> material.typography.Typography { material.typography.Typography { ..type_scale } }
 }

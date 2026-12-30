@@ -1,0 +1,768 @@
+/// Material 3 Expressive Adaptive Layout, Breakpoints, Density, RTL, and Scaffold
+/// built on Blood `pkg/ui`.
+///
+/// Decoupled from `material.Theme`, `material.typography`, `material.icon`, and
+/// `material.surface`: callers pass explicit surface/divider colors in `ScaffoldSpec`
+/// (typically from `material.Theme.colors()`) and trailing slot closures, so layouts
+/// work identically across all `pkg/ui` backends with zero warm-frame heap allocations.
+namespace material.layout
+
+// ---------------------------------------------------------------------------
+// M3E Layout Constants & Tokens
+// ---------------------------------------------------------------------------
+
+/// Minimum viewport width (pt) for `WidthClass.Medium` (`600..840` pt).
+pub const WIDTH_MEDIUM_MIN: f32 = 600.0
+/// Minimum viewport width (pt) for `WidthClass.Expanded` (`840..1200` pt).
+pub const WIDTH_EXPANDED_MIN: f32 = 840.0
+/// Minimum viewport width (pt) for `WidthClass.Large` (`1200..1600` pt).
+pub const WIDTH_LARGE_MIN: f32 = 1200.0
+/// Minimum viewport width (pt) for `WidthClass.ExtraLarge` (`>= 1600` pt).
+pub const WIDTH_EXTRA_LARGE_MIN: f32 = 1600.0
+
+/// Minimum viewport height (pt) for `HeightClass.Medium` (`480..900` pt).
+pub const HEIGHT_MEDIUM_MIN: f32 = 480.0
+/// Minimum viewport height (pt) for `HeightClass.Expanded` (`>= 900` pt).
+pub const HEIGHT_EXPANDED_MIN: f32 = 900.0
+
+/// Recommended outer pane margin (pt) on `Compact` viewports (`16` pt).
+pub const PANE_MARGIN_COMPACT: f32 = 16.0
+/// Recommended outer pane margin (pt) on `Medium` and wider viewports (`24` pt).
+pub const PANE_MARGIN_MEDIUM: f32 = 24.0
+/// Recommended inter-pane gap (pt) on `Compact` viewports (`16` pt).
+pub const PANE_GAP_COMPACT: f32 = 16.0
+/// Recommended inter-pane gap (pt) on `Medium` and wider viewports (`24` pt).
+pub const PANE_GAP_MEDIUM: f32 = 24.0
+
+/// Default bottom navigation bar height (pt) per M3 specs.
+pub const NAV_BAR_HEIGHT: f32 = 80.0
+/// Default collapsed navigation rail width (pt) per M3E specs (`80..96` pt range).
+pub const NAV_RAIL_WIDTH: f32 = 88.0
+/// Default expanded navigation rail width (pt) per M3E specs.
+pub const NAV_EXPANDED_RAIL_WIDTH: f32 = 220.0
+/// Default supporting pane width (pt) per M3 canonical supporting-pane specs.
+pub const SUPPORTING_PANE_WIDTH: f32 = 360.0
+/// Leading corner radius (pt) of the modal supporting side sheet (M3 `Large` = `16` pt).
+pub const MODAL_SHEET_RADIUS: f32 = 16.0
+/// Default M3 modal scrim opacity (`32%`).
+pub const SCRIM_ALPHA: f32 = 0.32
+
+priv const MODAL_MIN_SCRIM_STRIP: f32 = 48.0
+priv const DIVIDER_THICKNESS: f32 = 1.0
+
+@budget(max_heap_allocs: 0)
+priv fn clean_pos_or(v: f32, fallback: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { fallback } else { ui.nonneg_f32(v) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn modal_sheet_width(requested: f32, vp_w: f32) -> f32 {
+    let req = clean_pos_or(requested, SUPPORTING_PANE_WIDTH)
+    let vw = ui.nonneg_f32(vp_w)
+    if !(vw > 0.0) { return req }
+    if vw > MODAL_MIN_SCRIM_STRIP {
+        let cap = vw - MODAL_MIN_SCRIM_STRIP
+        if req < cap { req } else { cap }
+    } else {
+        vw
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Breakpoints & Window Size Classes
+// ---------------------------------------------------------------------------
+
+/// Material 3 Expressive window width breakpoint class.
+///
+/// Ordered from narrowest (`Compact`) to widest (`ExtraLarge`) so comparisons such as
+/// `wc >= .Expanded` work directly.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum WidthClass {
+    /// `< 600` pt (phones in portrait; single-pane + bottom navigation bar).
+    Compact
+    /// `600..840` pt (tablets/foldables in portrait; single-pane + collapsed navigation rail).
+    Medium
+    /// `840..1200` pt (tablets in landscape / compact desktop; two panes + navigation rail).
+    Expanded
+    /// `1200..1600` pt (desktop displays; two panes + expanded navigation rail).
+    Large
+    /// `>= 1600` pt (ultra-wide desktop displays; two panes + expanded navigation rail).
+    ExtraLarge
+}
+
+/// Classifies a logical viewport width `w` (pt) into its M3E `WidthClass`.
+/// Non-finite or non-positive widths safely classify as `WidthClass.Compact`.
+@budget(max_heap_allocs: 0)
+pub fn WidthClass.from_width(w: f32) -> WidthClass {
+    let clean = ui.nonneg_f32(w)
+    if clean >= WIDTH_EXTRA_LARGE_MIN {
+        .ExtraLarge
+    } else if clean >= WIDTH_LARGE_MIN {
+        .Large
+    } else if clean >= WIDTH_EXPANDED_MIN {
+        .Expanded
+    } else if clean >= WIDTH_MEDIUM_MIN {
+        .Medium
+    } else {
+        .Compact
+    }
+}
+
+/// True for width classes that display a primary and supporting pane side-by-side
+/// (`Expanded`, `Large`, and `ExtraLarge`, i.e., `>= 840` pt).
+@budget(max_heap_allocs: 0)
+pub fn WidthClass.supports_two_panes(w: WidthClass) -> bool {
+    match w {
+        .Expanded | .Large | .ExtraLarge => true
+        .Compact | .Medium => false
+    }
+}
+
+/// Material 3 window height breakpoint class.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum HeightClass {
+    /// `< 480` pt (phones in landscape).
+    Compact
+    /// `480..900` pt (phones in portrait, tablets in landscape).
+    Medium
+    /// `>= 900` pt (tablets in portrait, desktop windows).
+    Expanded
+}
+
+/// Classifies a logical viewport height `h` (pt) into its M3 `HeightClass`.
+/// Non-finite or non-positive heights safely classify as `HeightClass.Compact`.
+@budget(max_heap_allocs: 0)
+pub fn HeightClass.from_height(h: f32) -> HeightClass {
+    let clean = ui.nonneg_f32(h)
+    if clean >= HEIGHT_EXPANDED_MIN {
+        .Expanded
+    } else if clean >= HEIGHT_MEDIUM_MIN {
+        .Medium
+    } else {
+        .Compact
+    }
+}
+
+/// Combined M3E window width and height breakpoint classes.
+@derive(Copy, Eq, Hash, Show)
+pub struct WindowSizeClass {
+    pub width: WidthClass
+    pub height: HeightClass
+}
+
+/// Classifies explicit logical dimensions `(w, h)` (pt) into a `WindowSizeClass`.
+@budget(max_heap_allocs: 0)
+pub fn WindowSizeClass.from_size(w: f32, h: f32) -> WindowSizeClass {
+    WindowSizeClass {
+        width: WidthClass.from_width(w)
+        height: HeightClass.from_height(h)
+    }
+}
+
+/// Classifies `v`'s current viewport into a `WindowSizeClass` for live adaptive layouts.
+///
+/// Calls `v.width()` and `v.height()`, marking the frame viewport-dependent
+/// (`v.reads_viewport = true`) so `pkg/ui` schedules a full `draw` rebuild when the
+/// window resizes — enabling live breakpoint switching (e.g., Navigation Rail <-> Bar).
+/// By contrast, `v.vp()` does not mark the frame viewport-dependent and only triggers a
+/// relayout of the prior declaration tree without re-running `draw`.
+///
+/// Because `v.reads_viewport` is intentionally set for live breakpoint switching, pass
+/// `check_viewport_read: false` when running `ui.lint_layout` with `ui.LayoutLintConfig.strict()`.
+@budget(max_heap_allocs: 0)
+pub fn WindowSizeClass.from_view<Msg>(mut v: ui.View<Msg>) -> WindowSizeClass {
+    WindowSizeClass.from_size(v.width(), v.height())
+}
+
+// ---------------------------------------------------------------------------
+// Density, Spacing & Adaptive Navigation
+// ---------------------------------------------------------------------------
+
+/// Material 3 information density scale (`0`, `-1`, `-2` steps of `-4` pt height).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Density {
+    /// Step `0` (`0` pt height delta): standard M3 touch-friendly density.
+    Default
+    /// Step `-1` (`-4` pt height delta): slightly denser layout for desktop/tablets.
+    Comfortable
+    /// Step `-2` (`-8` pt height delta): high-density layout for data-rich desktop UIs.
+    Compact
+}
+
+/// Signed M3 density scale step (`0`, `-1`, or `-2`).
+@budget(max_heap_allocs: 0)
+pub fn Density.step(d: Density) -> i32 {
+    match d {
+        .Default => 0
+        .Comfortable => -1
+        .Compact => -2
+    }
+}
+
+/// Vertical component height adjustment in points (`0.0`, `-4.0`, or `-8.0` pt).
+@budget(max_heap_allocs: 0)
+pub fn Density.height_delta(d: Density) -> f32 {
+    match d {
+        .Default => 0.0
+        .Comfortable => -4.0
+        .Compact => -8.0
+    }
+}
+
+/// Applies `d`'s vertical height delta to `base_pt`, clamping below at `min(base_pt, min_pt)`
+/// so `.Default` always preserves `base_pt` verbatim and compact densities never collapse
+/// controls below `min_pt`.
+@budget(max_heap_allocs: 0)
+pub fn Density.adjust_height(d: Density, base_pt: f32, min_pt: f32 = 24.0) -> f32 {
+    let base = ui.nonneg_f32(base_pt)
+    let floor_raw = ui.nonneg_f32(min_pt)
+    let floor = if floor_raw < base { floor_raw } else { base }
+    let adjusted = base + d.height_delta()
+    if adjusted < floor { floor } else { adjusted }
+}
+
+/// Adjusts vertical padding (`top` and `bottom`) by half of `d.height_delta()` each
+/// (`0.0`, `-2.0`, `-4.0` pt, clamped to `>= 0.0`), leaving horizontal padding and
+/// unset `ui.Insets` untouched per M3 density guidelines.
+@budget(max_heap_allocs: 0)
+pub fn Density.adjust_pad(d: Density, pad: ui.Insets) -> ui.Insets {
+    if !pad.specified { return pad }
+    let half = d.height_delta() * 0.5
+    ui.Insets {
+        left: pad.left
+        top: ui.nonneg_f32(ui.nonneg_f32(pad.top) + half)
+        right: pad.right
+        bottom: ui.nonneg_f32(ui.nonneg_f32(pad.bottom) + half)
+        specified: true
+    }
+}
+
+/// Recommended outer pane margin in points (`16.0` on `Compact`, `24.0` on `Medium+`).
+@budget(max_heap_allocs: 0)
+pub fn pane_margin(w: WidthClass) -> f32 {
+    match w {
+        .Compact => PANE_MARGIN_COMPACT
+        .Medium | .Expanded | .Large | .ExtraLarge => PANE_MARGIN_MEDIUM
+    }
+}
+
+/// Recommended inter-pane spacing in points (`16.0` on `Compact`, `24.0` on `Medium+`).
+@budget(max_heap_allocs: 0)
+pub fn pane_gap(w: WidthClass) -> f32 {
+    match w {
+        .Compact => PANE_GAP_COMPACT
+        .Medium | .Expanded | .Large | .ExtraLarge => PANE_GAP_MEDIUM
+    }
+}
+
+/// Primary navigation chrome selected for a viewport width class.
+@derive(Copy, Eq, Hash, Show)
+pub enum NavKind {
+    /// Bottom navigation bar (`Compact`).
+    Bar
+    /// Collapsed leading navigation rail (`Medium` and `Expanded`).
+    Rail
+    /// Expanded leading navigation rail (`Large` and `ExtraLarge`).
+    ExpandedRail
+}
+
+/// Derives the M3E recommended `NavKind` from `w`.
+@budget(max_heap_allocs: 0)
+pub fn NavKind.for_width(w: WidthClass) -> NavKind {
+    match w {
+        .Compact => .Bar
+        .Medium | .Expanded => .Rail
+        .Large | .ExtraLarge => .ExpandedRail
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RTL / Bidirectionality
+// ---------------------------------------------------------------------------
+
+/// Returns a plain `ui.Style` configured with reading direction `dir`.
+@budget(max_heap_allocs: 0)
+pub fn direction_style(dir: ui.Direction) -> ui.Style {
+    ui.Style { direction: dir }
+}
+
+/// Returns a copy of `style` with `direction` set to `dir`.
+@budget(max_heap_allocs: 0)
+pub fn style_with_direction(style: ui.Style, dir: ui.Direction) -> ui.Style {
+    ui.Style { direction: dir, ..style }
+}
+
+/// Returns `true` when the currently open container in `v` resolves to `RightToLeft`.
+@budget(max_heap_allocs: 0)
+pub fn is_rtl<Msg>(v: ui.View<Msg>) -> bool {
+    v.rtl()
+}
+
+/// Declares a `Col` container establishing `dir` for its subtree (`pkg/ui` propagates
+/// `direction` down to descendants with `.Inherit`, mirrors `Row` children, swaps leaf
+/// horizontal padding, and defaults `.Left` text alignment to `.Right` under RTL).
+@inline
+pub fn with_direction<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    dir: ui.Direction,
+    w: ui.Sizing,
+    h: ui.Sizing,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let st = v.style(direction_style(dir))
+    v.col(key, ui.Box { w, h, style: st }, body)
+}
+
+// ---------------------------------------------------------------------------
+// Adaptive Scaffold & Canonical Supporting Pane
+// ---------------------------------------------------------------------------
+
+/// How the supporting pane is currently presented by `scaffold` or `supporting_pane`.
+@derive(Copy, Eq, Hash, Show)
+pub enum SupportingMode {
+    /// Not shown (`show_supporting == false`).
+    Hidden
+    /// Rendered side-by-side at the trailing edge (`Expanded`, `Large`, `ExtraLarge`).
+    Docked
+    /// Rendered as a modal trailing overlay sheet over a scrim (`Compact`, `Medium`).
+    Modal
+}
+
+/// Configuration for `material.layout.scaffold`, `scaffold_dismissible`, and `scaffold_nav`.
+@derive(Eq)
+pub struct ScaffoldSpec {
+    /// Optional explicit width class override. `.None` (default) calls
+    /// `WindowSizeClass.from_view(mut v)` so window resizes rebuild live.
+    pub width_class: Option<WidthClass> = .None
+    /// Optional explicit navigation kind override. `.None` derives `NavKind.for_width(wc)`.
+    pub nav_kind: Option<NavKind> = .None
+    /// Width (pt) of the collapsed navigation rail (`NavKind.Rail`).
+    pub rail_width: f32 = NAV_RAIL_WIDTH
+    /// Width (pt) of the expanded navigation rail (`NavKind.ExpandedRail`).
+    pub expanded_rail_width: f32 = NAV_EXPANDED_RAIL_WIDTH
+    /// Height (pt) of the bottom navigation bar (`NavKind.Bar`); `0.0` hugs content.
+    pub nav_bar_height: f32 = 0.0
+    /// Preferred width (pt) of the supporting pane (capped on narrow modal viewports).
+    pub supporting_width: f32 = SUPPORTING_PANE_WIDTH
+    /// Whether the supporting pane is currently visible.
+    pub show_supporting: bool = false
+    /// Reading direction applied to the scaffold root (`.RightToLeft` mirrors nav and
+    /// supporting pane edges automatically).
+    pub direction: ui.Direction = .Inherit
+    /// Background color of the scaffold root container (e.g., `c.surface`).
+    pub bg: Option<ui.Color> = .None
+    /// Background color of the navigation rail or bottom bar (e.g., `c.surface_container`).
+    pub nav_bg: Option<ui.Color> = .None
+    /// Background color of the supporting pane (e.g., `c.surface_container_low`).
+    pub supporting_bg: Option<ui.Color> = .None
+    /// Optional 1 pt divider color separating nav, main, and supporting panes.
+    pub divider_color: Option<ui.Color> = .None
+    /// Optional modal scrim color behind the overlay supporting sheet on `Compact`/`Medium`.
+    pub scrim_color: Option<ui.Color> = .None
+    /// Whether the main body pane scrolls vertically (default `true`).
+    pub scroll_body: bool = true
+    /// Whether the supporting pane scrolls vertically (default `true`).
+    pub scroll_supporting: bool = true
+    /// Optional padding inside the main body container.
+    pub body_pad: ui.Insets = ui.Insets.unset()
+    /// Vertical gap between children inside the main body container.
+    pub body_gap: f32 = 0.0
+}
+
+/// Resolves the effective `NavKind` for `spec` at `wc`.
+@budget(max_heap_allocs: 0)
+pub fn ScaffoldSpec.resolve_nav(spec: ScaffoldSpec, wc: WidthClass) -> NavKind {
+    spec.nav_kind ?? NavKind.for_width(wc)
+}
+
+/// Resolves how `spec` presents the supporting pane at `wc`.
+@budget(max_heap_allocs: 0)
+pub fn ScaffoldSpec.resolve_supporting_mode(spec: ScaffoldSpec, wc: WidthClass) -> SupportingMode {
+    if !spec.show_supporting {
+        .Hidden
+    } else if wc.supports_two_panes() {
+        .Docked
+    } else {
+        .Modal
+    }
+}
+
+/// Resolves the rail width (pt) for `nav` (`0.0` for `.Bar`).
+@budget(max_heap_allocs: 0)
+pub fn ScaffoldSpec.resolve_rail_width(spec: ScaffoldSpec, nav: NavKind) -> f32 {
+    match nav {
+        .Bar => 0.0
+        .Rail => clean_pos_or(spec.rail_width, NAV_RAIL_WIDTH)
+        .ExpandedRail => clean_pos_or(spec.expanded_rail_width, NAV_EXPANDED_RAIL_WIDTH)
+    }
+}
+
+/// Configuration for the standalone M3 canonical `supporting_pane` layout.
+@derive(Eq)
+pub struct SupportingPaneSpec {
+    /// Optional explicit width class override (`.None` calls `WindowSizeClass.from_view`).
+    pub width_class: Option<WidthClass> = .None
+    /// Preferred width (pt) of the supporting pane (`360.0` default).
+    pub supporting_width: f32 = SUPPORTING_PANE_WIDTH
+    /// Whether the supporting pane is currently visible.
+    pub show_supporting: bool = false
+    /// Reading direction applied to the root container.
+    pub direction: ui.Direction = .Inherit
+    /// Background color of the supporting pane.
+    pub supporting_bg: Option<ui.Color> = .None
+    /// Optional 1 pt divider / border color separating panes.
+    pub divider_color: Option<ui.Color> = .None
+    /// Optional modal scrim color on `Compact`/`Medium`.
+    pub scrim_color: Option<ui.Color> = .None
+    /// Horizontal gap (pt) between side-by-side main and supporting panes (`0.0` default).
+    pub pane_gap: f32 = 0.0
+    /// Whether the supporting pane scrolls vertically (default `true`).
+    pub scroll_supporting: bool = true
+}
+
+/// Resolves how `spec` presents the supporting pane at `wc`.
+@budget(max_heap_allocs: 0)
+pub fn SupportingPaneSpec.resolve_mode(spec: SupportingPaneSpec, wc: WidthClass) -> SupportingMode {
+    if !spec.show_supporting {
+        .Hidden
+    } else if wc.supports_two_panes() {
+        .Docked
+    } else {
+        .Modal
+    }
+}
+
+priv fn resolve_width_class<Msg>(mut v: ui.View<Msg>, explicit: Option<WidthClass>) -> WidthClass {
+    match explicit {
+        .Some(wc) => wc
+        .None => WindowSizeClass.from_view(mut v).width
+    }
+}
+
+priv fn render_divider_v<Msg>(mut v: ui.View<Msg>, key: str, color: Option<ui.Color>) {
+    if color is .Some(c) {
+        let st = v.style(ui.Style { bg: .Some(c) })
+        v.rect(key, ui.Box { w: .Fixed { pt: DIVIDER_THICKNESS }, h: .Fill, style: st })
+        v.decorative()
+    }
+}
+
+priv fn render_divider_h<Msg>(mut v: ui.View<Msg>, key: str, color: Option<ui.Color>) {
+    if color is .Some(c) {
+        let st = v.style(ui.Style { bg: .Some(c) })
+        v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: DIVIDER_THICKNESS }, style: st })
+        v.decorative()
+    }
+}
+
+priv fn render_body_pane<Msg>(
+    mut v: ui.View<Msg>,
+    spec: ScaffoldSpec,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let b = ui.Box {
+        w: .Fill
+        h: .Fill
+        gap: ui.nonneg_f32(spec.body_gap)
+        pad: spec.body_pad
+    }
+    if spec.scroll_body {
+        v.scroll("body", b, body)
+    } else {
+        v.col("body", b, body)
+    }
+}
+
+priv fn render_main_column<Msg>(
+    mut v: ui.View<Msg>,
+    spec: ScaffoldSpec,
+    top_bar: |mut ui.View<Msg>| -> (),
+    body: |mut ui.View<Msg>| -> (),
+) {
+    v.col("main", ui.Box.fill()) { mut v =>
+        v.col("top_bar", ui.Box { w: .Fill, h: .Hug }, top_bar)
+        render_body_pane(mut v, spec, body)
+    }
+}
+
+priv fn render_supporting_docked<Msg>(
+    mut v: ui.View<Msg>,
+    width_pt: f32,
+    scroll_supporting: bool,
+    bg: Option<ui.Color>,
+    divider_color: Option<ui.Color>,
+    supporting: |mut ui.View<Msg>| -> (),
+) {
+    render_divider_v(mut v, "supporting_divider", divider_color)
+    let st = if bg is .Some(_) { v.style(ui.Style { bg }) } else { ui.StyleId.none() }
+    let b = ui.Box { w: .Fixed { pt: width_pt }, h: .Fill, style: st }
+    if scroll_supporting {
+        v.scroll("supporting", b, supporting)
+    } else {
+        v.col("supporting", b, supporting)
+    }
+}
+
+priv fn render_supporting_overlay<Msg>(
+    mut v: ui.View<Msg>,
+    requested_w: f32,
+    scroll_supporting: bool,
+    panel_bg: Option<ui.Color>,
+    divider_color: Option<ui.Color>,
+    scrim_color: Option<ui.Color>,
+    move scrim_msg: Option<Msg>,
+    move esc_msg: Option<Msg>,
+    supporting: |mut ui.View<Msg>| -> (),
+) {
+    let scrim = scrim_color ?? ui.Color.srgb(0u8, 0u8, 0u8, SCRIM_ALPHA)
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(scrim)
+    })
+    let sheet_w = modal_sheet_width(requested_w, v.vp().w)
+    v.stack("supporting_overlay", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        if move scrim_msg is .Some(msg) { v.on_click(move msg) }
+        v.decorative()
+
+        v.row("anchor", ui.Box.fill()) { mut v =>
+            v.spacer("spacer", .Fill, .Fixed { pt: 0.0 })
+            let rtl = v.rtl()
+            let r = MODAL_SHEET_RADIUS
+            let radii = if rtl {
+                ui.CornerRadii.new(0.0, r, r, 0.0)
+            } else {
+                ui.CornerRadii.new(r, 0.0, 0.0, r)
+            }
+            let panel_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: panel_bg
+                border_w: if divider_color is .Some(_) { DIVIDER_THICKNESS } else { 0.0 }
+                border: divider_color
+                radii: .Some(radii)
+                shadow_blur: 16.0
+                shadow_dy: 4.0
+                shadow_alpha: 0.24
+            })
+            let panel_box = ui.Box { w: .Fixed { pt: sheet_w }, h: .Fill, style: panel_st }
+            if scroll_supporting {
+                v.scroll("supporting", panel_box) { mut v =>
+                    v.describe_dialog()
+                    if move esc_msg is .Some(msg) { v.key(.Escape, ui.Mods {}, move msg) }
+                    supporting(mut v)
+                }
+            } else {
+                v.col("supporting", panel_box) { mut v =>
+                    v.describe_dialog()
+                    if move esc_msg is .Some(msg) { v.key(.Escape, ui.Mods {}, move msg) }
+                    supporting(mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn scaffold_impl<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: ScaffoldSpec,
+    move scrim_msg: Option<Msg>,
+    move esc_msg: Option<Msg>,
+    nav: |mut ui.View<Msg>, NavKind| -> (),
+    top_bar: |mut ui.View<Msg>| -> (),
+    body: |mut ui.View<Msg>| -> (),
+    supporting: |mut ui.View<Msg>| -> (),
+) {
+    let wc = resolve_width_class(mut v, spec.width_class)
+    let nav_kind = spec.resolve_nav(wc)
+    let sup_mode = spec.resolve_supporting_mode(wc)
+    let sup_w = clean_pos_or(spec.supporting_width, SUPPORTING_PANE_WIDTH)
+
+    let root_st = v.style(ui.Style { direction: spec.direction, bg: spec.bg })
+    let nav_st = if spec.nav_bg is .Some(_) {
+        v.style(ui.Style { bg: spec.nav_bg })
+    } else {
+        ui.StyleId.none()
+    }
+
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        match nav_kind {
+            .Bar => {
+                let nav_h: ui.Sizing = if std.f32.is_finite(spec.nav_bar_height) && spec.nav_bar_height > 0.0 {
+                    .Fixed { pt: ui.nonneg_f32(spec.nav_bar_height) }
+                } else {
+                    .Hug
+                }
+                v.col("shell", ui.Box.fill()) { mut v =>
+                    if sup_mode is .Docked {
+                        v.row("panes", ui.Box.fill()) { mut v =>
+                            render_main_column(mut v, spec, top_bar, body)
+                            render_supporting_docked(
+                                mut v, sup_w, spec.scroll_supporting,
+                                spec.supporting_bg, spec.divider_color, supporting,
+                            )
+                        }
+                    } else {
+                        render_main_column(mut v, spec, top_bar, body)
+                    }
+                    render_divider_h(mut v, "nav_divider", spec.divider_color)
+                    v.col("nav", ui.Box { w: .Fill, h: nav_h, style: nav_st }) { mut v =>
+                        nav(mut v, .Bar)
+                    }
+                }
+            }
+            .Rail | .ExpandedRail => {
+                let rail_w = spec.resolve_rail_width(nav_kind)
+                v.row("shell", ui.Box.fill()) { mut v =>
+                    v.col("nav", ui.Box { w: .Fixed { pt: rail_w }, h: .Fill, style: nav_st }) { mut v =>
+                        nav(mut v, nav_kind)
+                    }
+                    render_divider_v(mut v, "nav_divider", spec.divider_color)
+                    render_main_column(mut v, spec, top_bar, body)
+                    if sup_mode is .Docked {
+                        render_supporting_docked(
+                            mut v, sup_w, spec.scroll_supporting,
+                            spec.supporting_bg, spec.divider_color, supporting,
+                        )
+                    }
+                }
+            }
+        }
+
+        if sup_mode is .Modal {
+            let modal_bg = if spec.supporting_bg is .Some(_) { spec.supporting_bg } else { spec.bg }
+            render_supporting_overlay(
+                mut v, sup_w, spec.scroll_supporting,
+                modal_bg, spec.divider_color, spec.scrim_color,
+                move scrim_msg, move esc_msg, supporting,
+            )
+        }
+    }
+}
+
+/// Renders an adaptive M3E application scaffold with navigation, top bar, scrollable body,
+/// and an optional supporting pane.
+///
+/// - **Compact (`< 600` pt):** `top_bar` + `body` above a bottom Navigation Bar; when
+///   `spec.show_supporting` is `true`, `supporting` opens as a modal trailing overlay sheet.
+/// - **Medium (`600..840` pt):** leading Navigation Rail (`rail_width`) beside `top_bar` +
+///   `body`; `supporting` opens as a modal trailing overlay sheet when shown.
+/// - **Expanded (`840..1200` pt):** leading Navigation Rail + `top_bar`/`body` + docked
+///   trailing `supporting` pane side-by-side when `spec.show_supporting` is `true`.
+/// - **Large / ExtraLarge (`>= 1200` pt):** Expanded Navigation Rail (`expanded_rail_width`)
+///   + `top_bar`/`body` + docked trailing `supporting` pane side-by-side when shown.
+///
+/// Node keys under `key` (`key/shell/nav`, `key/shell/main/top_bar`, `key/shell/main/body`)
+/// remain stable across responsive breakpoint transitions so scroll offsets and focus are
+/// preserved on live resize. Use `scaffold_dismissible` to wire scrim-click and Escape
+/// dismissal for the modal supporting overlay.
+pub fn scaffold<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: ScaffoldSpec,
+    nav: |mut ui.View<Msg>, NavKind| -> (),
+    top_bar: |mut ui.View<Msg>| -> (),
+    body: |mut ui.View<Msg>| -> (),
+    supporting: |mut ui.View<Msg>| -> (),
+) {
+    scaffold_impl(mut v, key, spec, .None, .None, nav, top_bar, body, supporting)
+}
+
+/// Like `scaffold`, additionally wiring `on_dismiss` to scrim click and `Escape` when the
+/// supporting pane is open as a modal overlay on `Compact` or `Medium` viewports.
+pub fn scaffold_dismissible<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: ScaffoldSpec,
+    move on_dismiss: Msg,
+    nav: |mut ui.View<Msg>, NavKind| -> (),
+    top_bar: |mut ui.View<Msg>| -> (),
+    body: |mut ui.View<Msg>| -> (),
+    supporting: |mut ui.View<Msg>| -> (),
+) {
+    let scrim_msg: Option<Msg> = if spec.show_supporting { .Some(on_dismiss.clone()) } else { .None }
+    let esc_msg: Option<Msg> = if spec.show_supporting { .Some(move on_dismiss) } else { .None }
+    scaffold_impl(mut v, key, spec, move scrim_msg, move esc_msg, nav, top_bar, body, supporting)
+}
+
+/// Simpler adaptive scaffold without a supporting pane (`nav` + `top_bar` + `body`).
+pub fn scaffold_nav<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: ScaffoldSpec,
+    nav: |mut ui.View<Msg>, NavKind| -> (),
+    top_bar: |mut ui.View<Msg>| -> (),
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let no_sup = ScaffoldSpec { show_supporting: false, ..spec }
+    scaffold_impl(mut v, key, no_sup, .None, .None, nav, top_bar, body, |mut _v| {})
+}
+
+priv fn supporting_pane_impl<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: SupportingPaneSpec,
+    move scrim_msg: Option<Msg>,
+    move esc_msg: Option<Msg>,
+    main: |mut ui.View<Msg>| -> (),
+    supporting: |mut ui.View<Msg>| -> (),
+) {
+    let wc = resolve_width_class(mut v, spec.width_class)
+    let mode = spec.resolve_mode(wc)
+    let sup_w = clean_pos_or(spec.supporting_width, SUPPORTING_PANE_WIDTH)
+    let root_st = if spec.direction == .Inherit {
+        ui.StyleId.none()
+    } else {
+        v.style(direction_style(spec.direction))
+    }
+
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.row("panes", ui.Box { w: .Fill, h: .Fill, gap: ui.nonneg_f32(spec.pane_gap) }) { mut v =>
+            v.col("main", ui.Box.fill(), main)
+            if mode is .Docked {
+                render_supporting_docked(
+                    mut v, sup_w, spec.scroll_supporting,
+                    spec.supporting_bg, spec.divider_color, supporting,
+                )
+            }
+        }
+        if mode is .Modal {
+            render_supporting_overlay(
+                mut v, sup_w, spec.scroll_supporting,
+                spec.supporting_bg, spec.divider_color, spec.scrim_color,
+                move scrim_msg, move esc_msg, supporting,
+            )
+        }
+    }
+}
+
+/// Renders the M3 canonical Supporting Pane layout (`main` + trailing `supporting` pane
+/// side-by-side on `Expanded+`, or modal trailing overlay sheet on `Compact`/`Medium`).
+pub fn supporting_pane<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: SupportingPaneSpec,
+    main: |mut ui.View<Msg>| -> (),
+    supporting: |mut ui.View<Msg>| -> (),
+) {
+    supporting_pane_impl(mut v, key, spec, .None, .None, main, supporting)
+}
+
+/// Like `supporting_pane`, wiring `on_dismiss` to scrim click and `Escape` when the
+/// supporting pane is presented as a modal overlay on `Compact` or `Medium` viewports.
+pub fn supporting_pane_dismissible<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: SupportingPaneSpec,
+    move on_dismiss: Msg,
+    main: |mut ui.View<Msg>| -> (),
+    supporting: |mut ui.View<Msg>| -> (),
+) {
+    let scrim_msg: Option<Msg> = if spec.show_supporting { .Some(on_dismiss.clone()) } else { .None }
+    let esc_msg: Option<Msg> = if spec.show_supporting { .Some(move on_dismiss) } else { .None }
+    supporting_pane_impl(mut v, key, spec, move scrim_msg, move esc_msg, main, supporting)
+}

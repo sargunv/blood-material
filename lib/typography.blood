@@ -1,0 +1,357 @@
+/// Material 3 Expressive (M3E) Typography Scale & Editorial Treatments for Blood (`pkg/ui`).
+///
+/// Provides the complete 30-style M3E type scale (15 baseline + 15 emphasized styles across
+/// Display, Headline, Title, Body, and Label roles) mapped cleanly to `pkg/ui`'s portable
+/// `ui.Font` and `ui.Style` descriptors.
+///
+/// ## Portability
+/// `pkg/ui` renders discrete `ui.FACE_*` and app-registered `ui.FACE_USER`+ slots rather than
+/// continuous per-frame variable-font axes (`wght`, `wdth`, `ROND`, `opsz`). M3E baseline and
+/// emphasized weights therefore map directly to discrete standard face slots (`FACE_REGULAR`,
+/// `FACE_MEDIUM`, `FACE_BOLD`), matching Compose Material 3's `TypeScaleTokens`.
+///
+/// `size_pt`, `line_height`, `trim_line_height`, `align`, and `face` are portable across all
+/// `pkg/ui` backends. `letter_spacing` and `tabular_digits` are preserved faithfully on
+/// `ui.Font` (honored by Android's shaper and headless `ui.OutlineText`); use
+/// [[TextStyle.tabular_mono]] (`ui.FACE_TABULAR_MONO`) when guaranteed equal-width numerals
+/// are required across every desktop and web backend.
+namespace material.typography
+
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_finite(v: f32) -> f32 {
+    if std.f32.is_finite(v) && v != 0.0 { v } else { 0.0 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn emphasize_face(face: u8) -> u8 {
+    if face == ui.FACE_LIGHT { ui.FACE_REGULAR }
+    else if face == ui.FACE_REGULAR { ui.FACE_MEDIUM }
+    else if face == ui.FACE_MEDIUM || face == ui.FACE_SEMIBOLD { ui.FACE_BOLD }
+    else { face }
+}
+
+/// Emphasis tier in the Material 3 Expressive 30-style type scale.
+///
+/// `Baseline` carries standard reading and control weights (`FACE_REGULAR` / `FACE_MEDIUM`);
+/// `Emphasized` steps each role up to a heavier discrete `ui.FACE_*` weight
+/// (`FACE_MEDIUM` / `FACE_BOLD`) for editorial headlines, active states, and prominent CTAs.
+@derive(Copy, Eq, Hash, Show)
+pub enum Emphasis {
+    Baseline
+    Emphasized
+}
+
+/// Named roles in the 15-step Material 3 type scale.
+@derive(Copy, Eq, Hash, Show)
+pub enum TypeRole {
+    DisplayLarge
+    DisplayMedium
+    DisplaySmall
+    HeadlineLarge
+    HeadlineMedium
+    HeadlineSmall
+    TitleLarge
+    TitleMedium
+    TitleSmall
+    BodyLarge
+    BodyMedium
+    BodySmall
+    LabelLarge
+    LabelMedium
+    LabelSmall
+}
+
+/// All 15 Material 3 type roles in descending visual-hierarchy order (`DisplayLarge` .. `LabelSmall`).
+@budget(max_heap_allocs: 0)
+pub fn TypeRole.all() -> [TypeRole; 15] {
+    [
+        .DisplayLarge, .DisplayMedium, .DisplaySmall,
+        .HeadlineLarge, .HeadlineMedium, .HeadlineSmall,
+        .TitleLarge, .TitleMedium, .TitleSmall,
+        .BodyLarge, .BodyMedium, .BodySmall,
+        .LabelLarge, .LabelMedium, .LabelSmall,
+    ]
+}
+
+/// True for the 7 M3 brand/editorial roles (`Display*`, `Headline*`, `TitleLarge`);
+/// false for the 8 plain UI and prose roles (`TitleMedium`, `TitleSmall`, `Body*`, `Label*`).
+@budget(max_heap_allocs: 0)
+pub fn TypeRole.is_brand(role: TypeRole) -> bool {
+    match role {
+        .DisplayLarge | .DisplayMedium | .DisplaySmall
+        | .HeadlineLarge | .HeadlineMedium | .HeadlineSmall
+        | .TitleLarge => true
+        .TitleMedium | .TitleSmall
+        | .BodyLarge | .BodyMedium | .BodySmall
+        | .LabelLarge | .LabelMedium | .LabelSmall => false
+    }
+}
+
+/// Human-readable M3 role name (e.g. `"Display Large"`, `"Label Small"`).
+@budget(max_heap_allocs: 0)
+pub fn TypeRole.name(role: TypeRole) -> str {
+    match role {
+        .DisplayLarge => "Display Large"
+        .DisplayMedium => "Display Medium"
+        .DisplaySmall => "Display Small"
+        .HeadlineLarge => "Headline Large"
+        .HeadlineMedium => "Headline Medium"
+        .HeadlineSmall => "Headline Small"
+        .TitleLarge => "Title Large"
+        .TitleMedium => "Title Medium"
+        .TitleSmall => "Title Small"
+        .BodyLarge => "Body Large"
+        .BodyMedium => "Body Medium"
+        .BodySmall => "Body Small"
+        .LabelLarge => "Label Large"
+        .LabelMedium => "Label Medium"
+        .LabelSmall => "Label Small"
+    }
+}
+
+/// Flat `Copy` Material 3 text style token descriptor mapping cleanly to `ui.Font`.
+@derive(Copy, Eq, Hash, Show)
+pub struct TextStyle {
+    /// Font size in logical points (`sp`).
+    pub size_pt: f32 = 14.0
+    /// Baseline-to-baseline line pitch in logical points (`0.0` uses the host line box).
+    pub line_height: f32 = 20.0
+    /// Tracking (letter spacing) in logical points.
+    pub letter_spacing: f32 = 0.0
+    /// Discrete `pkg/ui` face slot (`ui.FACE_REGULAR`, `FACE_MEDIUM`, `FACE_BOLD`, etc.).
+    pub face: u8 = ui.FACE_REGULAR
+    /// Request OpenType tabular figures (`tnum`); use [[TextStyle.tabular_mono]] for
+    /// guaranteed fixed-width numerals across all backends.
+    pub tabular_digits: bool = false
+    /// Keep first ascent and last descent at their natural height (`true`, matching `ui.Font`
+    /// default and M3 optical trim), or reserve full `line_height * lines` box height (`false`).
+    pub trim_line_height: bool = true
+}
+
+/// Constructs a sanitized `TextStyle` with default editorial trim (`trim_line_height: true`).
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.new(size_pt: f32, line_height: f32, letter_spacing: f32, face: u8) -> TextStyle {
+    TextStyle {
+        size_pt: clean_nonneg(size_pt)
+        line_height: clean_nonneg(line_height)
+        letter_spacing: clean_finite(letter_spacing)
+        face
+    }
+}
+
+/// Returns `s` with a different discrete `ui.FACE_*` (or `ui.FACE_USER`+) slot.
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.with_face(s: TextStyle, face: u8) -> TextStyle {
+    TextStyle { face, ..s }
+}
+
+/// Returns `s` with updated sanitized `size_pt` and `line_height`.
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.with_size(s: TextStyle, size_pt: f32, line_height: f32) -> TextStyle {
+    TextStyle { size_pt: clean_nonneg(size_pt), line_height: clean_nonneg(line_height), ..s }
+}
+
+/// Returns `s` with updated sanitized `letter_spacing` in logical points.
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.with_letter_spacing(s: TextStyle, letter_spacing: f32) -> TextStyle {
+    TextStyle { letter_spacing: clean_finite(letter_spacing), ..s }
+}
+
+/// Returns `s` with `trim_line_height` set (`true` trims first ascent / last descent;
+/// `false` preserves full `line_height * lines` box leading).
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.with_trim_line_height(s: TextStyle, trim: bool) -> TextStyle {
+    TextStyle { trim_line_height: trim, ..s }
+}
+
+/// Steps a standard `ui.FACE_*` weight up by one M3E emphasis tier
+/// (`LIGHT -> REGULAR -> MEDIUM -> BOLD`, `SEMIBOLD -> BOLD`), leaving `FACE_BOLD`,
+/// monospace slots, and custom `FACE_USER`+ slots unchanged.
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.emphasized(s: TextStyle) -> TextStyle {
+    TextStyle { face: emphasize_face(s.face), ..s }
+}
+
+/// Editorial numeral treatment: enables OpenType tabular digits (`tabular_digits: true`)
+/// while preserving `s.face` (honored by Android's shaper and `ui.OutlineText`).
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.tabular(s: TextStyle) -> TextStyle {
+    TextStyle { tabular_digits: true, ..s }
+}
+
+/// Portable editorial numeral treatment: switches to `ui.FACE_TABULAR_MONO` with
+/// `tabular_digits: true` so ticking counters, clocks, and KPI metrics stay aligned
+/// across every `pkg/ui` backend without horizontal jitter.
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.tabular_mono(s: TextStyle) -> TextStyle {
+    TextStyle { face: ui.FACE_TABULAR_MONO, tabular_digits: true, ..s }
+}
+
+/// Converts `s` into a `ui.Font` aligned to `align`, sanitizing non-finite or negative metrics.
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.font_aligned(s: TextStyle, align: ui.TextAlign) -> ui.Font {
+    let pt = clean_nonneg(s.size_pt)
+    let lh = clean_nonneg(s.line_height)
+    let ls = clean_finite(s.letter_spacing)
+    let base = ui.Font.aligned(pt, s.face, align)
+    ui.Font {
+        line_height: lh
+        trim_line_height: s.trim_line_height
+        tabular_digits: s.tabular_digits
+        letter_spacing: ls
+        ..base
+    }
+}
+
+/// Converts `s` into a left-aligned `ui.Font`.
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.font(s: TextStyle) -> ui.Font {
+    s.font_aligned(ui.TextAlign.Left)
+}
+
+/// Builds a fresh `ui.Style` carrying `s.font()`.
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.style(s: TextStyle) -> ui.Style {
+    ui.Style.plain().with_font(s.font())
+}
+
+/// Applies `s.font()` onto `st`, preserving all other fields on `st` (including `text_align`).
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.apply(s: TextStyle, st: ui.Style) -> ui.Style {
+    st.with_font(s.font())
+}
+
+/// Applies `s.font_aligned(align)` and `text_align: .Some(align)` onto `st`.
+@budget(max_heap_allocs: 0)
+pub fn TextStyle.apply_aligned(s: TextStyle, st: ui.Style, align: ui.TextAlign) -> ui.Style {
+    ui.Style { font: s.font_aligned(align), text_align: .Some(align), ..st }
+}
+
+/// Complete Material 3 Expressive 30-style type scale (15 baseline + 15 emphasized styles),
+/// matching Compose Material 3's unified `Typography` token set.
+///
+/// Defaults to [[Typography.baseline]] so partial struct overrides work directly:
+/// `Typography { display_large: custom, ..Typography.baseline() }`.
+@derive(Eq, Hash, Show)
+pub struct Typography {
+    // 15 M3 baseline styles
+    pub display_large: TextStyle = TextStyle.new(57.0, 64.0, -0.25, ui.FACE_REGULAR)
+    pub display_medium: TextStyle = TextStyle.new(45.0, 52.0, 0.0, ui.FACE_REGULAR)
+    pub display_small: TextStyle = TextStyle.new(36.0, 44.0, 0.0, ui.FACE_REGULAR)
+    pub headline_large: TextStyle = TextStyle.new(32.0, 40.0, 0.0, ui.FACE_REGULAR)
+    pub headline_medium: TextStyle = TextStyle.new(28.0, 36.0, 0.0, ui.FACE_REGULAR)
+    pub headline_small: TextStyle = TextStyle.new(24.0, 32.0, 0.0, ui.FACE_REGULAR)
+    pub title_large: TextStyle = TextStyle.new(22.0, 28.0, 0.0, ui.FACE_REGULAR)
+    pub title_medium: TextStyle = TextStyle.new(16.0, 24.0, 0.15, ui.FACE_MEDIUM)
+    pub title_small: TextStyle = TextStyle.new(14.0, 20.0, 0.1, ui.FACE_MEDIUM)
+    pub body_large: TextStyle = TextStyle.new(16.0, 24.0, 0.5, ui.FACE_REGULAR)
+    pub body_medium: TextStyle = TextStyle.new(14.0, 20.0, 0.25, ui.FACE_REGULAR)
+    pub body_small: TextStyle = TextStyle.new(12.0, 16.0, 0.4, ui.FACE_REGULAR)
+    pub label_large: TextStyle = TextStyle.new(14.0, 20.0, 0.1, ui.FACE_MEDIUM)
+    pub label_medium: TextStyle = TextStyle.new(12.0, 16.0, 0.5, ui.FACE_MEDIUM)
+    pub label_small: TextStyle = TextStyle.new(11.0, 16.0, 0.5, ui.FACE_MEDIUM)
+
+    // 15 M3 Expressive emphasized styles
+    pub display_large_emphasized: TextStyle = TextStyle.new(57.0, 64.0, -0.25, ui.FACE_MEDIUM)
+    pub display_medium_emphasized: TextStyle = TextStyle.new(45.0, 52.0, 0.0, ui.FACE_MEDIUM)
+    pub display_small_emphasized: TextStyle = TextStyle.new(36.0, 44.0, 0.0, ui.FACE_MEDIUM)
+    pub headline_large_emphasized: TextStyle = TextStyle.new(32.0, 40.0, 0.0, ui.FACE_MEDIUM)
+    pub headline_medium_emphasized: TextStyle = TextStyle.new(28.0, 36.0, 0.0, ui.FACE_MEDIUM)
+    pub headline_small_emphasized: TextStyle = TextStyle.new(24.0, 32.0, 0.0, ui.FACE_MEDIUM)
+    pub title_large_emphasized: TextStyle = TextStyle.new(22.0, 28.0, 0.0, ui.FACE_MEDIUM)
+    pub title_medium_emphasized: TextStyle = TextStyle.new(16.0, 24.0, 0.15, ui.FACE_BOLD)
+    pub title_small_emphasized: TextStyle = TextStyle.new(14.0, 20.0, 0.1, ui.FACE_BOLD)
+    pub body_large_emphasized: TextStyle = TextStyle.new(16.0, 24.0, 0.5, ui.FACE_MEDIUM)
+    pub body_medium_emphasized: TextStyle = TextStyle.new(14.0, 20.0, 0.25, ui.FACE_MEDIUM)
+    pub body_small_emphasized: TextStyle = TextStyle.new(12.0, 16.0, 0.4, ui.FACE_MEDIUM)
+    pub label_large_emphasized: TextStyle = TextStyle.new(14.0, 20.0, 0.1, ui.FACE_BOLD)
+    pub label_medium_emphasized: TextStyle = TextStyle.new(12.0, 16.0, 0.5, ui.FACE_BOLD)
+    pub label_small_emphasized: TextStyle = TextStyle.new(11.0, 16.0, 0.5, ui.FACE_BOLD)
+}
+
+/// Returns the official Material 3 Expressive type scale containing both the 15 baseline
+/// styles (`get(role)`) and the 15 M3E emphasized styles (`emphasized(role)`).
+@budget(max_heap_allocs: 0)
+pub fn Typography.baseline() -> Typography { Typography {} }
+
+/// Looks up the baseline `TextStyle` for `role`.
+@budget(max_heap_allocs: 0)
+pub fn Typography.get(t: Typography, role: TypeRole) -> TextStyle {
+    match role {
+        .DisplayLarge => t.display_large
+        .DisplayMedium => t.display_medium
+        .DisplaySmall => t.display_small
+        .HeadlineLarge => t.headline_large
+        .HeadlineMedium => t.headline_medium
+        .HeadlineSmall => t.headline_small
+        .TitleLarge => t.title_large
+        .TitleMedium => t.title_medium
+        .TitleSmall => t.title_small
+        .BodyLarge => t.body_large
+        .BodyMedium => t.body_medium
+        .BodySmall => t.body_small
+        .LabelLarge => t.label_large
+        .LabelMedium => t.label_medium
+        .LabelSmall => t.label_small
+    }
+}
+
+/// Looks up the M3E emphasized `TextStyle` for `role`.
+@budget(max_heap_allocs: 0)
+pub fn Typography.emphasized(t: Typography, role: TypeRole) -> TextStyle {
+    match role {
+        .DisplayLarge => t.display_large_emphasized
+        .DisplayMedium => t.display_medium_emphasized
+        .DisplaySmall => t.display_small_emphasized
+        .HeadlineLarge => t.headline_large_emphasized
+        .HeadlineMedium => t.headline_medium_emphasized
+        .HeadlineSmall => t.headline_small_emphasized
+        .TitleLarge => t.title_large_emphasized
+        .TitleMedium => t.title_medium_emphasized
+        .TitleSmall => t.title_small_emphasized
+        .BodyLarge => t.body_large_emphasized
+        .BodyMedium => t.body_medium_emphasized
+        .BodySmall => t.body_small_emphasized
+        .LabelLarge => t.label_large_emphasized
+        .LabelMedium => t.label_medium_emphasized
+        .LabelSmall => t.label_small_emphasized
+    }
+}
+
+/// Looks up `role` under `emphasis` (`Baseline` or `Emphasized`).
+@budget(max_heap_allocs: 0)
+pub fn Typography.resolve(t: Typography, role: TypeRole, emphasis: Emphasis) -> TextStyle {
+    match emphasis {
+        .Baseline => t.get(role)
+        .Emphasized => t.emphasized(role)
+    }
+}
+
+/// Binds custom discrete `ui.FACE_*` / `ui.FACE_USER`+ slots to the 7 M3 brand roles
+/// (`Display*`, `Headline*`, `TitleLarge`) across both baseline (`regular`) and emphasized
+/// (`emphasized`) sets while leaving the 8 plain UI/prose roles unchanged.
+@budget(max_heap_allocs: 0)
+pub fn Typography.with_brand_faces(t: Typography, regular: u8, emphasized: u8) -> Typography {
+    Typography {
+        display_large: t.display_large.with_face(regular)
+        display_medium: t.display_medium.with_face(regular)
+        display_small: t.display_small.with_face(regular)
+        headline_large: t.headline_large.with_face(regular)
+        headline_medium: t.headline_medium.with_face(regular)
+        headline_small: t.headline_small.with_face(regular)
+        title_large: t.title_large.with_face(regular)
+        display_large_emphasized: t.display_large_emphasized.with_face(emphasized)
+        display_medium_emphasized: t.display_medium_emphasized.with_face(emphasized)
+        display_small_emphasized: t.display_small_emphasized.with_face(emphasized)
+        headline_large_emphasized: t.headline_large_emphasized.with_face(emphasized)
+        headline_medium_emphasized: t.headline_medium_emphasized.with_face(emphasized)
+        headline_small_emphasized: t.headline_small_emphasized.with_face(emphasized)
+        title_large_emphasized: t.title_large_emphasized.with_face(emphasized)
+        ..t
+    }
+}
