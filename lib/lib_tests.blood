@@ -1,0 +1,10 @@
+namespace material
+
+test "theme service resolves dark and light baseline schemes" {
+    provide { Theme.Dark } {
+        assert Theme.colors() == ColorScheme.dark()
+    }
+    provide { Theme.Light } {
+        assert Theme.colors() == ColorScheme.light()
+    }
+}

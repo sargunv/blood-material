@@ -1,0 +1,23 @@
+namespace material.demo
+
+test "demo increments, resets, and toggles theme headlessly" {
+    let s = Model {}
+    let w = ui.Scene.open<Msg>(128, 640.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    let inc = ui.key("root").child("card").child("actions").child("inc")
+    let reset = ui.key("root").child("card").child("actions").child("reset")
+    let toggle = ui.key("root").child("card").child("dark-mode").child("action")
+
+    w.input_with(mut s, .Activate { id: inc }, draw, on)
+    w.input_with(mut s, .Activate { id: inc }, draw, on)
+    assert s.count == 2
+
+    w.input_with(mut s, .Activate { id: reset }, draw, on)
+    assert s.count == 0
+
+    assert s.dark
+    w.input_with(mut s, .Activate { id: toggle }, draw, on)
+    assert !s.dark
+}

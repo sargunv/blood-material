@@ -1,0 +1,99 @@
+/// Minimal Blood UI showcase stub for blood-material.
+namespace material.demo
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Increment
+    Reset
+    ToggleTheme
+}
+
+@derive(Copy)
+pub struct Model {
+    pub count: u64 = 0
+    pub dark: bool = true
+}
+
+priv fn draw_themed(s: Model, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+
+    let root = v.style(ui.Style {
+        bg: .Some(c.surface)
+        pad: ui.Insets.all(24.0)
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    let card = v.style(ui.Style {
+        bg: .Some(c.surface_container)
+        border: .Some(c.outline_variant)
+        border_w: 1.0
+        radius: 16.0
+        corners: .Rounded
+        pad: ui.Insets.all(20.0)
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    let heading = v.style(ui.Style {
+        font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD)
+        color: .Some(c.on_surface)
+    })
+    let body = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+        color: .Some(c.on_surface_variant)
+    })
+    let pill = v.style(ui.Style {
+        bg: .Some(c.primary)
+        hover_bg: .Some(ui.Color.over_srgb(c.primary, c.on_primary, 0.08))
+        pressed_bg: .Some(ui.Color.over_srgb(c.primary, c.on_primary, 0.12))
+        color: .Some(c.on_primary)
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+        corners: .Capsule
+        pad: ui.Insets.xy(20.0, 10.0)
+        transition: .Curve(motion.SNAP.enter)
+    })
+    let tonal = v.style(ui.Style {
+        bg: .Some(c.surface)
+        hover_bg: .Some(ui.Color.over_srgb(c.surface, c.on_surface, 0.08))
+        pressed_bg: .Some(ui.Color.over_srgb(c.surface, c.on_surface, 0.12))
+        border: .Some(c.outline_variant)
+        border_w: 1.0
+        color: .Some(c.on_surface)
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+        corners: .Capsule
+        pad: ui.Insets.xy(16.0, 10.0)
+        transition: .Curve(motion.SNAP.enter)
+    })
+
+    v.col("root", ui.Box { h: .Fill, style: root, justify: .Center, align: .Center }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(380.0), gap: 16.0, style: card }) { mut v =>
+            v.col("header", ui.Box { gap: 4.0 }) { mut v =>
+                v.text("title", "blood-material", heading)
+                v.text("subtitle", "Material 3 Expressive for Blood UI (stub)", body)
+            }
+            if s.dark {
+                ui.kit.switch(mut v, "dark-mode", "Dark theme", s.dark, .ToggleTheme, .Dark)
+            } else {
+                ui.kit.switch(mut v, "dark-mode", "Dark theme", s.dark, .ToggleTheme, .Light)
+            }
+            v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.button_box("inc", "Tapped ${s.count}", .Hug, .Fixed(40.0), pill, .Increment)
+                v.button_box("reset", "Reset", .Hug, .Fixed(40.0), tonal, .Reset)
+            }
+        }
+    }
+}
+
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.Dark } { draw_themed(s, mut v) }
+    } else {
+        provide { material.Theme.Light } { draw_themed(s, mut v) }
+    }
+}
+
+pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Increment => s.count += 1
+        .Reset => s.count = 0
+        .ToggleTheme => s.dark = !s.dark
+    }
+    move cmds
+}

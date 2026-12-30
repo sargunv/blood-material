@@ -1,0 +1,51 @@
+/// Material 3 Expressive design system for Blood (`pkg/ui`).
+namespace material
+
+/// Baseline Material 3 color roles (stub; full HCT / dynamic schemes tracked in ROADMAP.md).
+@derive(Eq)
+pub struct ColorScheme {
+    pub primary: ui.Color
+    pub on_primary: ui.Color
+    pub surface: ui.Color
+    pub surface_container: ui.Color
+    pub on_surface: ui.Color
+    pub on_surface_variant: ui.Color
+    pub outline_variant: ui.Color
+}
+
+pub fn ColorScheme.dark() -> ColorScheme {
+    ColorScheme {
+        primary: ui.Color.from_rgb(0xd0bcffu32, 1.0)
+        on_primary: ui.Color.from_rgb(0x381e72u32, 1.0)
+        surface: ui.Color.from_rgb(0x141218u32, 1.0)
+        surface_container: ui.Color.from_rgb(0x211f26u32, 1.0)
+        on_surface: ui.Color.from_rgb(0xe6e0e9u32, 1.0)
+        on_surface_variant: ui.Color.from_rgb(0xcac4d0u32, 1.0)
+        outline_variant: ui.Color.from_rgb(0x49454fu32, 1.0)
+    }
+}
+
+pub fn ColorScheme.light() -> ColorScheme {
+    ColorScheme {
+        primary: ui.Color.from_rgb(0x6750a4u32, 1.0)
+        on_primary: ui.Color.from_rgb(0xffffffu32, 1.0)
+        surface: ui.Color.from_rgb(0xfef7ffu32, 1.0)
+        surface_container: ui.Color.from_rgb(0xf3edf7u32, 1.0)
+        on_surface: ui.Color.from_rgb(0x1d1b20u32, 1.0)
+        on_surface_variant: ui.Color.from_rgb(0x49454fu32, 1.0)
+        outline_variant: ui.Color.from_rgb(0xcac4d0u32, 1.0)
+    }
+}
+
+/// Ambient Material theme service, wired via `provide { material.Theme.Dark } { ... }`.
+pub service Theme default Theme.Dark {
+    fn colors() -> ColorScheme
+}
+
+pub layer Theme.Dark: Theme {
+    fn colors() -> ColorScheme { ColorScheme.dark() }
+}
+
+pub layer Theme.Light: Theme {
+    fn colors() -> ColorScheme { ColorScheme.light() }
+}
