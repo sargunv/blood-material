@@ -2,6 +2,25 @@
 
 Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`, targeting all Blood UI backends with Wasm (`ui.web`) as the primary development target.
 
+## Scope & `pkg/ui` Portability
+
+`blood-material` targets `pkg/ui`'s portable primitive set without forking `pkg/ui` (`QuadInst` with `radii`/`corners`/`gradient`/`shadow`, `v.tris`, `v.canvas`, `ImageId`, and `v.stack` clipping) so the library works identically across Wasm (WebGPU + Canvas 2D), macOS, Linux, Windows, iOS, and Android.
+
+**In scope (portable across all `pkg/ui` backends):**
+- Ambient theming via Blood `service`/`provide` (`material.Theme`)
+- Pure-Blood HCT / CAM16 dynamic color schemes and tonal surface elevation
+- M3E spatial and effects springs via `pkg/motion` (`MotionScheme.expressive()` / `.standard()`)
+- Rounded-rect / squircle / capsule / per-corner (`radii`) shape morphing and animations
+- Arbitrary expressive polygons & morphs (`RoundedPolygon`, `Morph`, 35 Material Shapes, `LoadingIndicator`, wavy progress) drawn via `v.tris` and `v.canvas`, plus CPU-masked `ImageId` avatars and Gouraud-triangle (`v.tris`) polygon shadows
+- Clipped circular press ripples (`clip_children: true` + `corners: .Circle` + `v.spring` from `v.on_input`)
+- Discrete emphasized typography mapped to `ui.Font` `FACE_*` / user font slots
+
+**Out of scope (blocked by `pkg/ui` host ABI without forking):**
+- Arbitrary non-rectangular polygon clipping of live child subtrees (`ClipRect` is `{ rect, radii }` only)
+- Custom cross-platform fragment shaders / AGSL-style sparkle ripples (`PaintRect.material` is macOS Metal-only; `reload_shaders` is macOS/Windows-only)
+- Continuous per-frame variable-font axis animation (`wght`/`wdth`/`ROND`) and uniform cross-platform `letter_spacing` (currently Android-only in `pkg/ui`)
+- Platform-native UIKit / SwiftUI / Jetpack Compose widget wrappers
+
 ## Foundations & Tokens
 
 - [ ] **Design Tokens & Theme Service (`material.Theme` via `service`/`provide`)** — [Design tokens](https://m3.material.io/foundations/design-tokens/overview) · [Applying M3 Expressive](https://m3.material.io/foundations/usability/applying-m3-expressive)
