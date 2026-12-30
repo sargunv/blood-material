@@ -36,15 +36,33 @@ pub fn step_surface(
     let before = s.model.brightness
     let was_anim = s.model.progress_animating
     let elapsed_before = s.model.progress_elapsed_ms(now_ns)
+    let snack_front_before = s.model.snackbar_front_id()
+    if snack_front_before != 0u64 {
+        if s.model.snackbar_start_ns == 0u64 {
+            s.model.snackbar_start_ns = now_ns
+        }
+        if s.model.sync_snackbar_clock(now_ns) {
+            s.surface.win.invalidate()
+        }
+    }
     let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw, on)
     if !was_anim && s.model.progress_animating {
         s.model.progress_start_ns = now_ns
     } else if was_anim && !s.model.progress_animating {
         s.model.progress_base_ms = elapsed_before
     }
-    if s.model.brightness != before {
+    let snack_front_after = s.model.snackbar_front_id()
+    if snack_front_after != snack_front_before {
+        s.model.snackbar_start_ns = if snack_front_after != 0u64 { now_ns } else { 0u64 }
+    }
+    let need_tip_repaint = s.model.sync_tooltip_anchors(s.surface.win.slab.shown)
+    if s.model.brightness != before || need_tip_repaint {
         sync_shell_theme(mut s)
-        s.surface.win.pending = s.surface.win.pending.join(ui.engine.FrameKind.Paint)
+        if need_tip_repaint {
+            s.surface.win.invalidate()
+        } else {
+            s.surface.win.pending = s.surface.win.pending.join(ui.engine.FrameKind.Paint)
+        }
         let h2 = s.surface.step_with(mut s.model, now_ns, ui.engine.EV_TICK, 0u32, 0i32, 0i32, draw, on)
         return ui.web.write_header(h2, mut header)
     }

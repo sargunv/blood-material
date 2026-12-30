@@ -1,0 +1,1968 @@
+/// Material 3 Expressive Menus (Baseline, Expressive Standard, and Expressive Vibrant)
+/// matching `androidx.compose.material3:material3:1.4.0` (`MenuTokens.kt`) and
+/// `1.5.0-alpha15` (`StandardMenuTokens.kt`, `VibrantMenuTokens.kt`, `SegmentedMenuTokens.kt`).
+///
+/// Built on `material.Theme`, `material.surface`, `material.shape`, `material.typography`,
+/// `material.icon`, and `material.horizontal_divider` with two-layer `Level2` Key + Ambient
+/// shadows, zero-sibling-occlusion `4.0` pt inset focus anchors, single-state-layer clipped
+/// press ripples, full-viewport overlay (`dropdown_menu` / `press_dropdown_menu`) with
+/// outside-click backdrop + `Escape` dismissal + `Up`/`Down`/`Home`/`End`/`Enter` keyboard
+/// navigation, inline anchored panel (`menu_panel` / `press_menu_panel`), RTL-aware
+/// `MenuPlacement`, `Style.transition: .Inherit`, and zero warm-frame heap allocations.
+namespace material.menu
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Material 3 Menu Geometry & Token Constants
+// ---------------------------------------------------------------------------
+
+/// Minimum menu container width in logical points (`112.0` pt).
+pub const MIN_WIDTH: f32 = 112.0
+/// Maximum menu container width in logical points (`280.0` pt).
+pub const MAX_WIDTH: f32 = 280.0
+
+/// Baseline M3 menu item height (`48.0` pt).
+pub const BASELINE_ROW_HEIGHT: f32 = 48.0
+/// Expressive M3 menu item height (`SegmentedMenuTokens.Item = 44.0.dp`).
+pub const EXPRESSIVE_ROW_HEIGHT: f32 = 44.0
+/// Accessible touch-target row height option (`48.0` pt).
+pub const MIN_TOUCH_TARGET: f32 = 48.0
+
+/// Baseline M3 horizontal item padding (`12.0` pt).
+pub const BASELINE_PAD_X: f32 = 12.0
+/// Baseline M3 vertical container padding (`8.0` pt).
+pub const BASELINE_PAD_Y: f32 = 8.0
+
+/// Expressive M3 horizontal item padding (`SegmentedMenuTokens.ItemLeadingSpace = 16.0.dp`).
+pub const EXPRESSIVE_PAD_X: f32 = 16.0
+/// Expressive M3 outer group padding (`SegmentedMenuTokens.GroupPadding = 4.0.dp`).
+pub const EXPRESSIVE_GROUP_PAD: f32 = 4.0
+/// Expressive M3 vertical gap between adjacent items (`SegmentedMenuTokens.SegmentedGap = 2.0.dp`).
+pub const EXPRESSIVE_ITEM_GAP: f32 = 2.0
+
+/// Horizontal gap between leading icon, label, trailing shortcut text, and trailing icon (`12.0` pt).
+pub const ITEM_BETWEEN_SPACE: f32 = 12.0
+/// Leading/trailing icon size for Baseline menus (`24.0` pt).
+pub const BASELINE_ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+/// Leading/trailing icon size for Expressive menus (`SegmentedMenuTokens.ItemLeadingIconSize = 20.0.dp`).
+pub const EXPRESSIVE_ICON_SIZE: f32 = material.icon.SIZE_SMALL
+
+/// Vertical slide offset (pt) applied on `dropdown_menu` mount (`-6.0` pt).
+pub const ENTER_DY: f32 = -6.0
+/// Disabled content and disabled-selected container opacity (`0.38`).
+pub const DISABLED_OPACITY: f32 = material.surface.DISABLED_CONTENT_ALPHA
+/// Viewport edge safety margin (pt) for `dropdown_menu` overlay framing.
+pub const VIEWPORT_MARGIN: f32 = 8.0
+/// Decorative inset (pt) for per-row `focus_wrap -> focus_anchor` so `pkg/ui`'s `+3.5` pt
+/// outset focus ring stays strictly inside each row's own bounds and is never occluded by
+/// adjacent opaque/selected rows.
+pub const FOCUS_INSET: f32 = 4.0
+
+priv const BASELINE_DIVIDER_PAD_Y: f32 = 8.0
+priv const EXPRESSIVE_DIVIDER_PAD_Y: f32 = 4.0
+priv const VIBRANT_DIVIDER_ALPHA: f32 = 0.20
+priv const MENU_MAX_SCAN_U32: u64 = 4294967295u64
+priv const MENU_TEXT_HEADROOM: f32 = 1.12
+
+// ---------------------------------------------------------------------------
+// 2. Public Types (`MenuVariant`, `MenuItem`, `MenuPlacement`, `MenuEvent`, `MenuStyle`, `MenuState`)
+// ---------------------------------------------------------------------------
+
+/// Visual and token variant for Material 3 Menus.
+@derive(Copy, Eq, Hash, Show)
+pub enum MenuVariant {
+    /// Material 3 1.4.0 baseline menu (`MenuTokens.kt`): `surface_container`, `CornerExtraSmall`
+    /// (`4.0` pt), `Level2` shadows, `secondary_container` / `on_secondary_container` selection,
+    /// `48.0` pt rows, `24.0` pt icons.
+    Baseline
+    /// Material 3 Expressive Standard menu (`StandardMenuTokens.kt` + `SegmentedMenuTokens.kt`):
+    /// `surface_container_low`, `CornerLarge` (`16.0` pt), `Level2` shadows, `tertiary_container`
+    /// / `on_tertiary_container` selection (`CornerMedium` `12.0` pt selected item shape), `4.0` pt
+    /// group pad, `2.0` pt item gap, `44.0` pt rows (`48.0` pt with `min_touch_target`), `20.0` pt icons.
+    ExpressiveStandard
+    /// Material 3 Expressive Vibrant menu (`VibrantMenuTokens.kt` + `SegmentedMenuTokens.kt`):
+    /// `tertiary_container`, `CornerLarge` (`16.0` pt), `Level2` shadows, `on_tertiary_container`
+    /// unselected items, `tertiary` / `on_tertiary` selected items (`CornerMedium` `12.0` pt),
+    /// `4.0` pt group pad, `2.0` pt item gap, `44.0` pt rows (`48.0` pt with `min_touch_target`),
+    /// `20.0` pt icons.
+    ExpressiveVibrant
+}
+
+/// One entry in a Material 3 menu: an actionable row or a horizontal divider.
+@derive(Eq, Hash, Show)
+pub enum MenuItem {
+    Action {
+        label: str
+        leading_icon: Option<material.icon.Icon> = .None
+        trailing_icon: Option<material.icon.Icon> = .None
+        trailing_text: str = ""
+        selected: bool = false
+        disabled: bool = false
+    }
+    Divider
+}
+
+/// Resolved visual state of a `MenuItem.Action` for color token lookup.
+@derive(Copy, Eq, Hash, Show)
+pub enum MenuItemState {
+    Normal
+    Selected
+    Disabled
+    DisabledSelected
+}
+
+/// Returns the `MenuItemState` for `item` (`Divider` maps to `.Normal`).
+@budget(max_heap_allocs: 0)
+pub fn MenuItem.state(item: MenuItem) -> MenuItemState {
+    match item {
+        .Divider => .Normal
+        .Action { label: _, leading_icon: _, trailing_icon: _, trailing_text: _, selected, disabled } => {
+            if disabled {
+                if selected { .DisabledSelected } else { .Disabled }
+            } else if selected {
+                .Selected
+            } else {
+                .Normal
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn item_state_of(selected: bool, disabled: bool) -> MenuItemState {
+    if disabled {
+        if selected { .DisabledSelected } else { .Disabled }
+    } else if selected {
+        .Selected
+    } else {
+        .Normal
+    }
+}
+
+/// Returns `true` when `item` is an enabled `MenuItem.Action`.
+@budget(max_heap_allocs: 0)
+pub fn MenuItem.is_selectable(item: MenuItem) -> bool {
+    match item {
+        .Action { label: _, leading_icon: _, trailing_icon: _, trailing_text: _, selected: _, disabled } => !disabled
+        .Divider => false
+    }
+}
+
+/// Logical placement of a `dropdown_menu` overlay panel relative to the viewport frame.
+/// Automatically mirrors `Start` and `End` horizontally under RTL layouts (`v.rtl()`).
+@derive(Copy, Eq, Hash, Show)
+pub enum MenuPlacement {
+    BottomStart
+    BottomEnd
+    TopStart
+    TopEnd
+}
+
+/// Interaction and keyboard-navigation events emitted by menu renderers.
+@derive(Copy, Eq, Hash, Show)
+pub enum MenuEvent {
+    /// Enabled item at `index` was clicked or activated.
+    Select { index: u32 }
+    /// Menu was dismissed via `Escape` key or outside backdrop click.
+    Dismiss
+    /// `Down` key pressed while open.
+    MoveNext
+    /// `Up` key pressed while open.
+    MovePrev
+    /// `Home` key pressed while open.
+    MoveFirst
+    /// `End` key pressed while open.
+    MoveLast
+    /// `Enter` key pressed while an item is keyboard-highlighted.
+    Confirm
+    /// Pointer wheel scroll inside an overflowing menu (`dy > 0` scrolls down).
+    Scroll { dy: f32, max_scroll: f32 }
+    /// Auto-scroll request emitted when keyboard focus enters a row inside an overflowing menu.
+    Reveal { top: f32, bottom: f32, view_h: f32 }
+}
+
+/// Presentation, placement, sizing, and dismissal options for Material 3 Menus (`<= 64` B).
+@derive(Copy, Eq)
+pub struct MenuStyle {
+    pub variant: MenuVariant = .ExpressiveStandard
+    pub placement: MenuPlacement = .BottomStart
+    /// Explicit panel width in logical points (`0.0` hugs item content within `[MIN_WIDTH, MAX_WIDTH]`;
+    /// positive values clamp to `[MIN_WIDTH, MAX_WIDTH]`).
+    pub width: f32 = 0.0
+    /// Optional maximum panel height in logical points (`0.0` leaves height unconstrained).
+    pub max_height: f32 = 0.0
+    /// Logical horizontal offset (pt) from the placement start/end edge (mirrors under RTL).
+    pub offset_x: f32 = 0.0
+    /// Vertical offset (pt) from the placement top/bottom edge.
+    pub offset_y: f32 = 0.0
+    /// Uses `48.0` pt row height on Expressive variants (`false` uses `44.0` pt; Baseline is always `48.0` pt).
+    pub min_touch_target: bool = false
+    /// Dismiss on outside backdrop click in `dropdown_menu` / `press_dropdown_menu`.
+    pub dismiss_on_outside: bool = true
+    /// Dismiss on `Escape` key in `dropdown_menu` / `press_dropdown_menu` (and in `menu_panel`
+    /// when `keyboard_nav` is `true`).
+    pub dismiss_on_escape: bool = true
+    /// Enables `Up`/`Down`/`Home`/`End`/`Enter`/`Escape` bindings on inline `menu_panel` /
+    /// `press_menu_panel`. Full-viewport `dropdown_menu` / `press_dropdown_menu` always binds
+    /// keyboard navigation while open.
+    pub keyboard_nav: bool = false
+    /// Optional backdrop scrim opacity (`0.0` = transparent click-to-dismiss backdrop).
+    pub scrim_alpha: f32 = 0.0
+}
+
+/// Compact pure headless state for menu open visibility, keyboard highlight, and scroll offset (`<= 64` B).
+@derive(Copy, Eq, Hash, Show)
+pub struct MenuState {
+    pub open: bool = false
+    pub highlighted: Option<u32> = .None
+    pub scroll_y: f32 = 0.0
+}
+
+// ---------------------------------------------------------------------------
+// 3. Pure Zero-Alloc Token & Color Resolution
+// ---------------------------------------------------------------------------
+
+/// Resolved container geometry, shape, colors, and two-layer `Level2` shadows for a menu.
+@derive(Eq)
+pub struct ResolvedMenu {
+    pub container_bg: ui.Color
+    pub divider_color: ui.Color
+    pub shape: material.shape.Shape
+    pub item_shape: material.shape.Shape
+    pub item_first_shape: material.shape.Shape
+    pub item_last_shape: material.shape.Shape
+    pub item_selected_shape: material.shape.Shape
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+    pub row_height: f32
+    pub item_pad_x: f32
+    pub container_pad_x: f32
+    pub container_pad_y: f32
+    pub item_gap: f32
+    pub icon_size: f32
+    pub between_space: f32
+}
+
+/// Resolved overlay horizontal/vertical offsets and effective max height clamped to the viewport (`<= 64` B).
+@derive(Copy, Eq, Show)
+pub struct OverlayBounds {
+    pub offset_x: f32 = 0.0
+    pub offset_y: f32 = 0.0
+    pub max_height: f32 = 0.0
+}
+
+/// Resolved container, text, icon, and state-layer colors for one menu item row.
+@derive(Eq)
+pub struct ResolvedMenuItemColors {
+    pub bg: ui.Color
+    pub label_fg: ui.Color
+    pub leading_icon_fg: ui.Color
+    pub trailing_icon_fg: ui.Color
+    pub trailing_text_fg: ui.Color
+    pub state_layer: ui.Color
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_unit(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 }
+    else if v >= 1.0 { 1.0 }
+    else { v }
+}
+
+/// True for `ExpressiveStandard` and `ExpressiveVibrant`; false for `Baseline`.
+@budget(max_heap_allocs: 0)
+pub fn MenuVariant.is_expressive(variant: MenuVariant) -> bool {
+    match variant {
+        .Baseline => false
+        .ExpressiveStandard | .ExpressiveVibrant => true
+    }
+}
+
+/// Canonical row height in points for `variant` and `min_touch_target`.
+@budget(max_heap_allocs: 0)
+pub fn MenuVariant.row_height(variant: MenuVariant, min_touch_target: bool = false) -> f32 {
+    match variant {
+        .Baseline => BASELINE_ROW_HEIGHT
+        .ExpressiveStandard | .ExpressiveVibrant => {
+            if min_touch_target { MIN_TOUCH_TARGET } else { EXPRESSIVE_ROW_HEIGHT }
+        }
+    }
+}
+
+/// Canonical icon optical size in points for `variant` (`24.0` Baseline, `20.0` Expressive).
+@budget(max_heap_allocs: 0)
+pub fn MenuVariant.icon_size(variant: MenuVariant) -> f32 {
+    match variant {
+        .Baseline => BASELINE_ICON_SIZE
+        .ExpressiveStandard | .ExpressiveVibrant => EXPRESSIVE_ICON_SIZE
+    }
+}
+
+/// Resolves container tokens, shapes, metrics, and two-layer `Level2` shadows for `spec`
+/// under `scheme` and `shapes` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn MenuStyle.resolve(
+    spec: MenuStyle,
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+) -> ResolvedMenu {
+    let dark = scheme.is_dark()
+    let shadows = material.surface.Shadow.pair_for_level(.Level2, dark)
+    let expr_first = material.shape.Shape.corners(
+        shapes.medium.tl,
+        shapes.medium.tr,
+        shapes.extra_small.br,
+        shapes.extra_small.bl,
+    )
+    let expr_last = material.shape.Shape.corners(
+        shapes.extra_small.tl,
+        shapes.extra_small.tr,
+        shapes.medium.br,
+        shapes.medium.bl,
+    )
+    match spec.variant {
+        .Baseline => ResolvedMenu {
+            container_bg: scheme.surface_container
+            divider_color: scheme.outline_variant
+            shape: shapes.extra_small
+            item_shape: material.shape.Shape.none()
+            item_first_shape: material.shape.Shape.none()
+            item_last_shape: material.shape.Shape.none()
+            item_selected_shape: material.shape.Shape.none()
+            elevation: .Level2
+            shadows
+            row_height: BASELINE_ROW_HEIGHT
+            item_pad_x: BASELINE_PAD_X
+            container_pad_x: 0.0
+            container_pad_y: BASELINE_PAD_Y
+            item_gap: 0.0
+            icon_size: BASELINE_ICON_SIZE
+            between_space: ITEM_BETWEEN_SPACE
+        }
+        .ExpressiveStandard => ResolvedMenu {
+            container_bg: scheme.surface_container_low
+            divider_color: scheme.outline_variant
+            shape: shapes.large
+            item_shape: shapes.extra_small
+            item_first_shape: expr_first
+            item_last_shape: expr_last
+            item_selected_shape: shapes.medium
+            elevation: .Level2
+            shadows
+            row_height: if spec.min_touch_target { MIN_TOUCH_TARGET } else { EXPRESSIVE_ROW_HEIGHT }
+            item_pad_x: EXPRESSIVE_PAD_X
+            container_pad_x: EXPRESSIVE_GROUP_PAD
+            container_pad_y: EXPRESSIVE_GROUP_PAD
+            item_gap: EXPRESSIVE_ITEM_GAP
+            icon_size: EXPRESSIVE_ICON_SIZE
+            between_space: ITEM_BETWEEN_SPACE
+        }
+        .ExpressiveVibrant => ResolvedMenu {
+            container_bg: scheme.tertiary_container
+            divider_color: scheme.on_tertiary_container.with_alpha(VIBRANT_DIVIDER_ALPHA)
+            shape: shapes.large
+            item_shape: shapes.extra_small
+            item_first_shape: expr_first
+            item_last_shape: expr_last
+            item_selected_shape: shapes.medium
+            elevation: .Level2
+            shadows
+            row_height: if spec.min_touch_target { MIN_TOUCH_TARGET } else { EXPRESSIVE_ROW_HEIGHT }
+            item_pad_x: EXPRESSIVE_PAD_X
+            container_pad_x: EXPRESSIVE_GROUP_PAD
+            container_pad_y: EXPRESSIVE_GROUP_PAD
+            item_gap: EXPRESSIVE_ITEM_GAP
+            icon_size: EXPRESSIVE_ICON_SIZE
+            between_space: ITEM_BETWEEN_SPACE
+        }
+    }
+}
+
+/// Resolves the exact Compose `1.5.0-alpha15` `SegmentedMenuTokens` item corner `Shape` for
+/// item `index` of `count`:
+/// - `Baseline`: sharp (`0.0` pt all corners)
+/// - Expressive selected: uniform `CornerMedium` (`12.0` pt)
+/// - Expressive unselected first child (`index == 0`): `12.0` pt top / `4.0` pt bottom
+///   (uniform `12.0` pt when `count == 1`)
+/// - Expressive unselected last child (`index + 1 == count`): `4.0` pt top / `12.0` pt bottom
+/// - Expressive unselected middle child: uniform `CornerExtraSmall` (`4.0` pt)
+@budget(max_heap_allocs: 0)
+pub fn resolve_item_shape(
+    variant: MenuVariant,
+    shapes: material.shape.Shapes,
+    index: u64,
+    count: u64,
+    selected: bool,
+) -> material.shape.Shape {
+    if !variant.is_expressive() {
+        return material.shape.Shape.none()
+    }
+    if selected {
+        return shapes.medium
+    }
+    let is_first = index == 0u64
+    let is_last = count > 0u64 && index + 1u64 == count
+    let top = if is_first { shapes.medium.tl } else { shapes.extra_small.tl }
+    let bot = if is_last { shapes.medium.bl } else { shapes.extra_small.bl }
+    material.shape.Shape.corners(top, top, bot, bot)
+}
+
+/// Computes the concentric inset `Shape` (`max(r - FOCUS_INSET, 0.0)` per corner) for a row's
+/// `4.0` pt inset `focus_anchor` so `pkg/ui`'s `+3.5` pt outset focus ring never clips against
+/// uniform or asymmetric (`12`/`4` pt) Expressive row corners.
+@budget(max_heap_allocs: 0)
+pub fn resolve_focus_shape(
+    item_shape: material.shape.Shape,
+    w: f32,
+    h: f32,
+) -> material.shape.Shape {
+    let rr = item_shape.resolve(w, h)
+    material.shape.Shape.corners(
+        .Pt(std.num.max<f32>(rr.tl - FOCUS_INSET, 0.0)),
+        .Pt(std.num.max<f32>(rr.tr - FOCUS_INSET, 0.0)),
+        .Pt(std.num.max<f32>(rr.br - FOCUS_INSET, 0.0)),
+        .Pt(std.num.max<f32>(rr.bl - FOCUS_INSET, 0.0)),
+    )
+}
+
+/// Computes the exact natural height (pt) of `items` under `variant` and `rm` with zero allocs.
+@budget(max_heap_allocs: 0)
+pub fn estimate_panel_height(items: [MenuItem], variant: MenuVariant, rm: ResolvedMenu) -> f32 {
+    let n = menu_scan_len(items)
+    let div_pad_y: f32 = if variant.is_expressive() { EXPRESSIVE_DIVIDER_PAD_Y } else { BASELINE_DIVIDER_PAD_Y }
+    let div_h = material.DIVIDER_THICKNESS + 2.0 * div_pad_y
+    let total = 2.0 * rm.container_pad_y
+    for i in 0u64..n {
+        total += match items[i] {
+            .Divider => div_h
+            .Action { label: _, leading_icon: _, trailing_icon: _, trailing_text: _, selected: _, disabled: _ } => rm.row_height
+        }
+    }
+    if n > 1u64 {
+        total += rm.item_gap * (n - 1u64).to_f32()
+    }
+    total
+}
+
+/// Clamps overlay offsets and panel `max_height` against viewport `(vp_w, vp_h)` so the
+/// dropdown menu never overflows short or narrow viewports (such as `680×250` or `320×728`).
+@budget(max_heap_allocs: 0)
+pub fn resolve_overlay_bounds(
+    vp_w: f32,
+    vp_h: f32,
+    panel_w: f32,
+    natural_h: f32,
+    offset_x: f32,
+    offset_y: f32,
+    requested_max_h: f32,
+) -> OverlayBounds {
+    let req_ox = clean_nonneg(offset_x)
+    let req_oy = clean_nonneg(offset_y)
+    let req_mh = clean_nonneg(requested_max_h)
+    let nat_h = clean_nonneg(natural_h)
+    let pw = clean_nonneg(panel_w)
+
+    let eff_ox: f32 = if std.f32.is_finite(vp_w) && vp_w > 0.0 {
+        let avail_w = std.num.max<f32>(vp_w - 2.0 * VIEWPORT_MARGIN, 0.0)
+        let max_ox = std.num.max<f32>(avail_w - pw, 0.0)
+        std.num.min<f32>(req_ox, max_ox)
+    } else {
+        req_ox
+    }
+
+    if std.f32.is_finite(vp_h) && vp_h > 0.0 {
+        let avail_h = std.num.max<f32>(vp_h - 2.0 * VIEWPORT_MARGIN, 0.0)
+        let target_h = if req_mh > 0.0 { std.num.min<f32>(req_mh, nat_h) } else { nat_h }
+        let max_oy = std.num.max<f32>(avail_h - target_h, 0.0)
+        let eff_oy = std.num.min<f32>(req_oy, max_oy)
+        let fit_h = std.num.max<f32>(avail_h - eff_oy, 0.0)
+        let eff_mh = if req_mh > 0.0 && fit_h > 0.0 {
+            std.num.min<f32>(req_mh, fit_h)
+        } else if fit_h > 0.0 {
+            fit_h
+        } else {
+            req_mh
+        }
+        OverlayBounds { offset_x: eff_ox, offset_y: eff_oy, max_height: eff_mh }
+    } else {
+        OverlayBounds { offset_x: eff_ox, offset_y: req_oy, max_height: req_mh }
+    }
+}
+
+/// Resolves exact Compose `1.4.0` (`MenuTokens.kt`) and `1.5.0-alpha15` (`StandardMenuTokens.kt`,
+/// `VibrantMenuTokens.kt`) colors for one menu item under `variant`, `scheme`, and `state`
+/// with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_item_colors(
+    variant: MenuVariant,
+    scheme: material.color.ColorScheme,
+    state: MenuItemState,
+) -> ResolvedMenuItemColors {
+    match variant {
+        .Baseline => match state {
+            .DisabledSelected => {
+                let fg = scheme.on_secondary_container.with_alpha(DISABLED_OPACITY)
+                ResolvedMenuItemColors {
+                    bg: scheme.secondary_container.with_alpha(DISABLED_OPACITY)
+                    label_fg: fg
+                    leading_icon_fg: fg
+                    trailing_icon_fg: fg
+                    trailing_text_fg: fg
+                    state_layer: ui.Color.clear()
+                }
+            }
+            .Disabled => {
+                let fg = scheme.on_surface.with_alpha(DISABLED_OPACITY)
+                ResolvedMenuItemColors {
+                    bg: scheme.surface_container
+                    label_fg: fg
+                    leading_icon_fg: fg
+                    trailing_icon_fg: fg
+                    trailing_text_fg: fg
+                    state_layer: ui.Color.clear()
+                }
+            }
+            .Selected => {
+                let fg = scheme.on_secondary_container
+                ResolvedMenuItemColors {
+                    bg: scheme.secondary_container
+                    label_fg: fg
+                    leading_icon_fg: fg
+                    trailing_icon_fg: fg
+                    trailing_text_fg: fg
+                    state_layer: fg
+                }
+            }
+            .Normal => ResolvedMenuItemColors {
+                bg: scheme.surface_container
+                label_fg: scheme.on_surface
+                leading_icon_fg: scheme.on_surface_variant
+                trailing_icon_fg: scheme.on_surface_variant
+                trailing_text_fg: scheme.on_surface_variant
+                state_layer: scheme.on_surface
+            }
+        }
+        .ExpressiveStandard => match state {
+            .DisabledSelected => {
+                let fg = scheme.on_tertiary_container.with_alpha(DISABLED_OPACITY)
+                ResolvedMenuItemColors {
+                    bg: scheme.tertiary_container.with_alpha(DISABLED_OPACITY)
+                    label_fg: fg
+                    leading_icon_fg: fg
+                    trailing_icon_fg: fg
+                    trailing_text_fg: fg
+                    state_layer: ui.Color.clear()
+                }
+            }
+            .Disabled => {
+                let fg = scheme.on_surface.with_alpha(DISABLED_OPACITY)
+                ResolvedMenuItemColors {
+                    bg: scheme.surface_container_low
+                    label_fg: fg
+                    leading_icon_fg: fg
+                    trailing_icon_fg: fg
+                    trailing_text_fg: fg
+                    state_layer: ui.Color.clear()
+                }
+            }
+            .Selected => {
+                let fg = scheme.on_tertiary_container
+                ResolvedMenuItemColors {
+                    bg: scheme.tertiary_container
+                    label_fg: fg
+                    leading_icon_fg: fg
+                    trailing_icon_fg: fg
+                    trailing_text_fg: fg
+                    state_layer: fg
+                }
+            }
+            .Normal => ResolvedMenuItemColors {
+                bg: scheme.surface_container_low
+                label_fg: scheme.on_surface
+                leading_icon_fg: scheme.on_surface_variant
+                trailing_icon_fg: scheme.on_surface_variant
+                trailing_text_fg: scheme.on_surface_variant
+                state_layer: scheme.on_surface
+            }
+        }
+        .ExpressiveVibrant => match state {
+            .DisabledSelected => {
+                let fg = scheme.on_tertiary.with_alpha(DISABLED_OPACITY)
+                ResolvedMenuItemColors {
+                    bg: scheme.tertiary
+                    label_fg: fg
+                    leading_icon_fg: fg
+                    trailing_icon_fg: fg
+                    trailing_text_fg: fg
+                    state_layer: ui.Color.clear()
+                }
+            }
+            .Disabled => {
+                let fg = scheme.on_tertiary_container.with_alpha(DISABLED_OPACITY)
+                ResolvedMenuItemColors {
+                    bg: scheme.tertiary_container
+                    label_fg: fg
+                    leading_icon_fg: fg
+                    trailing_icon_fg: fg
+                    trailing_text_fg: fg
+                    state_layer: ui.Color.clear()
+                }
+            }
+            .Selected => {
+                let fg = scheme.on_tertiary
+                ResolvedMenuItemColors {
+                    bg: scheme.tertiary
+                    label_fg: fg
+                    leading_icon_fg: fg
+                    trailing_icon_fg: fg
+                    trailing_text_fg: fg
+                    state_layer: fg
+                }
+            }
+            .Normal => {
+                let fg = scheme.on_tertiary_container
+                ResolvedMenuItemColors {
+                    bg: scheme.tertiary_container
+                    label_fg: fg
+                    leading_icon_fg: fg
+                    trailing_icon_fg: fg
+                    trailing_text_fg: fg
+                    state_layer: fg
+                }
+            }
+        }
+    }
+}
+
+/// Resolves physical `(top_spacer, bottom_spacer, left_spacer, right_spacer)` flags for
+/// `placement` under `rtl`, mirroring `Start`/`End` horizontally when `rtl` is `true`.
+@budget(max_heap_allocs: 0)
+pub fn MenuPlacement.spacers(placement: MenuPlacement, rtl: bool) -> (bool, bool, bool, bool) {
+    let at_top = placement is .TopStart | .TopEnd
+    let logical_start = placement is .TopStart | .BottomStart
+    let physical_left = if rtl { !logical_start } else { logical_start }
+    (!at_top, at_top, !physical_left, physical_left)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn menu_a11y_flags(selected: bool, disabled: bool) -> u8 {
+    if disabled {
+        if selected { ui.DISABLED | ui.SELECTABLE | ui.SELECTED } else { ui.DISABLED }
+    } else if selected {
+        ui.SELECTABLE | ui.SELECTED
+    } else {
+        ui.SELECTABLE
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Pure Headless Keyboard-Navigation State Machine (`MenuState`)
+// ---------------------------------------------------------------------------
+
+/// Returns a closed `MenuState` with no highlighted item and `scroll_y = 0.0`.
+@budget(max_heap_allocs: 0)
+pub fn MenuState.new() -> MenuState {
+    MenuState { open: false, highlighted: .None, scroll_y: 0.0 }
+}
+
+/// Sets whether the menu is open, clearing `highlighted` and `scroll_y` when closing.
+@budget(max_heap_allocs: 0)
+pub fn MenuState.set_open(mut s: MenuState, open: bool) {
+    s.open = open
+    if !open {
+        s.highlighted = .None
+        s.scroll_y = 0.0
+    }
+}
+
+/// Closes the menu and clears `highlighted` and `scroll_y`.
+@budget(max_heap_allocs: 0)
+pub fn MenuState.close(mut s: MenuState) {
+    s.open = false
+    s.highlighted = .None
+    s.scroll_y = 0.0
+}
+
+/// Resets the menu to closed with cleared `highlighted` and `scroll_y`.
+@budget(max_heap_allocs: 0)
+pub fn MenuState.reset(mut s: MenuState) {
+    s.close()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn menu_scan_len(items: [MenuItem]) -> u64 {
+    let n = items.len()
+    if n > MENU_MAX_SCAN_U32 { MENU_MAX_SCAN_U32 } else { n }
+}
+
+/// Clears `highlighted` when it is out of bounds or points to a `Divider` or disabled item.
+@budget(max_heap_allocs: 0)
+pub fn MenuState.clamp(mut s: MenuState, items: [MenuItem]) {
+    let n = menu_scan_len(items)
+    if s.highlighted is .Some(ix) {
+        let i = ix.to_u64()
+        if i >= n || !items[i].is_selectable() {
+            s.highlighted = .None
+        }
+    }
+}
+
+@derive(Copy)
+priv enum MenuDir {
+    Forward
+    Backward
+}
+
+@budget(max_heap_allocs: 0)
+priv fn menu_step(mut s: MenuState, items: [MenuItem], from: Option<u32>, dir: MenuDir) -> bool {
+    let n = menu_scan_len(items)
+    if n == 0u64 {
+        s.highlighted = .None
+        return false
+    }
+    let forward = dir is .Forward
+    let edge = if forward { 0u64 } else { n - 1u64 }
+    let start: u64 = match from {
+        .Some(ix) => {
+            let cur = ix.to_u64()
+            if cur >= n {
+                edge
+            } else if forward {
+                (cur + 1u64) % n
+            } else {
+                (cur + n - 1u64) % n
+            }
+        }
+        .None => edge
+    }
+    for step in 0u64..n {
+        let i = if forward { (start + step) % n } else { (start + n - step) % n }
+        if items[i].is_selectable() {
+            s.highlighted = .Some(i.to_u32())
+            return true
+        }
+    }
+    s.highlighted = .None
+    false
+}
+
+/// Highlights the first selectable item in `items`, skipping `Divider` and disabled actions.
+@budget(max_heap_allocs: 0)
+pub fn MenuState.move_first(mut s: MenuState, items: [MenuItem]) -> bool {
+    menu_step(mut s, items, .None, .Forward)
+}
+
+/// Highlights the last selectable item in `items`, skipping `Divider` and disabled actions.
+@budget(max_heap_allocs: 0)
+pub fn MenuState.move_last(mut s: MenuState, items: [MenuItem]) -> bool {
+    menu_step(mut s, items, .None, .Backward)
+}
+
+/// Advances highlight cyclically to the next selectable item, skipping `Divider` and disabled items.
+@budget(max_heap_allocs: 0)
+pub fn MenuState.move_next(mut s: MenuState, items: [MenuItem]) -> bool {
+    let from = s.highlighted
+    menu_step(mut s, items, from, .Forward)
+}
+
+/// Moves highlight cyclically to the previous selectable item, skipping `Divider` and disabled items.
+@budget(max_heap_allocs: 0)
+pub fn MenuState.move_prev(mut s: MenuState, items: [MenuItem]) -> bool {
+    let from = s.highlighted
+    menu_step(mut s, items, from, .Backward)
+}
+
+/// Returns the highlighted index only when the menu is `open` and `highlighted` points to an
+/// in-bounds enabled action.
+@budget(max_heap_allocs: 0)
+pub fn MenuState.select_highlighted(s: MenuState, items: [MenuItem]) -> Option<u32> {
+    if !s.open { return .None }
+    let .Some(ix) = s.highlighted else { return .None }
+    let i = ix.to_u64()
+    let n = menu_scan_len(items)
+    if i < n && items[i].is_selectable() {
+        .Some(ix)
+    } else {
+        .None
+    }
+}
+
+/// Applies `ev` to `s` against `items`. Returns `.Some(index)` when an enabled item was selected
+/// (via `.Select { index }` or `.Confirm` on a valid highlight) and closes the menu on selection
+/// or `.Dismiss`.
+@budget(max_heap_allocs: 0)
+pub fn MenuState.apply(mut s: MenuState, ev: MenuEvent, items: [MenuItem]) -> Option<u32> {
+    match ev {
+        .Select { index } => {
+            let i = index.to_u64()
+            if i < menu_scan_len(items) && items[i].is_selectable() {
+                s.close()
+                .Some(index)
+            } else {
+                .None
+            }
+        }
+        .Dismiss => {
+            s.close()
+            .None
+        }
+        .MoveNext => {
+            let _ = s.move_next(items)
+            .None
+        }
+        .MovePrev => {
+            let _ = s.move_prev(items)
+            .None
+        }
+        .MoveFirst => {
+            let _ = s.move_first(items)
+            .None
+        }
+        .MoveLast => {
+            let _ = s.move_last(items)
+            .None
+        }
+        .Confirm => {
+            if s.select_highlighted(items) is .Some(ix) {
+                s.close()
+                .Some(ix)
+            } else {
+                .None
+            }
+        }
+        .Scroll { dy, max_scroll } => {
+            let cap = clean_nonneg(max_scroll)
+            let delta = if std.f32.is_finite(dy) { dy } else { 0.0 }
+            s.scroll_y = std.num.clamp<f32>(clean_nonneg(s.scroll_y) + delta, 0.0, cap)
+            .None
+        }
+        .Reveal { top, bottom, view_h } => {
+            let vh = clean_nonneg(view_h)
+            let t = clean_nonneg(top)
+            let b = std.num.max<f32>(clean_nonneg(bottom), t)
+            let cur = clean_nonneg(s.scroll_y)
+            if t < cur {
+                s.scroll_y = t
+            } else if vh > 0.0 && b > cur + vh {
+                s.scroll_y = std.num.max<f32>(b - vh, 0.0)
+            }
+            .None
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Internal Width Measurement, Keyboard Bindings, Panel & Item Rendering
+// ---------------------------------------------------------------------------
+
+priv fn measure_panel_width<Msg>(
+    mut v: ui.View<Msg>,
+    items: [MenuItem],
+    spec: MenuStyle,
+    rm: ResolvedMenu,
+    ty: material.typography.Typography,
+    cap_to_viewport: bool,
+) -> f32 {
+    let req_w = clean_nonneg(spec.width)
+    let target_w: f32 = if req_w > 0.0 {
+        std.num.clamp<f32>(req_w, MIN_WIDTH, MAX_WIDTH)
+    } else {
+        let label_font = ty.get(.BodyLarge).font()
+        let trail_font = ty.get(.LabelSmall).font()
+        let max_row_w: f32 = MIN_WIDTH
+        let n = menu_scan_len(items)
+        for i in 0u64..n {
+            match items[i] {
+                .Divider => {}
+                .Action { label, leading_icon, trailing_icon, trailing_text, selected: _, disabled: _ } => {
+                    let row_w = 2.0 * rm.container_pad_x + 2.0 * rm.item_pad_x
+                    let lbl_w = std.f32.ceil(v.measure_text(label, label_font) * MENU_TEXT_HEADROOM + 4.0)
+                    row_w += lbl_w
+                    if leading_icon is .Some(_) {
+                        row_w += rm.icon_size + rm.between_space
+                    }
+                    if !trailing_text.is_empty() {
+                        let tr_w = std.f32.ceil(v.measure_text(trailing_text, trail_font) * MENU_TEXT_HEADROOM + 4.0)
+                        row_w += rm.between_space + tr_w
+                    }
+                    if trailing_icon is .Some(_) {
+                        row_w += rm.between_space + rm.icon_size
+                    }
+                    if row_w > max_row_w {
+                        max_row_w = row_w
+                    }
+                }
+            }
+        }
+        std.num.clamp<f32>(std.f32.ceil(max_row_w), MIN_WIDTH, MAX_WIDTH)
+    }
+    if cap_to_viewport {
+        let vp_w = v.vp().w
+        if std.f32.is_finite(vp_w) && vp_w > 0.0 {
+            let max_fit = std.num.max<f32>(vp_w - 2.0 * VIEWPORT_MARGIN, 0.0)
+            if max_fit > 0.0 && target_w > max_fit {
+                return max_fit
+            }
+        }
+    }
+    target_w
+}
+
+priv fn bind_menu_keys_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    state: MenuState,
+    dismiss_on_escape: bool,
+    on_event: fn(MenuEvent) -> Msg,
+) {
+    if dismiss_on_escape {
+        v.key(.Escape, ui.Mods {}, on_event(.Dismiss))
+    }
+    v.key(.Down, ui.Mods {}, on_event(.MoveNext))
+    v.key(.Up, ui.Mods {}, on_event(.MovePrev))
+    v.key(.Home, ui.Mods {}, on_event(.MoveFirst))
+    v.key(.End, ui.Mods {}, on_event(.MoveLast))
+    if state.highlighted is .Some(_) {
+        v.key(.Enter, ui.Mods {}, on_event(.Confirm))
+    }
+}
+
+priv fn bind_menu_keys_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    state: MenuState,
+    dismiss_on_escape: bool,
+    on_action: fn(move material.surface.PressAction<MenuEvent>) -> Msg,
+) {
+    if dismiss_on_escape {
+        v.key(.Escape, ui.Mods {}, on_action(.Activate(.Dismiss)))
+    }
+    v.key(.Down, ui.Mods {}, on_action(.Activate(.MoveNext)))
+    v.key(.Up, ui.Mods {}, on_action(.Activate(.MovePrev)))
+    v.key(.Home, ui.Mods {}, on_action(.Activate(.MoveFirst)))
+    v.key(.End, ui.Mods {}, on_action(.Activate(.MoveLast)))
+    if state.highlighted is .Some(_) {
+        v.key(.Enter, ui.Mods {}, on_action(.Activate(.Confirm)))
+    }
+}
+
+priv fn draw_item_interior<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    leading_icon: Option<material.icon.Icon>,
+    trailing_icon: Option<material.icon.Icon>,
+    trailing_text: str,
+    rm: ResolvedMenu,
+    ic: ResolvedMenuItemColors,
+    ty: material.typography.Typography,
+    rtl: bool,
+) {
+    let label_align: ui.TextAlign = if rtl { .Right } else { .Left }
+    let label_st = v.style(ui.Style {
+        font: ty.get(.BodyLarge).font_aligned(label_align)
+        text_align: .Some(label_align)
+        color: .Some(ic.label_fg)
+        transition: .Inherit
+    })
+    let row_pad = ui.Insets {
+        left: rm.item_pad_x
+        right: rm.item_pad_x
+        top: 0.0
+        bottom: 0.0
+        specified: true
+    }
+    let rg: ui.Group = v.open_row("content", ui.Box {
+        w: .Fill
+        h: .Fill
+        gap: rm.between_space
+        align: .Center
+        pad: row_pad
+    })
+    defer v.end(move rg)
+    v.decorative()
+
+    match leading_icon {
+        .Some(icon) => material.icon.draw(mut v, "lead_icon", icon, rm.icon_size, ic.leading_icon_fg)
+        .None => {}
+    }
+
+    v.text_box("label", label, .Fill, .Hug, label_st)
+    v.decorative()
+
+    if !trailing_text.is_empty() {
+        let trail_align: ui.TextAlign = if rtl { .Left } else { .Right }
+        let trail_st = v.style(ui.Style {
+            font: ty.get(.LabelSmall).font_aligned(trail_align)
+            text_align: .Some(trail_align)
+            color: .Some(ic.trailing_text_fg)
+            transition: .Inherit
+        })
+        v.text("trailing_text", trailing_text, trail_st)
+        v.decorative()
+    }
+
+    match trailing_icon {
+        .Some(icon) => material.icon.draw(mut v, "trail_icon", icon, rm.icon_size, ic.trailing_icon_fg)
+        .None => {}
+    }
+}
+
+priv fn draw_focus_anchor<Msg>(mut v: ui.View<Msg>, id: ui.Id, focus_shape: material.shape.Shape) {
+    let focus_wrap_st = v.style(ui.Style {
+        pad: ui.Insets.all(FOCUS_INSET)
+        transition: .Inherit
+    })
+    let focus_anchor_st = v.style(focus_shape.apply(ui.Style {
+        bg: .None
+        transition: .Inherit
+        focus_for: id
+    }))
+    v.stack("focus_wrap", ui.Box { w: .Fill, h: .Fill, style: focus_wrap_st }) { mut v =>
+        v.decorative()
+        v.rect("focus_anchor", ui.Box { w: .Fill, h: .Fill, style: focus_anchor_st })
+        v.decorative()
+    }
+}
+
+priv fn draw_divider_item<Msg>(
+    mut v: ui.View<Msg>,
+    ix: u64,
+    is_expressive: bool,
+    rm: ResolvedMenu,
+    extra_bottom_gap: f32,
+) needs { material.Theme } {
+    let div_pad_y: f32 = if is_expressive { EXPRESSIVE_DIVIDER_PAD_Y } else { BASELINE_DIVIDER_PAD_Y }
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets {
+            left: 0.0
+            top: div_pad_y
+            right: 0.0
+            bottom: div_pad_y + extra_bottom_gap
+            specified: true
+        }
+        transition: .Inherit
+    })
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, style: wrap_st }) { mut v =>
+        v.decorative()
+        material.horizontal_divider(
+            mut v, "divider",
+            material.DividerStyle { color: .Some(rm.divider_color) },
+        )
+    }
+}
+
+priv fn attach_menu_press_and_reveal<Msg>(
+    mut v: ui.View<Msg>,
+    id: ui.Id,
+    on_action: fn(move material.surface.PressAction<MenuEvent>) -> Msg,
+    ev: MenuEvent,
+    reveal_top: f32,
+    reveal_bottom: f32,
+    view_h: f32,
+    max_scroll: f32,
+) {
+    let mask = ui.InputMask.of(.Down)
+        .with(.Up)
+        .with(.Cancel)
+        .with(.Focus)
+        .with(.Blur)
+        .with(.Wheel)
+    v.on_input_masked(mask) { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(on_action(.Press(.Down {
+                id
+                x: e.x
+                y: e.y
+                w: e.rect.w
+                h: e.rect.h
+                time_ns: e.time_ns
+            })))
+            .Up { button: .Left } => {
+                let inside = e.x >= 0.0 && e.x <= e.rect.w && e.y >= 0.0 && e.y <= e.rect.h
+                if inside {
+                    .Send(on_action(.Activate(ev)))
+                } else {
+                    .Send(on_action(.Press(.Release { id, time_ns: e.time_ns })))
+                }
+            }
+            .Cancel => .Send(on_action(.Press(.Release { id, time_ns: e.time_ns })))
+            .Focus => .Send(on_action(.Activate(.Reveal { top: reveal_top, bottom: reveal_bottom, view_h })))
+            .Blur => .Send(on_action(.Press(.Blur { id })))
+            .Wheel { dx: _, dy, precise: _ } => {
+                if dy != 0.0 {
+                    .Send(on_action(.Activate(.Scroll { dy, max_scroll })))
+                } else {
+                    .Pass
+                }
+            }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn draw_item_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    ix: u64,
+    count: u64,
+    item: MenuItem,
+    is_highlighted: bool,
+    spec: MenuStyle,
+    rm: ResolvedMenu,
+    shapes: material.shape.Shapes,
+    panel_w: f32,
+    scheme: material.color.ColorScheme,
+    ty: material.typography.Typography,
+    rtl: bool,
+    needs_scroll: bool,
+    extra_bottom_gap: f32,
+    reveal_top: f32,
+    reveal_bottom: f32,
+    view_h: f32,
+    max_scroll: f32,
+    on_event: fn(MenuEvent) -> Msg,
+) needs { material.Theme } {
+    match item {
+        .Divider => draw_divider_item(mut v, ix, spec.variant.is_expressive(), rm, extra_bottom_gap)
+        .Action { label, leading_icon, trailing_icon, trailing_text, selected, disabled } => {
+            let ic = resolve_item_colors(spec.variant, scheme, item_state_of(selected, disabled))
+            let shape = resolve_item_shape(spec.variant, shapes, ix, count, selected)
+            let focus_shape = resolve_focus_shape(shape, panel_w, rm.row_height)
+            let flags = menu_a11y_flags(selected, disabled)
+
+            let wrap_pad = if extra_bottom_gap > 0.0 {
+                ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: extra_bottom_gap, specified: true }
+            } else {
+                ui.Insets.zero()
+            }
+            let row_wrap: ui.Group = v.open_col_ix(ix, ui.Box { w: .Fill, h: .Hug, pad: wrap_pad })
+            defer v.end(move row_wrap)
+
+            let id = v.scope_id().child("item")
+            if disabled {
+                let dis_st = v.style(shape.apply(ui.Style {
+                    bg: .Some(ic.bg)
+                    hover_bg: .None
+                    pressed_bg: .None
+                    color: .Some(ic.label_fg)
+                    pad: ui.Insets.zero()
+                    clip_children: true
+                    transition: .Inherit
+                }))
+                {
+                    let g: ui.Group = v.open_stack("item", ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: rm.row_height }
+                        style: dis_st
+                    })
+                    defer v.end(move g)
+                    draw_item_interior(
+                        mut v, label, leading_icon, trailing_icon, trailing_text,
+                        rm, ic, ty, rtl,
+                    )
+                }
+                v.on_click(on_event(.Select { index: ix.to_u32() }))
+                v.describe_label(label)
+                v.describe(flags, trailing_text)
+                return
+            }
+
+            let base_bg = if is_highlighted {
+                material.surface.state_layer(ic.bg, ic.state_layer, material.surface.FOCUS_ALPHA)
+            } else {
+                ic.bg
+            }
+            let hover_bg = material.surface.state_layer(base_bg, ic.state_layer, material.surface.HOVER_ALPHA)
+            let pressed_bg = material.surface.state_layer(base_bg, ic.state_layer, material.surface.PRESSED_ALPHA)
+            let item_st = v.style(shape.apply(ui.Style {
+                bg: .Some(base_bg)
+                hover_bg: .Some(hover_bg)
+                pressed_bg: .Some(pressed_bg)
+                color: .Some(ic.label_fg)
+                pad: ui.Insets.zero()
+                clip_children: true
+                transition: .Inherit
+            }))
+            {
+                let g: ui.Group = v.open_stack("item", ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: rm.row_height }
+                    style: item_st
+                })
+                defer v.end(move g)
+                draw_item_interior(
+                    mut v, label, leading_icon, trailing_icon, trailing_text,
+                    rm, ic, ty, rtl,
+                )
+                draw_focus_anchor(mut v, id, focus_shape)
+            }
+            v.on_click(on_event(.Select { index: ix.to_u32() }))
+            v.describe_label(label)
+            v.describe(flags, trailing_text)
+            if needs_scroll {
+                let mask = ui.InputMask.of(.Focus).with(.Wheel)
+                v.on_input_masked(mask) { move e =>
+                    match e.kind {
+                        .Focus => .Send(on_event(.Reveal { top: reveal_top, bottom: reveal_bottom, view_h }))
+                        .Wheel { dx: _, dy, precise: _ } => {
+                            if dy != 0.0 {
+                                .Send(on_event(.Scroll { dy, max_scroll }))
+                            } else {
+                                .Pass
+                            }
+                        }
+                        _ => .Pass
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_item_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    ix: u64,
+    count: u64,
+    item: MenuItem,
+    is_highlighted: bool,
+    spec: MenuStyle,
+    rm: ResolvedMenu,
+    shapes: material.shape.Shapes,
+    panel_w: f32,
+    scheme: material.color.ColorScheme,
+    ty: material.typography.Typography,
+    rtl: bool,
+    needs_scroll: bool,
+    extra_bottom_gap: f32,
+    reveal_top: f32,
+    reveal_bottom: f32,
+    view_h: f32,
+    max_scroll: f32,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<MenuEvent>) -> Msg,
+) needs { material.Theme } {
+    match item {
+        .Divider => draw_divider_item(mut v, ix, spec.variant.is_expressive(), rm, extra_bottom_gap)
+        .Action { label, leading_icon, trailing_icon, trailing_text, selected, disabled } => {
+            let ic = resolve_item_colors(spec.variant, scheme, item_state_of(selected, disabled))
+            let shape = resolve_item_shape(spec.variant, shapes, ix, count, selected)
+            let focus_shape = resolve_focus_shape(shape, panel_w, rm.row_height)
+            let flags = menu_a11y_flags(selected, disabled)
+            let ev = MenuEvent.Select { index: ix.to_u32() }
+
+            let wrap_pad = if extra_bottom_gap > 0.0 {
+                ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: extra_bottom_gap, specified: true }
+            } else {
+                ui.Insets.zero()
+            }
+            let row_wrap: ui.Group = v.open_col_ix(ix, ui.Box { w: .Fill, h: .Hug, pad: wrap_pad })
+            defer v.end(move row_wrap)
+
+            let id = v.scope_id().child("item")
+            let eff_press = if disabled {
+                material.surface.Press { seq: press.seq }
+            } else {
+                press
+            }
+            let ripple = material.surface.sample_ripple(mut v, "item", eff_press)
+
+            if disabled {
+                let dis_st = v.style(shape.apply(ui.Style {
+                    bg: .Some(ic.bg)
+                    hover_bg: .None
+                    pressed_bg: .None
+                    color: .Some(ic.label_fg)
+                    pad: ui.Insets.zero()
+                    clip_children: true
+                    transition: .Inherit
+                }))
+                {
+                    let g: ui.Group = v.open_stack("item", ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: rm.row_height }
+                        style: dis_st
+                    })
+                    defer v.end(move g)
+                    draw_item_interior(
+                        mut v, label, leading_icon, trailing_icon, trailing_text,
+                        rm, ic, ty, rtl,
+                    )
+                }
+                v.on_click(on_action(.Activate(ev)))
+                v.describe_label(label)
+                v.describe(flags, trailing_text)
+                return
+            }
+
+            let base_bg = if is_highlighted {
+                material.surface.state_layer(ic.bg, ic.state_layer, material.surface.FOCUS_ALPHA)
+            } else {
+                ic.bg
+            }
+            let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+                (.Some(base_bg), .Some(base_bg))
+            } else {
+                (
+                    .Some(material.surface.state_layer(base_bg, ic.state_layer, material.surface.HOVER_ALPHA)),
+                    .Some(material.surface.state_layer(base_bg, ic.state_layer, material.surface.PRESSED_ALPHA)),
+                )
+            }
+            let item_st = v.style(shape.apply(ui.Style {
+                bg: .Some(base_bg)
+                hover_bg
+                pressed_bg
+                color: .Some(ic.label_fg)
+                pad: ui.Insets.zero()
+                clip_children: true
+                transition: .Inherit
+            }))
+            {
+                let g: ui.Group = v.open_stack("item", ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: rm.row_height }
+                    style: item_st
+                })
+                defer v.end(move g)
+                material.surface.paint_ripple(mut v, id, press, ripple, ic.state_layer)
+                draw_item_interior(
+                    mut v, label, leading_icon, trailing_icon, trailing_text,
+                    rm, ic, ty, rtl,
+                )
+                draw_focus_anchor(mut v, id, focus_shape)
+            }
+            v.on_click(on_action(.Activate(ev)))
+            v.describe_label(label)
+            v.describe(flags, trailing_text)
+            if needs_scroll {
+                attach_menu_press_and_reveal(
+                    mut v, id, on_action, ev, reveal_top, reveal_bottom, view_h, max_scroll,
+                )
+            } else {
+                material.surface.attach_press(mut v, id, on_action, ev)
+            }
+        }
+    }
+}
+
+priv fn emit_panel_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: MenuState,
+    items: [MenuItem],
+    spec: MenuStyle,
+    rm: ResolvedMenu,
+    shapes: material.shape.Shapes,
+    panel_w: f32,
+    natural_h: f32,
+    max_h: f32,
+    scheme: material.color.ColorScheme,
+    ty: material.typography.Typography,
+    is_overlay: bool,
+    panel_blocks_input: bool,
+    backdrop_catches_wheel: bool,
+    bind_keys: bool,
+    rtl: bool,
+    on_event: fn(MenuEvent) -> Msg,
+) needs { material.Theme } {
+    let dir: ui.Direction = if rtl { .RightToLeft } else { .LeftToRight }
+    let amb_st = v.style(rm.shape.apply(rm.shadows.ambient.apply(ui.Style {
+        bg: .None
+        overlay: is_overlay
+        blocks_input: panel_blocks_input
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: is_overlay
+        fade_exit: is_overlay
+        enter_dy: if is_overlay { ENTER_DY } else { 0.0 }
+        direction: dir
+        transition: .Inherit
+    })))
+    let face_st = v.style(rm.shape.apply(rm.shadows.key.apply(ui.Style {
+        bg: .Some(rm.container_bg)
+        overlay: is_overlay
+        blocks_input: panel_blocks_input
+        pad: ui.Insets.zero()
+        clip_children: true
+        direction: dir
+        transition: .Inherit
+    })))
+    let items_pad = ui.Insets {
+        left: rm.container_pad_x
+        right: rm.container_pad_x
+        top: rm.container_pad_y
+        bottom: rm.container_pad_y
+        specified: true
+    }
+
+    let og: ui.Group = v.open_stack(key, ui.Box {
+        w: .Fixed { pt: panel_w }
+        h: .Hug
+        max_h
+        style: amb_st
+    })
+    defer v.end(move og)
+    v.describe(ui.EXPANDED, "menu")
+
+    let fg: ui.Group = v.open_stack("face", ui.Box {
+        w: .Fill
+        h: .Hug
+        max_h
+        style: face_st
+    })
+    defer v.end(move fg)
+
+    let n = menu_scan_len(items)
+    let needs_scroll = max_h > 0.0 && natural_h > max_h + 0.5
+    let is_expr = spec.variant.is_expressive()
+    let div_h = material.DIVIDER_THICKNESS + 2.0 * (if is_expr { EXPRESSIVE_DIVIDER_PAD_Y } else { BASELINE_DIVIDER_PAD_Y })
+
+    if needs_scroll {
+        let max_scroll = std.num.max<f32>(natural_h - max_h, 0.0)
+        let clamped_scroll = std.num.clamp<f32>(clean_nonneg(state.scroll_y), 0.0, max_scroll)
+        if !backdrop_catches_wheel {
+            let wc_st = v.style(ui.Style {
+                bg: .None
+                pad: ui.Insets.zero()
+                transition: .Inherit
+            })
+            v.rect("wheel_catch", ui.Box { w: .Fill, h: .Fill, style: wc_st })
+            v.decorative()
+            v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
+                match e.kind {
+                    .Wheel { dx: _, dy, precise: _ } => {
+                        if dy != 0.0 {
+                            .Send(on_event(.Scroll { dy, max_scroll }))
+                        } else {
+                            .Pass
+                        }
+                    }
+                    _ => .Pass
+                }
+            }
+        }
+        let list_at = ui.ListAt {
+            first: 0u64
+            end: n
+            anchor: 0u64
+            top: -clamped_scroll
+            sticky: .None
+            count: n
+        }
+        let lg: ui.Group = v.open_list("items", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: max_h }
+            pad: items_pad
+        }, list_at)
+        defer v.end(move lg)
+        if bind_keys {
+            bind_menu_keys_stateless(mut v, state, spec.dismiss_on_escape, on_event)
+        }
+        let cur_y = rm.container_pad_y
+        for i in 0u64..n {
+            let is_hl = state.highlighted is .Some(h) && h.to_u64() == i
+            let entry_h = if items[i] is .Divider { div_h } else { rm.row_height }
+            let extra_gap = if i + 1u64 < n { rm.item_gap } else { 0.0 }
+            let rev_top = std.num.max<f32>(cur_y - rm.container_pad_y, 0.0)
+            let rev_bot = std.num.min<f32>(cur_y + entry_h + rm.container_pad_y, natural_h)
+            draw_item_stateless(
+                mut v, i, n, items[i], is_hl, spec, rm, shapes, panel_w, scheme, ty, rtl,
+                true, extra_gap, rev_top, rev_bot, max_h, max_scroll, on_event,
+            )
+            cur_y += entry_h + extra_gap
+        }
+        return
+    }
+
+    let ig: ui.Group = v.open_col("items", ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: rm.item_gap
+        pad: items_pad
+    })
+    defer v.end(move ig)
+    if bind_keys {
+        bind_menu_keys_stateless(mut v, state, spec.dismiss_on_escape, on_event)
+    }
+    for i in 0u64..n {
+        let is_hl = state.highlighted is .Some(h) && h.to_u64() == i
+        draw_item_stateless(
+            mut v, i, n, items[i], is_hl, spec, rm, shapes, panel_w, scheme, ty, rtl,
+            false, 0.0, 0.0, 0.0, 0.0, 0.0, on_event,
+        )
+    }
+}
+
+priv fn emit_panel_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: MenuState,
+    items: [MenuItem],
+    spec: MenuStyle,
+    rm: ResolvedMenu,
+    shapes: material.shape.Shapes,
+    panel_w: f32,
+    natural_h: f32,
+    max_h: f32,
+    scheme: material.color.ColorScheme,
+    ty: material.typography.Typography,
+    is_overlay: bool,
+    panel_blocks_input: bool,
+    backdrop_catches_wheel: bool,
+    bind_keys: bool,
+    rtl: bool,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<MenuEvent>) -> Msg,
+) needs { material.Theme } {
+    let dir: ui.Direction = if rtl { .RightToLeft } else { .LeftToRight }
+    let amb_st = v.style(rm.shape.apply(rm.shadows.ambient.apply(ui.Style {
+        bg: .None
+        overlay: is_overlay
+        blocks_input: panel_blocks_input
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: is_overlay
+        fade_exit: is_overlay
+        enter_dy: if is_overlay { ENTER_DY } else { 0.0 }
+        direction: dir
+        transition: .Inherit
+    })))
+    let face_st = v.style(rm.shape.apply(rm.shadows.key.apply(ui.Style {
+        bg: .Some(rm.container_bg)
+        overlay: is_overlay
+        blocks_input: panel_blocks_input
+        pad: ui.Insets.zero()
+        clip_children: true
+        direction: dir
+        transition: .Inherit
+    })))
+    let items_pad = ui.Insets {
+        left: rm.container_pad_x
+        right: rm.container_pad_x
+        top: rm.container_pad_y
+        bottom: rm.container_pad_y
+        specified: true
+    }
+
+    let og: ui.Group = v.open_stack(key, ui.Box {
+        w: .Fixed { pt: panel_w }
+        h: .Hug
+        max_h
+        style: amb_st
+    })
+    defer v.end(move og)
+    v.describe(ui.EXPANDED, "menu")
+
+    let fg: ui.Group = v.open_stack("face", ui.Box {
+        w: .Fill
+        h: .Hug
+        max_h
+        style: face_st
+    })
+    defer v.end(move fg)
+
+    let n = menu_scan_len(items)
+    let needs_scroll = max_h > 0.0 && natural_h > max_h + 0.5
+    let is_expr = spec.variant.is_expressive()
+    let div_h = material.DIVIDER_THICKNESS + 2.0 * (if is_expr { EXPRESSIVE_DIVIDER_PAD_Y } else { BASELINE_DIVIDER_PAD_Y })
+
+    if needs_scroll {
+        let max_scroll = std.num.max<f32>(natural_h - max_h, 0.0)
+        let clamped_scroll = std.num.clamp<f32>(clean_nonneg(state.scroll_y), 0.0, max_scroll)
+        if !backdrop_catches_wheel {
+            let wc_st = v.style(ui.Style {
+                bg: .None
+                pad: ui.Insets.zero()
+                transition: .Inherit
+            })
+            v.rect("wheel_catch", ui.Box { w: .Fill, h: .Fill, style: wc_st })
+            v.decorative()
+            v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
+                match e.kind {
+                    .Wheel { dx: _, dy, precise: _ } => {
+                        if dy != 0.0 {
+                            .Send(on_action(.Activate(.Scroll { dy, max_scroll })))
+                        } else {
+                            .Pass
+                        }
+                    }
+                    _ => .Pass
+                }
+            }
+        }
+        let list_at = ui.ListAt {
+            first: 0u64
+            end: n
+            anchor: 0u64
+            top: -clamped_scroll
+            sticky: .None
+            count: n
+        }
+        let lg: ui.Group = v.open_list("items", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: max_h }
+            pad: items_pad
+        }, list_at)
+        defer v.end(move lg)
+        if bind_keys {
+            bind_menu_keys_pressable(mut v, state, spec.dismiss_on_escape, on_action)
+        }
+        let cur_y = rm.container_pad_y
+        for i in 0u64..n {
+            let is_hl = state.highlighted is .Some(h) && h.to_u64() == i
+            let entry_h = if items[i] is .Divider { div_h } else { rm.row_height }
+            let extra_gap = if i + 1u64 < n { rm.item_gap } else { 0.0 }
+            let rev_top = std.num.max<f32>(cur_y - rm.container_pad_y, 0.0)
+            let rev_bot = std.num.min<f32>(cur_y + entry_h + rm.container_pad_y, natural_h)
+            draw_item_pressable(
+                mut v, i, n, items[i], is_hl, spec, rm, shapes, panel_w, scheme, ty, rtl,
+                true, extra_gap, rev_top, rev_bot, max_h, max_scroll, press, on_action,
+            )
+            cur_y += entry_h + extra_gap
+        }
+        return
+    }
+
+    let ig: ui.Group = v.open_col("items", ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: rm.item_gap
+        pad: items_pad
+    })
+    defer v.end(move ig)
+    if bind_keys {
+        bind_menu_keys_pressable(mut v, state, spec.dismiss_on_escape, on_action)
+    }
+    for i in 0u64..n {
+        let is_hl = state.highlighted is .Some(h) && h.to_u64() == i
+        draw_item_pressable(
+            mut v, i, n, items[i], is_hl, spec, rm, shapes, panel_w, scheme, ty, rtl,
+            false, 0.0, 0.0, 0.0, 0.0, 0.0, press, on_action,
+        )
+    }
+}
+
+priv fn make_overlay_styles<Msg>(
+    mut v: ui.View<Msg>,
+    spec: MenuStyle,
+    bounds: OverlayBounds,
+    scheme: material.color.ColorScheme,
+    rtl: bool,
+) -> (ui.StyleId, ui.StyleId, ui.StyleId, bool, bool, bool, bool) {
+    let scrim_a = clean_unit(spec.scrim_alpha)
+    let scrim_bg: Option<ui.Color> = if scrim_a > 0.0 {
+        .Some(scheme.scrim.with_alpha(scrim_a))
+    } else {
+        .None
+    }
+    let root_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: spec.dismiss_on_outside
+        bg: scrim_bg
+        transition: .Inherit
+    })
+    let (pad_top, pad_bottom, pad_left, pad_right) = spec.placement.spacers(rtl)
+    let ox = bounds.offset_x
+    let oy = bounds.offset_y
+    let frame_pad = ui.Insets {
+        left: VIEWPORT_MARGIN + (if !pad_left { ox } else { 0.0 })
+        right: VIEWPORT_MARGIN + (if !pad_right { ox } else { 0.0 })
+        top: VIEWPORT_MARGIN + (if !pad_top { oy } else { 0.0 })
+        bottom: VIEWPORT_MARGIN + (if !pad_bottom { oy } else { 0.0 })
+        specified: true
+    }
+    // Lock the positioning frame to `.LeftToRight` because `spacers(rtl)` and `frame_pad`
+    // already resolved physical left/right coordinates; the panel itself restores `rtl`.
+    let frame_st = v.style(ui.Style {
+        direction: .LeftToRight
+        pad: frame_pad
+        transition: .Inherit
+    })
+    let mid_st = v.style(ui.Style {
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    (root_st, frame_st, mid_st, pad_top, pad_bottom, pad_left, pad_right)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Public Entrypoints (`menu_panel`, `press_menu_panel`, `dropdown_menu`, `press_dropdown_menu`)
+// ---------------------------------------------------------------------------
+
+/// Emits an inline anchored Material 3 Menu panel (Baseline, Expressive Standard, or
+/// Expressive Vibrant) with two-layer `Level2` shadows, `4.0` pt inset zero-sibling-occlusion
+/// focus anchors, `ui.EXPANDED` + `ui.SELECTABLE`/`ui.SELECTED`/`ui.DISABLED` semantics,
+/// RTL-aware layout, and zero warm-frame heap allocations.
+///
+/// Emits 0 nodes immediately when `!state.open` or `items` is empty.
+pub fn menu_panel<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: MenuState,
+    items: [MenuItem],
+    spec: MenuStyle,
+    on_event: fn(MenuEvent) -> Msg,
+) needs { material.Theme } {
+    if !state.open || menu_scan_len(items) == 0u64 {
+        return
+    }
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let rm = spec.resolve(scheme, shapes)
+    let rtl = v.rtl()
+    let panel_w = measure_panel_width(mut v, items, spec, rm, ty, false)
+    let natural_h = estimate_panel_height(items, spec.variant, rm)
+    let max_h = clean_nonneg(spec.max_height)
+
+    emit_panel_stateless(
+        mut v, key, state, items, spec, rm, shapes, panel_w, natural_h, max_h,
+        scheme, ty, false, false, false, spec.keyboard_nav, rtl, on_event,
+    )
+}
+
+/// Emits an inline anchored Material 3 Menu panel with clipped circular press ripples
+/// (`material.surface.Press` / `PressAction<MenuEvent>`), two-layer `Level2` shadows,
+/// zero-sibling-occlusion inset focus anchors, and zero warm-frame heap allocations.
+///
+/// Emits 0 nodes immediately when `!state.open` or `items` is empty.
+pub fn press_menu_panel<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: MenuState,
+    items: [MenuItem],
+    spec: MenuStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<MenuEvent>) -> Msg,
+) needs { material.Theme } {
+    if !state.open || menu_scan_len(items) == 0u64 {
+        return
+    }
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let rm = spec.resolve(scheme, shapes)
+    let rtl = v.rtl()
+    let panel_w = measure_panel_width(mut v, items, spec, rm, ty, false)
+    let natural_h = estimate_panel_height(items, spec.variant, rm)
+    let max_h = clean_nonneg(spec.max_height)
+
+    emit_panel_pressable(
+        mut v, key, state, items, spec, rm, shapes, panel_w, natural_h, max_h,
+        scheme, ty, false, false, false, spec.keyboard_nav, rtl, press, on_action,
+    )
+}
+
+/// Emits a full-viewport Material 3 Dropdown Menu overlay with outside-click backdrop
+/// dismissal, `Escape` dismissal, `Up`/`Down`/`Home`/`End`/`Enter` keyboard navigation,
+/// RTL-aware `MenuPlacement`, viewport-clamped scrollable height, `fade_enter`/`fade_exit`/
+/// `enter_dy: -6.0`, two-layer `Level2` shadows, zero-sibling-occlusion inset focus anchors,
+/// and zero warm-frame heap allocations.
+///
+/// Emits 0 nodes immediately when `!state.open` or `items` is empty.
+pub fn dropdown_menu<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: MenuState,
+    items: [MenuItem],
+    spec: MenuStyle,
+    on_event: fn(MenuEvent) -> Msg,
+) needs { material.Theme } {
+    if !state.open || menu_scan_len(items) == 0u64 {
+        return
+    }
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let rm = spec.resolve(scheme, shapes)
+    let rtl = v.rtl()
+    let panel_w = measure_panel_width(mut v, items, spec, rm, ty, true)
+    let natural_h = estimate_panel_height(items, spec.variant, rm)
+    let vp = v.vp()
+    let bounds = resolve_overlay_bounds(
+        vp.w, vp.h, panel_w, natural_h, spec.offset_x, spec.offset_y, spec.max_height,
+    )
+    let (root_st, frame_st, mid_st, pad_top, pad_bottom, pad_left, pad_right) =
+        make_overlay_styles(mut v, spec, bounds, scheme, rtl)
+    let needs_scroll = bounds.max_height > 0.0 && natural_h > bounds.max_height + 0.5
+    let backdrop_catches_wheel = spec.dismiss_on_outside && needs_scroll
+
+    let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: root_st })
+    defer v.end(move sg)
+    bind_menu_keys_stateless(mut v, state, spec.dismiss_on_escape, on_event)
+
+    if spec.dismiss_on_outside {
+        let backdrop_st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear())
+            pad: ui.Insets.zero()
+            transition: .Inherit
+        })
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        if backdrop_catches_wheel {
+            let max_scroll = std.num.max<f32>(natural_h - bounds.max_height, 0.0)
+            let panel_h = bounds.max_height
+            let left_pad = VIEWPORT_MARGIN + (if !pad_left { bounds.offset_x } else { 0.0 })
+            let right_pad = VIEWPORT_MARGIN + (if !pad_right { bounds.offset_x } else { 0.0 })
+            let top_pad = VIEWPORT_MARGIN + (if !pad_top { bounds.offset_y } else { 0.0 })
+            let bottom_pad = VIEWPORT_MARGIN + (if !pad_bottom { bounds.offset_y } else { 0.0 })
+            let mask = ui.InputMask.of(.Down).with(.Up).with(.Wheel)
+            v.on_input_masked(mask) { move e =>
+                let px = if !pad_left { left_pad } else { e.rect.w - right_pad - panel_w }
+                let py = if !pad_top { top_pad } else { e.rect.h - bottom_pad - panel_h }
+                let in_panel = e.x >= px && e.x <= px + panel_w && e.y >= py && e.y <= py + panel_h
+                match e.kind {
+                    .Wheel { dx: _, dy, precise: _ } => {
+                        if in_panel && dy != 0.0 {
+                            .Send(on_event(.Scroll { dy, max_scroll }))
+                        } else {
+                            .Take
+                        }
+                    }
+                    .Down { button: .Left, .. } => .Take
+                    .Up { button: .Left } => {
+                        if !in_panel {
+                            .Send(on_event(.Dismiss))
+                        } else {
+                            .Take
+                        }
+                    }
+                    _ => .Pass
+                }
+            }
+        } else {
+            v.on_click(on_event(.Dismiss))
+        }
+        v.decorative()
+    }
+
+    let fg: ui.Group = v.open_col("frame", ui.Box { w: .Fill, h: .Fill, style: frame_st })
+    defer v.end(move fg)
+    if pad_top {
+        v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+    }
+    {
+        let mg: ui.Group = v.open_row("middle", ui.Box { w: .Fill, h: .Hug, style: mid_st })
+        defer v.end(move mg)
+        if pad_left {
+            v.spacer("left", .Fill, .Fixed { pt: 0.0 })
+        }
+        emit_panel_stateless(
+            mut v, "panel", state, items, spec, rm, shapes, panel_w, natural_h, bounds.max_height,
+            scheme, ty, true, !backdrop_catches_wheel, backdrop_catches_wheel, false, rtl, on_event,
+        )
+        if pad_right {
+            v.spacer("right", .Fill, .Fixed { pt: 0.0 })
+        }
+    }
+    if pad_bottom {
+        v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
+    }
+}
+
+/// Emits a full-viewport Material 3 Dropdown Menu overlay with clipped circular press ripples
+/// (`material.surface.Press` / `PressAction<MenuEvent>`), outside-click backdrop dismissal,
+/// `Escape` dismissal, `Up`/`Down`/`Home`/`End`/`Enter` keyboard navigation, RTL-aware
+/// `MenuPlacement`, viewport-clamped scrollable height, `fade_enter`/`fade_exit`/`enter_dy: -6.0`,
+/// two-layer `Level2` shadows, zero-sibling-occlusion inset focus anchors, and zero warm-frame
+/// heap allocations.
+///
+/// Emits 0 nodes immediately when `!state.open` or `items` is empty.
+pub fn press_dropdown_menu<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: MenuState,
+    items: [MenuItem],
+    spec: MenuStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<MenuEvent>) -> Msg,
+) needs { material.Theme } {
+    if !state.open || menu_scan_len(items) == 0u64 {
+        return
+    }
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let rm = spec.resolve(scheme, shapes)
+    let rtl = v.rtl()
+    let panel_w = measure_panel_width(mut v, items, spec, rm, ty, true)
+    let natural_h = estimate_panel_height(items, spec.variant, rm)
+    let vp = v.vp()
+    let bounds = resolve_overlay_bounds(
+        vp.w, vp.h, panel_w, natural_h, spec.offset_x, spec.offset_y, spec.max_height,
+    )
+    let (root_st, frame_st, mid_st, pad_top, pad_bottom, pad_left, pad_right) =
+        make_overlay_styles(mut v, spec, bounds, scheme, rtl)
+    let needs_scroll = bounds.max_height > 0.0 && natural_h > bounds.max_height + 0.5
+    let backdrop_catches_wheel = spec.dismiss_on_outside && needs_scroll
+
+    let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: root_st })
+    defer v.end(move sg)
+    bind_menu_keys_pressable(mut v, state, spec.dismiss_on_escape, on_action)
+
+    if spec.dismiss_on_outside {
+        let backdrop_st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear())
+            pad: ui.Insets.zero()
+            transition: .Inherit
+        })
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        if backdrop_catches_wheel {
+            let max_scroll = std.num.max<f32>(natural_h - bounds.max_height, 0.0)
+            let panel_h = bounds.max_height
+            let left_pad = VIEWPORT_MARGIN + (if !pad_left { bounds.offset_x } else { 0.0 })
+            let right_pad = VIEWPORT_MARGIN + (if !pad_right { bounds.offset_x } else { 0.0 })
+            let top_pad = VIEWPORT_MARGIN + (if !pad_top { bounds.offset_y } else { 0.0 })
+            let bottom_pad = VIEWPORT_MARGIN + (if !pad_bottom { bounds.offset_y } else { 0.0 })
+            let mask = ui.InputMask.of(.Down).with(.Up).with(.Wheel)
+            v.on_input_masked(mask) { move e =>
+                let px = if !pad_left { left_pad } else { e.rect.w - right_pad - panel_w }
+                let py = if !pad_top { top_pad } else { e.rect.h - bottom_pad - panel_h }
+                let in_panel = e.x >= px && e.x <= px + panel_w && e.y >= py && e.y <= py + panel_h
+                match e.kind {
+                    .Wheel { dx: _, dy, precise: _ } => {
+                        if in_panel && dy != 0.0 {
+                            .Send(on_action(.Activate(.Scroll { dy, max_scroll })))
+                        } else {
+                            .Take
+                        }
+                    }
+                    .Down { button: .Left, .. } => .Take
+                    .Up { button: .Left } => {
+                        if !in_panel {
+                            .Send(on_action(.Activate(.Dismiss)))
+                        } else {
+                            .Take
+                        }
+                    }
+                    _ => .Pass
+                }
+            }
+        } else {
+            v.on_click(on_action(.Activate(.Dismiss)))
+        }
+        v.decorative()
+    }
+
+    let fg: ui.Group = v.open_col("frame", ui.Box { w: .Fill, h: .Fill, style: frame_st })
+    defer v.end(move fg)
+    if pad_top {
+        v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+    }
+    {
+        let mg: ui.Group = v.open_row("middle", ui.Box { w: .Fill, h: .Hug, style: mid_st })
+        defer v.end(move mg)
+        if pad_left {
+            v.spacer("left", .Fill, .Fixed { pt: 0.0 })
+        }
+        emit_panel_pressable(
+            mut v, "panel", state, items, spec, rm, shapes, panel_w, natural_h, bounds.max_height,
+            scheme, ty, true, !backdrop_catches_wheel, backdrop_catches_wheel, false, rtl, press, on_action,
+        )
+        if pad_right {
+            v.spacer("right", .Fill, .Fixed { pt: 0.0 })
+        }
+    }
+    if pad_bottom {
+        v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
+    }
+}

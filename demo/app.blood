@@ -34,11 +34,12 @@ pub enum Page {
     Progress
     Selection
     Containment
+    Overlays
 }
 
 @budget(max_heap_allocs: 0)
-pub fn Page.all() -> [Page; 11] {
-    [.Home, .Color, .Typography, .MotionShapes, .Surfaces, .Icons, .Buttons, .Actions, .Progress, .Selection, .Containment]
+pub fn Page.all() -> [Page; 12] {
+    [.Home, .Color, .Typography, .MotionShapes, .Surfaces, .Icons, .Buttons, .Actions, .Progress, .Selection, .Containment, .Overlays]
 }
 
 /// Five primary destinations for the Compact bottom Navigation Bar per M3's 3–5 item rule
@@ -53,7 +54,7 @@ pub fn Page.bar_pages() -> [Page; 5] {
 pub fn Page.in_bar(p: Page) -> bool {
     match p {
         .Home | .Color | .Buttons | .Progress | .Selection => true
-        .Typography | .MotionShapes | .Surfaces | .Icons | .Actions | .Containment => false
+        .Typography | .MotionShapes | .Surfaces | .Icons | .Actions | .Containment | .Overlays => false
     }
 }
 
@@ -71,6 +72,7 @@ pub fn Page.label(p: Page) -> str {
         .Progress => "Progress"
         .Selection => "Selection"
         .Containment => "Containment & Chips"
+        .Overlays => "Overlays & Menus"
     }
 }
 
@@ -88,6 +90,7 @@ pub fn Page.short_label(p: Page) -> str {
         .Progress => "Progress"
         .Selection => "Select"
         .Containment => "Cards"
+        .Overlays => "Overlays"
     }
 }
 
@@ -107,6 +110,7 @@ pub fn Page.compact_title(p: Page) -> str {
         .Progress => "Progress"
         .Selection => "Selection"
         .Containment => "Cards"
+        .Overlays => "Overlays"
     }
 }
 
@@ -124,6 +128,7 @@ pub fn Page.key(p: Page) -> str {
         .Progress => "nav_progress"
         .Selection => "nav_selection"
         .Containment => "nav_containment"
+        .Overlays => "nav_overlays"
     }
 }
 
@@ -141,6 +146,7 @@ pub fn Page.wrap_key(p: Page) -> str {
         .Progress => "nav_progress_wrap"
         .Selection => "nav_selection_wrap"
         .Containment => "nav_containment_wrap"
+        .Overlays => "nav_overlays_wrap"
     }
 }
 
@@ -158,6 +164,7 @@ pub fn Page.page_key(p: Page) -> str {
         .Progress => "page_progress"
         .Selection => "page_selection"
         .Containment => "page_containment"
+        .Overlays => "page_overlays"
     }
 }
 
@@ -177,6 +184,7 @@ pub fn Page.body_key(p: Page) -> str {
         .Progress => "body_progress"
         .Selection => "body_selection"
         .Containment => "body_containment"
+        .Overlays => "body_overlays"
     }
 }
 
@@ -194,6 +202,7 @@ pub fn Page.icon(p: Page) -> material.icon.Icon {
         .Progress => .Motion
         .Selection => .Check
         .Containment => .Star
+        .Overlays => .Menu
     }
 }
 
@@ -263,6 +272,31 @@ pub enum Action {
     ToggleInputChip { index: u64 }
     DismissInputChip { index: u64 }
     RestoreInputChips
+    ShowSnackbar { kind: u64, now_ns: u64 }
+    SnackbarEv { ev: material.snackbar.SnackbarEvent }
+    SnackbarTick { gen: u64, id: u64 }
+    TogglePlainTip
+    DismissPlainTip
+    TogglePlainCaret
+    ToggleRichTip
+    DismissRichTip
+    RichTipAction
+    SetMenuVariant { variant: material.menu.MenuVariant }
+    OpenDropdownMenu
+    MenuEv { ev: material.menu.MenuEvent }
+    InlineMenuEv { ev: material.menu.MenuEvent }
+    OpenAlertDialog
+    ConfirmAlertDialog
+    DismissAlertDialog
+    OpenFullScreenDialog
+    SaveFullScreenDialog
+    DismissFullScreenDialog
+    OpenModalBottomSheet
+    DismissModalBottomSheet
+    ToggleStdBottomSheet
+    OpenModalSideSheet
+    DismissModalSideSheet
+    ToggleStdSideSheet
 }
 
 @derive(Copy, Eq)
@@ -458,6 +492,35 @@ pub struct Model {
     pub filter_chips: [bool; 3] = [true, false, true]
     pub input_selected: [bool; 3] = [true, false, false]
     pub input_visible: [bool; 3] = [true, true, true]
+    pub snackbar_host: material.snackbar.SnackbarHostState = material.snackbar.SnackbarHostState.new()
+    pub snackbar_start_ns: u64 = 0u64
+    pub snackbar_timer_gen: u64 = 0u64
+    pub snackbar_events: u64 = 0u64
+    pub snackbar_last_event: str = "Ready"
+    pub plain_tip_open: bool = false
+    pub plain_tip_caret: bool = true
+    pub plain_tip_has_anchor: bool = false
+    pub plain_tip_anchor_x: f32 = -1.0
+    pub plain_tip_anchor_y: f32 = -1.0
+    pub plain_tip_anchor_half_h: f32 = 20.0
+    pub rich_tip_open: bool = false
+    pub rich_tip_has_anchor: bool = false
+    pub rich_tip_anchor_x: f32 = -1.0
+    pub rich_tip_anchor_y: f32 = -1.0
+    pub rich_tip_anchor_half_h: f32 = 20.0
+    pub rich_tip_actions: u64 = 0u64
+    pub menu_variant: material.menu.MenuVariant = .ExpressiveVibrant
+    pub menu_state: material.menu.MenuState = material.menu.MenuState.new()
+    pub menu_selected: u32 = 1u32
+    pub menu_last_label: str = "Share"
+    pub alert_dialog_open: bool = false
+    pub fullscreen_dialog_open: bool = false
+    pub dialog_confirms: u64 = 0u64
+    pub dialog_last: str = "None"
+    pub modal_bottom_open: bool = false
+    pub std_bottom_detent: material.sheet.SheetDetent = .Peek
+    pub modal_side_open: bool = false
+    pub std_side_open: bool = true
     pub press: material.surface.Press = material.surface.Press {}
     pub scheme: material.color.ColorScheme = material.color.ColorScheme.from_seed(
         material.color.BASELINE_SEED,
@@ -505,6 +568,149 @@ pub fn Model.progress_elapsed_ms(s: Model, now_ns: u64) -> u64 {
     } else {
         s.progress_base_ms
     }
+}
+
+/// Active front snackbar entry ID (`0` when queue is empty).
+@budget(max_heap_allocs: 0)
+pub fn Model.snackbar_front_id(s: Model) -> u64 {
+    match s.snackbar_host.current_view() {
+        .Some(e) => e.id
+        .None => 0u64
+    }
+}
+
+/// Advances the active front snackbar by true monotonic wall-clock delta `(now_ns - snackbar_start_ns)`.
+/// Returns `true` when the front entry expires.
+pub fn Model.sync_snackbar_clock(mut s: Model, now_ns: u64) -> bool {
+    if !s.snackbar_host.has_active_timer() { return false }
+    if now_ns <= s.snackbar_start_ns { return false }
+    let dt_ms = (now_ns - s.snackbar_start_ns) / 1_000_000u64
+    if dt_ms == 0u64 { return false }
+    s.snackbar_start_ns += dt_ms * 1_000_000u64
+    let dt_u32: u32 = if dt_ms > 0xffffffffu64 { 0xffffffffu32 } else { dt_ms.to_u32() }
+    let expired = s.snackbar_host.tick_ms(dt_u32)
+    if expired {
+        s.snackbar_last_event = "Auto-dismissed"
+        s.snackbar_start_ns = now_ns
+    }
+    expired
+}
+
+/// Synchronizes root-overlay tooltip anchor coordinates from the live presented viewport
+/// rectangles of `btn_plain_tip` and `btn_rich_tip`, and auto-dismisses any open tooltip whose
+/// trigger has scrolled completely outside the visible `body_overlays` scroll viewport.
+/// Returns `true` when any anchor moved or a detached tooltip was auto-dismissed.
+pub fn Model.sync_tooltip_anchors(mut s: Model, shown: ui.engine.Shown) -> bool {
+    if !(s.page is .Overlays) || (!s.plain_tip_open && !s.rich_tip_open) {
+        return false
+    }
+    let body_id = ui.key("app")
+        .child("scaffold")
+        .child("shell")
+        .child("main")
+        .child("body_overlays")
+    let has_body = false
+    let br = ui.Rect.zero()
+    if shown.find(body_id) is .Some(bix) && bix < shown.presented.len() {
+        let cand = shown.presented[bix]
+        if cand.w > 0.0 && cand.h > 0.0 {
+            has_body = true
+            br = cand
+        }
+    }
+    let tip_ctrls = body_id
+        .child("page_overlays")
+        .child("tip_sec")
+        .child("tc")
+        .child("tip_ctrls")
+    let changed = false
+    if s.plain_tip_open {
+        let plain_ix: Option<u64> = match shown.find(tip_ctrls.child("btn_plain_tip")) {
+            .Some(ix) => .Some(ix)
+            .None => shown.find(tip_ctrls.child("tip_plain_r").child("btn_plain_tip"))
+        }
+        if plain_ix is .Some(ix) && ix < shown.presented.len() {
+            let r = shown.presented[ix]
+            if r.w > 0.0 && r.h > 0.0 {
+                let offscreen = has_body && (
+                    r.y + r.h <= br.y
+                        || r.y >= br.y + br.h
+                        || r.x + r.w <= br.x
+                        || r.x >= br.x + br.w
+                )
+                if offscreen {
+                    s.plain_tip_open = false
+                    s.plain_tip_has_anchor = false
+                    s.plain_tip_anchor_x = -1.0
+                    s.plain_tip_anchor_y = -1.0
+                    changed = true
+                } else {
+                    let nx = r.x + r.w * 0.5
+                    let ny = r.y + r.h * 0.5
+                    let nh = r.h * 0.5
+                    if !s.plain_tip_has_anchor
+                        || std.f32.abs(s.plain_tip_anchor_x - nx) > 0.5
+                        || std.f32.abs(s.plain_tip_anchor_y - ny) > 0.5
+                        || std.f32.abs(s.plain_tip_anchor_half_h - nh) > 0.5
+                    {
+                        s.plain_tip_has_anchor = true
+                        s.plain_tip_anchor_x = nx
+                        s.plain_tip_anchor_y = ny
+                        s.plain_tip_anchor_half_h = nh
+                        changed = true
+                    }
+                }
+            }
+        } else if has_body {
+            s.plain_tip_open = false
+            s.plain_tip_has_anchor = false
+            s.plain_tip_anchor_x = -1.0
+            s.plain_tip_anchor_y = -1.0
+            changed = true
+        }
+    }
+    if s.rich_tip_open {
+        if shown.find(tip_ctrls.child("btn_rich_tip")) is .Some(ix) && ix < shown.presented.len() {
+            let r = shown.presented[ix]
+            if r.w > 0.0 && r.h > 0.0 {
+                let offscreen = has_body && (
+                    r.y + r.h <= br.y
+                        || r.y >= br.y + br.h
+                        || r.x + r.w <= br.x
+                        || r.x >= br.x + br.w
+                )
+                if offscreen {
+                    s.rich_tip_open = false
+                    s.rich_tip_has_anchor = false
+                    s.rich_tip_anchor_x = -1.0
+                    s.rich_tip_anchor_y = -1.0
+                    changed = true
+                } else {
+                    let nx = r.x + r.w * 0.5
+                    let ny = r.y + r.h * 0.5
+                    let nh = r.h * 0.5
+                    if !s.rich_tip_has_anchor
+                        || std.f32.abs(s.rich_tip_anchor_x - nx) > 0.5
+                        || std.f32.abs(s.rich_tip_anchor_y - ny) > 0.5
+                        || std.f32.abs(s.rich_tip_anchor_half_h - nh) > 0.5
+                    {
+                        s.rich_tip_has_anchor = true
+                        s.rich_tip_anchor_x = nx
+                        s.rich_tip_anchor_y = ny
+                        s.rich_tip_anchor_half_h = nh
+                        changed = true
+                    }
+                }
+            }
+        } else if has_body {
+            s.rich_tip_open = false
+            s.rich_tip_has_anchor = false
+            s.rich_tip_anchor_x = -1.0
+            s.rich_tip_anchor_y = -1.0
+            changed = true
+        }
+    }
+    changed
 }
 
 /// Real-time linear indeterminate phase `[0.0, 1.0)` derived from `elapsed_ms` modulo
@@ -896,7 +1102,7 @@ priv fn draw_top_bar(
     let bar_h = s.density.adjust_height(if is_compact { 56.0 } else { 64.0 }, 48.0)
     let pad_x = material.layout.pane_margin(wc)
 
-    // Register global '1'..'9', '0', and 'c' page shortcuts (always mounted in the top bar so they work
+    // Register global '1'..'9', '0', 'c', and 'o' page shortcuts (always mounted in the top bar so they work
     // across all viewport sizes, including short 680x320 rails and Compact 320/390x728).
     v.key(.Char { ch: '1' }, ui.Mods {}, .Direct(.SetPage { page: .Home }))
     v.key(.Char { ch: '2' }, ui.Mods {}, .Direct(.SetPage { page: .Color }))
@@ -909,6 +1115,7 @@ priv fn draw_top_bar(
     v.key(.Char { ch: '9' }, ui.Mods {}, .Direct(.SetPage { page: .Progress }))
     v.key(.Char { ch: '0' }, ui.Mods {}, .Direct(.SetPage { page: .Selection }))
     v.key(.Char { ch: 'c' }, ui.Mods {}, .Direct(.SetPage { page: .Containment }))
+    v.key(.Char { ch: 'o' }, ui.Mods {}, .Direct(.SetPage { page: .Overlays }))
 
     let bar_st = v.style(ui.Style { bg: .Some(c.surface) })
     let div_st = v.style(ui.Style { bg: .Some(c.outline_variant) })
@@ -921,6 +1128,7 @@ priv fn draw_top_bar(
         match s.page {
             .Containment => "Containment"
             .Surfaces => "Surfaces"
+            .Overlays => "Overlays"
             _ => s.page.label()
         }
     } else {
@@ -1134,6 +1342,11 @@ priv fn draw_settings_pane(
                         material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Star), fill: true, min_touch_target: true },
                         s.press, wrap_interact, .OpenPageFromDrawer { page: .Containment },
                     )
+                    material.press_toggle_button(
+                        mut v, "mp_overlays", "Overlays", s.page is .Overlays,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Menu), fill: true, min_touch_target: true },
+                        s.press, wrap_interact, .OpenPageFromDrawer { page: .Overlays },
+                    )
                 }
             }
         }
@@ -1311,6 +1524,7 @@ priv fn draw_active_page(
         .Progress => draw_page_progress(s, content_wc, mut v)
         .Selection => draw_page_selection(s, content_wc, mut v)
         .Containment => draw_page_containment(s, content_wc, mut v)
+        .Overlays => draw_page_overlays(s, content_wc, mut v)
     }
 }
 
@@ -1349,20 +1563,33 @@ priv fn draw_themed(s: Model, mut v: ui.View<Msg>) needs { material.Theme } {
     let content_wc = material.layout.WidthClass.from_width(main_w)
     let page_st = v.style(ui.Style { fade_enter: true, enter_dy: 8.0 })
 
-    material.layout.scaffold_dismissible(
-        mut v,
-        "scaffold",
-        spec,
-        .Direct(.CloseSettings),
-        |mut v, nav_kind| draw_navigation(s, nav_kind, mut v),
-        |mut v| draw_top_bar(s, wc, main_w, mut v),
-        |mut v| {
-            v.col(s.page.page_key(), ui.Box { w: .Fill, max_w: 1120.0, gap, style: page_st }) { mut v =>
-                draw_active_page(s, wc, content_wc, mut v)
-            }
-        },
-        |mut v| draw_settings_pane(s, wc, mut v),
-    )
+    let bar_h = s.density.adjust_height(if wc is .Compact { 56.0 } else { 64.0 }, 48.0)
+    let tip_safe = ui.Insets {
+        left: if s.rtl { docked_w + 12.0 } else { nav_w + nav_div_w + 12.0 }
+        right: if s.rtl { nav_w + nav_div_w + 12.0 } else { docked_w + 12.0 }
+        top: bar_h + 4.0
+        bottom: (if wc is .Compact { material.layout.NAV_BAR_HEIGHT } else { 0.0 }) + 6.0
+        specified: true
+    }
+
+    v.stack("app", ui.Box.fill()) { mut v =>
+        material.layout.scaffold_dismissible(
+            mut v,
+            "scaffold",
+            spec,
+            .Direct(.CloseSettings),
+            |mut v, nav_kind| draw_navigation(s, nav_kind, mut v),
+            |mut v| draw_top_bar(s, wc, main_w, mut v),
+            |mut v| {
+                v.col(s.page.page_key(), ui.Box { w: .Fill, max_w: 1120.0, gap, style: page_st }) { mut v =>
+                    draw_active_page(s, wc, content_wc, mut v)
+                }
+            },
+            |mut v| draw_settings_pane(s, wc, mut v),
+        )
+
+        draw_root_overlays(s, wc, tip_safe, mut v)
+    }
 }
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
@@ -1388,6 +1615,16 @@ priv fn apply_action(mut s: Model, action: Action, mut cmds: ui.Cmds<Msg>) {
                 }
                 s.progress_timer_gen += 1u64
             }
+            if !(page is .Overlays) {
+                s.plain_tip_open = false
+                s.plain_tip_has_anchor = false
+                s.plain_tip_anchor_x = -1.0
+                s.plain_tip_anchor_y = -1.0
+                s.rich_tip_open = false
+                s.rich_tip_has_anchor = false
+                s.rich_tip_anchor_x = -1.0
+                s.rich_tip_anchor_y = -1.0
+            }
         }
         .OpenPageFromDrawer { page } => {
             s.page = page
@@ -1397,6 +1634,16 @@ priv fn apply_action(mut s: Model, action: Action, mut cmds: ui.Cmds<Msg>) {
                     s.progress_animating = false
                 }
                 s.progress_timer_gen += 1u64
+            }
+            if !(page is .Overlays) {
+                s.plain_tip_open = false
+                s.plain_tip_has_anchor = false
+                s.plain_tip_anchor_x = -1.0
+                s.plain_tip_anchor_y = -1.0
+                s.rich_tip_open = false
+                s.rich_tip_has_anchor = false
+                s.rich_tip_anchor_x = -1.0
+                s.rich_tip_anchor_y = -1.0
             }
         }
         .ToggleSettings => {
@@ -1624,6 +1871,193 @@ priv fn apply_action(mut s: Model, action: Action, mut cmds: ui.Cmds<Msg>) {
             s.input_visible[0] = true
             s.input_visible[1] = true
             s.input_visible[2] = true
+        }
+        .ShowSnackbar { kind, now_ns } => {
+            let eff_ns = std.num.max<u64>(now_ns, std.num.max<u64>(s.press.down_ns, s.press.release_ns))
+            let prev_front = s.snackbar_front_id()
+            match kind {
+                0u64 => {
+                    let _ = s.snackbar_host.show("Theme tokens synced", "", false, .Short)
+                    s.snackbar_last_event = "Shown Short (4s)"
+                }
+                1u64 => {
+                    let _ = s.snackbar_host.show("Wasm showcase bundle ready", "", false, .Long)
+                    s.snackbar_last_event = "Shown Long (10s)"
+                }
+                2u64 => {
+                    let _ = s.snackbar_host.show("Preset updated", "Undo", true, .Short)
+                    s.snackbar_last_event = "Shown with Undo"
+                }
+                3u64 => {
+                    let _ = s.snackbar_host.show_request(material.snackbar.SnackbarRequest {
+                        message: "Dynamic palette updated"
+                        supporting_line: "Tap Close to dismiss."
+                        with_dismiss_action: true
+                        duration: .Long
+                    })
+                    s.snackbar_last_event = "Shown Two-line"
+                }
+                _ => {
+                    let _ = s.snackbar_host.show("Queued item 1 of 2", "", true, .Short)
+                    let _ = s.snackbar_host.show("Queued item 2 of 2", "Undo", true, .Short)
+                    s.snackbar_last_event = "Enqueued 2 items"
+                }
+            }
+            let next_front = s.snackbar_front_id()
+            if next_front != prev_front && next_front != 0u64 {
+                if s.snackbar_host.remaining_ms() is .Some(rem_ms) {
+                    s.snackbar_start_ns = eff_ns
+                    s.snackbar_timer_gen += 1u64
+                    cmds.after(
+                        std.time.millis(std.num.max<i64>(rem_ms.to_i64(), 1i64)),
+                        .Direct(.SnackbarTick { gen: s.snackbar_timer_gen, id: next_front }),
+                    )
+                }
+            }
+        }
+        .SnackbarEv { ev } => {
+            s.snackbar_events += 1u64
+            match ev {
+                .Action { id, .. } => {
+                    let _ = s.snackbar_host.dismiss(id)
+                    s.snackbar_last_event = "Undo clicked"
+                }
+                .Dismiss { id, .. } => {
+                    let _ = s.snackbar_host.dismiss(id)
+                    s.snackbar_last_event = "Dismissed"
+                }
+            }
+            s.snackbar_timer_gen += 1u64
+            if s.snackbar_host.remaining_ms() is .Some(rem_ms) {
+                s.snackbar_start_ns = std.num.max<u64>(s.snackbar_start_ns, std.num.max<u64>(s.press.down_ns, s.press.release_ns))
+                cmds.after(
+                    std.time.millis(std.num.max<i64>(rem_ms.to_i64(), 1i64)),
+                    .Direct(.SnackbarTick { gen: s.snackbar_timer_gen, id: s.snackbar_front_id() }),
+                )
+            } else {
+                s.snackbar_start_ns = 0u64
+            }
+        }
+        .SnackbarTick { gen, id } => {
+            if gen == s.snackbar_timer_gen {
+                if id != 0u64 && id == s.snackbar_front_id() {
+                    if s.snackbar_host.remaining_ms() is .Some(rem_ms) {
+                        let expired = s.snackbar_host.tick_ms(rem_ms)
+                        if expired {
+                            s.snackbar_last_event = "Auto-dismissed"
+                            s.snackbar_start_ns = s.snackbar_start_ns.saturating_add(rem_ms.to_u64() * 1_000_000u64)
+                        }
+                    }
+                }
+                s.snackbar_timer_gen += 1u64
+                if s.snackbar_host.remaining_ms() is .Some(next_ms) {
+                    cmds.after(
+                        std.time.millis(std.num.max<i64>(next_ms.to_i64(), 1i64)),
+                        .Direct(.SnackbarTick { gen: s.snackbar_timer_gen, id: s.snackbar_front_id() }),
+                    )
+                } else {
+                    s.snackbar_start_ns = 0u64
+                }
+            }
+        }
+        .TogglePlainTip => {
+            s.plain_tip_open = !s.plain_tip_open
+            if !s.plain_tip_open {
+                s.plain_tip_has_anchor = false
+                s.plain_tip_anchor_x = -1.0
+                s.plain_tip_anchor_y = -1.0
+            }
+        }
+        .DismissPlainTip => {
+            s.plain_tip_open = false
+            s.plain_tip_has_anchor = false
+            s.plain_tip_anchor_x = -1.0
+            s.plain_tip_anchor_y = -1.0
+        }
+        .TogglePlainCaret => {
+            s.plain_tip_caret = !s.plain_tip_caret
+        }
+        .ToggleRichTip => {
+            s.rich_tip_open = !s.rich_tip_open
+            if !s.rich_tip_open {
+                s.rich_tip_has_anchor = false
+                s.rich_tip_anchor_x = -1.0
+                s.rich_tip_anchor_y = -1.0
+            }
+        }
+        .DismissRichTip => {
+            s.rich_tip_open = false
+            s.rich_tip_has_anchor = false
+            s.rich_tip_anchor_x = -1.0
+            s.rich_tip_anchor_y = -1.0
+        }
+        .RichTipAction => {
+            s.rich_tip_actions += 1u64
+            s.rich_tip_open = false
+            s.rich_tip_has_anchor = false
+            s.rich_tip_anchor_x = -1.0
+            s.rich_tip_anchor_y = -1.0
+        }
+        .SetMenuVariant { variant } => {
+            s.menu_variant = variant
+        }
+        .OpenDropdownMenu => {
+            s.menu_state.set_open(true)
+        }
+        .MenuEv { ev } => {
+            let items = overlay_menu_items(s.menu_selected)
+            if s.menu_state.apply(ev, items) is .Some(ix) {
+                s.menu_selected = ix
+                s.menu_last_label = overlay_menu_label(ix)
+            }
+        }
+        .InlineMenuEv { ev } => {
+            if ev is .Select { index } {
+                s.menu_selected = index
+                s.menu_last_label = overlay_menu_label(index)
+            }
+        }
+        .OpenAlertDialog => {
+            s.alert_dialog_open = true
+        }
+        .ConfirmAlertDialog => {
+            s.alert_dialog_open = false
+            s.dialog_confirms += 1u64
+            s.dialog_last = "Alert applied"
+        }
+        .DismissAlertDialog => {
+            s.alert_dialog_open = false
+            s.dialog_last = "Alert dismissed"
+        }
+        .OpenFullScreenDialog => {
+            s.fullscreen_dialog_open = true
+        }
+        .SaveFullScreenDialog => {
+            s.fullscreen_dialog_open = false
+            s.dialog_confirms += 1u64
+            s.dialog_last = "Preset saved"
+        }
+        .DismissFullScreenDialog => {
+            s.fullscreen_dialog_open = false
+            s.dialog_last = "Full-screen closed"
+        }
+        .OpenModalBottomSheet => {
+            s.modal_bottom_open = true
+        }
+        .DismissModalBottomSheet => {
+            s.modal_bottom_open = false
+        }
+        .ToggleStdBottomSheet => {
+            s.std_bottom_detent = if s.std_bottom_detent is .Peek { .Expanded } else { .Peek }
+        }
+        .OpenModalSideSheet => {
+            s.modal_side_open = true
+        }
+        .DismissModalSideSheet => {
+            s.modal_side_open = false
+        }
+        .ToggleStdSideSheet => {
+            s.std_side_open = !s.std_side_open
         }
     }
 }

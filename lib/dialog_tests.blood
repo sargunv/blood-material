@@ -1,0 +1,925 @@
+namespace material.dialog_tests
+
+@derive(Copy, Eq)
+enum Action {
+    BgTap
+    Confirm
+    Dismiss
+    Save
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    BgTap
+    Confirm
+    Dismiss
+    Save
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+@derive(Copy, Eq)
+enum DialogMode {
+    Closed
+    Basic
+    Alert
+    AlertWithIcon
+    AlertCustomBody
+    PressAlert
+    PressAlertCustomBody
+    FullScreen
+    PressFullScreen
+}
+
+struct Harness {
+    mode: DialogMode = .Closed
+    dark: bool = true
+    rtl: bool = false
+    dismiss_on_scrim: bool = true
+    dismiss_on_escape: bool = true
+    bg_taps: u64 = 0u64
+    confirms: u64 = 0u64
+    dismisses: u64 = 0u64
+    saves: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, f32, f32, f32, f32) {
+    let n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if n == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if n == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            n += 1u64
+        }
+    }
+    (n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+priv fn assert_focus_ring_emitted(quads: [ui.engine.QuadInst], target_r: ui.Rect, vw: f32, vh: f32) {
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            assert r[0u64] <= target_r.x + 1.0 && r[1u64] <= target_r.y + 1.0
+            assert r[0u64] + r[2u64] >= target_r.x + target_r.w - 1.0
+            assert r[1u64] + r[3u64] >= target_r.y + target_r.h - 1.0
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+priv fn has_pane_title_mark(decl: ui.engine.Decl, target_id: ui.Id, expected: str) -> bool {
+    let target_node: Option<u32> = .None
+    for i in 0u64..decl.len() {
+        if decl.id[i] == target_id {
+            target_node = .Some(i.to_u32())
+            break
+        }
+    }
+    let .Some(node_ix) = target_node else { return false }
+    for mk in decl.marks {
+        if mk.node == node_ix && mk.extra == ui.engine.MARK_PANE_TITLE {
+            let start = mk.value_at.to_u64()
+            let end = start + mk.value_len.to_u64()
+            if end <= decl.bytes.len() && mk.value_len.to_u64() == expected.len() {
+                let slice = decl.bytes.view_of()[start..end]
+                let eq = true
+                for k in 0u64..expected.len() {
+                    if slice[k] != expected.byte(k) {
+                        eq = false
+                        break
+                    }
+                }
+                if eq { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        direction: dir
+        transition: .Inherit
+    })
+    let props = material.dialog.DialogProperties {
+        dismiss_on_escape: s.dismiss_on_escape
+        dismiss_on_scrim: s.dismiss_on_scrim
+    }
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.col("bg_content", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+            material.button(
+                mut v, "bg_btn", "Background",
+                material.ButtonStyle { variant: .Filled, size: .Small },
+                .BgTap,
+            )
+        }
+
+        match s.mode {
+            .Closed => {
+                material.dialog.basic_dialog(
+                    mut v, "dlg", false,
+                    material.dialog.BasicDialogSpec {},
+                    .Dismiss,
+                ) { mut _v, move _fg => }
+                material.dialog.alert_dialog(
+                    mut v, "adlg", false,
+                    material.dialog.AlertDialogSpec { title: "Hidden" },
+                    .Confirm, .Dismiss,
+                )
+                material.dialog.press_alert_dialog(
+                    mut v, "padlg", false,
+                    material.dialog.AlertDialogSpec { title: "Hidden" },
+                    s.press, wrap_interact, .Confirm, .Dismiss,
+                )
+                material.dialog.full_screen_dialog(
+                    mut v, "fsdlg", false,
+                    material.dialog.FullScreenDialogSpec { title: "Hidden" },
+                    .Save, .Dismiss,
+                ) { mut _v, move _fg => }
+                material.dialog.press_full_screen_dialog(
+                    mut v, "pfsdlg", false,
+                    material.dialog.FullScreenDialogSpec { title: "Hidden" },
+                    s.press, wrap_interact, .Save, .Dismiss,
+                ) { mut _v, move _fg => }
+            }
+            .Basic => {
+                material.dialog.basic_dialog(
+                    mut v, "dlg", true,
+                    material.dialog.BasicDialogSpec {
+                        pane_title: "Basic Surface"
+                        properties: props
+                    },
+                    .Dismiss,
+                ) { mut v, move fg =>
+                    let st = v.style(ty.get(.BodyMedium).apply(ui.Style {
+                        color: .Some(fg)
+                        transition: .Inherit
+                    }))
+                    v.text_box("msg", "Custom basic dialog body", .Fill, .Hug, st)
+                }
+            }
+            .Alert => {
+                material.dialog.alert_dialog(
+                    mut v, "dlg", true,
+                    material.dialog.AlertDialogSpec {
+                        title: "Discard draft?"
+                        supporting_text: "Unsaved changes to this workspace note will be permanently discarded."
+                        confirm_label: "Discard"
+                        dismiss_label: "Cancel"
+                        properties: props
+                    },
+                    .Confirm,
+                    .Dismiss,
+                )
+            }
+            .AlertWithIcon => {
+                material.dialog.alert_dialog(
+                    mut v, "dlg", true,
+                    material.dialog.AlertDialogSpec {
+                        icon: .Some(.Info)
+                        title: "Reset settings?"
+                        supporting_text: "This restores default Material 3 Expressive theme tokens across all pages."
+                        confirm_label: "Reset"
+                        dismiss_label: "Cancel"
+                        properties: props
+                    },
+                    .Confirm,
+                    .Dismiss,
+                )
+            }
+            .AlertCustomBody => {
+                material.dialog.alert_dialog_with(
+                    mut v, "dlg", true,
+                    material.dialog.AlertDialogSpec {
+                        title: "Sync details"
+                        supporting_text: "Primary summary line."
+                        confirm_label: "Apply"
+                        dismiss_label: "Cancel"
+                        properties: props
+                    },
+                    .Confirm,
+                    .Dismiss,
+                ) { mut v, move body_fg =>
+                    let st = v.style(ty.get(.BodyMedium).apply(ui.Style {
+                        color: .Some(body_fg)
+                        transition: .Inherit
+                    }))
+                    v.text_box("extra", "Secondary custom content line.", .Fill, .Hug, st)
+                }
+            }
+            .PressAlert => {
+                material.dialog.press_alert_dialog(
+                    mut v, "dlg", true,
+                    material.dialog.AlertDialogSpec {
+                        icon: .Some(.Sparkles)
+                        title: "Enable expressive motion?"
+                        supporting_text: "Spring physics will animate dialog actions and buttons across the showcase."
+                        confirm_label: "Enable"
+                        dismiss_label: "Cancel"
+                        properties: props
+                    },
+                    s.press,
+                    wrap_interact,
+                    .Confirm,
+                    .Dismiss,
+                )
+            }
+            .PressAlertCustomBody => {
+                material.dialog.press_alert_dialog_with(
+                    mut v, "dlg", true,
+                    material.dialog.AlertDialogSpec {
+                        title: "Custom press alert"
+                        supporting_text: "Intro line."
+                        confirm_label: "Save"
+                        dismiss_label: "Cancel"
+                        properties: props
+                    },
+                    s.press,
+                    wrap_interact,
+                    .Confirm,
+                    .Dismiss,
+                ) { mut v, move body_fg =>
+                    let st = v.style(ty.get(.BodyMedium).apply(ui.Style {
+                        color: .Some(body_fg)
+                        transition: .Inherit
+                    }))
+                    v.text_box("custom_row", "Custom body item", .Fill, .Hug, st)
+                }
+            }
+            .FullScreen => {
+                material.dialog.full_screen_dialog(
+                    mut v, "dlg", true,
+                    material.dialog.FullScreenDialogSpec {
+                        title: "New event"
+                        action_label: "Save"
+                        dismiss_on_escape: s.dismiss_on_escape
+                    },
+                    .Save,
+                    .Dismiss,
+                ) { mut v, move fg =>
+                    let st = v.style(ty.get(.BodyLarge).apply(ui.Style {
+                        color: .Some(fg)
+                        transition: .Inherit
+                    }))
+                    v.text_box("line1", "Full-screen dialog scrollable body content.", .Fill, .Hug, st)
+                    v.text_box("line2", "Second paragraph for layout verification.", .Fill, .Hug, st)
+                }
+            }
+            .PressFullScreen => {
+                material.dialog.press_full_screen_dialog(
+                    mut v, "dlg", true,
+                    material.dialog.FullScreenDialogSpec {
+                        title: "Edit profile"
+                        action_label: "Save"
+                        dismiss_on_escape: s.dismiss_on_escape
+                    },
+                    s.press,
+                    wrap_interact,
+                    .Save,
+                    .Dismiss,
+                ) { mut v, move fg =>
+                    let st = v.style(ty.get(.BodyLarge).apply(ui.Style {
+                        color: .Some(fg)
+                        transition: .Inherit
+                    }))
+                    v.text_box("line1", "Pressable full-screen dialog body.", .Fill, .Hug, st)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .BgTap => { s.bg_taps += 1u64 }
+        .Confirm => {
+            s.confirms += 1u64
+            s.mode = .Closed
+        }
+        .Dismiss => {
+            s.dismisses += 1u64
+            s.mode = .Closed
+        }
+        .Save => {
+            s.saves += 1u64
+            s.mode = .Closed
+        }
+        .Interact(ev) => {
+            let .Some(act) = s.press.route(move ev) else { return move cmds }
+            match act {
+                .BgTap => { s.bg_taps += 1u64 }
+                .Confirm => {
+                    s.confirms += 1u64
+                    s.mode = .Closed
+                }
+                .Dismiss => {
+                    s.dismisses += 1u64
+                    s.mode = .Closed
+                }
+                .Save => {
+                    s.saves += 1u64
+                    s.mode = .Closed
+                }
+            }
+        }
+    }
+    move cmds
+}
+
+priv fn draw_baseline_only(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), direction: .LeftToRight, transition: .Inherit })
+        v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            v.col("bg_content", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+                material.button(
+                    mut v, "bg_btn", "Background",
+                    material.ButtonStyle { variant: .Filled, size: .Small },
+                    .BgTap,
+                )
+            }
+        }
+    }
+}
+
+test "Copy structs are <= 64 B and pure token/bounds helpers allocate zero heap memory" {
+    assert std.mem.size_of<material.dialog.DialogBounds>() <= 64u64
+    assert std.mem.size_of<material.dialog.DialogProperties>() <= 64u64
+
+    let shapes = material.shape.Shapes.baseline()
+    let zero: f32 = 0.0
+    let nan = zero / zero
+
+    let before = std.perf.heap_allocs()
+
+    // Width bounds across desktop, tablet, phone, narrow 320px, and degenerate widths.
+    let b1280 = material.dialog.resolve_width_bounds(1280.0)
+    assert b1280.min_w == 280.0 && b1280.max_w == 560.0
+
+    let b608 = material.dialog.resolve_width_bounds(608.0)
+    assert b608.min_w == 280.0 && b608.max_w == 560.0
+
+    let b390 = material.dialog.resolve_width_bounds(390.0)
+    assert b390.min_w == 280.0 && b390.max_w == 342.0
+
+    let b320 = material.dialog.resolve_width_bounds(320.0)
+    assert b320.min_w == 272.0 && b320.max_w == 272.0
+
+    let b0 = material.dialog.resolve_width_bounds(0.0)
+    assert b0.min_w == 280.0 && b0.max_w == 560.0
+
+    let bnan = material.dialog.resolve_width_bounds(nan)
+    assert bnan.min_w == 280.0 && bnan.max_w == 560.0
+
+    // Exact Compose material3:1.4.0 tokens in Dark & Light.
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let at = material.dialog.resolve_alert_tokens(sc, shapes)
+        assert at.scrim == sc.scrim.with_alpha(0.32)
+        assert at.container == sc.surface_container_high
+        assert at.icon == sc.secondary
+        assert at.headline == sc.on_surface
+        assert at.supporting_text == sc.on_surface_variant
+        assert at.action == sc.primary
+        assert at.shape == shapes.extra_large
+        assert at.elevation == .Level3
+        assert at.shadows == material.surface.Shadow.pair_for_level(.Level3, dark)
+
+        let ft = material.dialog.resolve_full_screen_tokens(sc, shapes)
+        assert ft.container == sc.surface
+        assert ft.headline == sc.on_surface
+        assert ft.close_icon == sc.on_surface
+        assert ft.action == sc.primary
+        assert ft.divider == sc.outline_variant
+        assert ft.shape == shapes.none
+    }
+
+    let after = std.perf.heap_allocs()
+    assert after == before
+}
+
+test "closed dialogs emit zero nodes" {
+    let s = Harness { mode: .Closed }
+    let w_closed = ui.Scene.open<Msg>(256, 800.0, 600.0)
+    let sh1 = ui.FakeShell {}
+    let _ = w_closed.step_with(s, mut sh1, ui.OutlineText {}, draw_harness)
+
+    let w_base = ui.Scene.open<Msg>(256, 800.0, 600.0)
+    let sh2 = ui.FakeShell {}
+    let _ = w_base.step_with(s, mut sh2, ui.OutlineText {}, draw_baseline_only)
+
+    assert w_closed.slab.shown.id.len() == w_base.slab.shown.id.len()
+    assert w_closed.slab.shown.find(ui.key("root").child("dlg")) is .None
+    assert w_closed.slab.shown.find(ui.key("root").child("adlg")) is .None
+    assert w_closed.slab.shown.find(ui.key("root").child("padlg")) is .None
+    assert w_closed.slab.shown.find(ui.key("root").child("fsdlg")) is .None
+    assert w_closed.slab.shown.find(ui.key("root").child("pfsdlg")) is .None
+}
+
+test "Basic Alert Dialog matches exact Dark and Light tokens, Level3 two-layer shadow quads, Role.Dialog, pane title, and heading" {
+    for dark in [true, false] {
+        let s = Harness { mode: .AlertWithIcon, dark }
+        let w = ui.Scene.open<Msg>(512, 840.0, 700.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 840.0, 700.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+
+        let dlg_id = ui.key("root").child("dlg")
+        let surf_id = dlg_id.child("center").child("surface")
+        let face_id = surf_id.child("face")
+        let icon_id = face_id.child("icon_row").child("icon")
+        let title_id = face_id.child("title_wrap").child("title")
+        let sup_id = face_id.child("body").child("supporting")
+
+        // Scrim style: scheme.scrim @ 0.32, overlay + blocks_input + fade_enter + fade_exit + Inherit.
+        let .Some(scrim_ix) = w.slab.shown.find(dlg_id) else { assert false; return }
+        let scrim_st = w.slab.shown.style[scrim_ix]
+        assert scrim_st.overlay && scrim_st.blocks_input
+        assert scrim_st.fade_enter && scrim_st.fade_exit
+        assert scrim_st.transition is .Inherit
+        assert scrim_st.bg == .Some(sc.scrim.with_alpha(0.32))
+
+        // Outer ambient shadow layer & inner face layer: BOTH overlay + blocks_input + 28 pt radius + Level3 shadows.
+        let .Some(surf_ix) = w.slab.shown.find(surf_id) else { assert false; return }
+        let .Some(face_ix) = w.slab.shown.find(face_id) else { assert false; return }
+        let surf_st = w.slab.shown.style[surf_ix]
+        let face_st = w.slab.shown.style[face_ix]
+        let p3 = material.surface.Shadow.pair_for_level(.Level3, dark)
+
+        assert surf_st.overlay && surf_st.blocks_input
+        assert surf_st.bg is .None
+        assert surf_st.radius == 28.0
+        assert surf_st.shadow_blur == p3.ambient.blur && surf_st.shadow_alpha == p3.ambient.alpha
+        assert surf_st.transition is .Inherit
+
+        assert face_st.overlay && face_st.blocks_input
+        assert face_st.bg == .Some(sc.surface_container_high)
+        assert face_st.radius == 28.0
+        assert face_st.clip_children
+        assert face_st.shadow_blur == p3.key.blur && face_st.shadow_alpha == p3.key.alpha
+        assert face_st.transition is .Inherit
+
+        // Exactly 2 Level3 shadow quads emitted in the framebuffer.
+        let (n_sh, ab, aa, kb, ka) = count_shadow_quads(sh.core.fb.quads.view_of())
+        assert n_sh == 2u64
+        assert std.f32.abs(ab - p3.ambient.blur) < 0.05
+        assert std.f32.abs(aa - p3.ambient.alpha) < 0.01
+        assert std.f32.abs(kb - p3.key.blur) < 0.05
+        assert std.f32.abs(ka - p3.key.alpha) < 0.01
+
+        // Icon: 24x24 centered horizontally.
+        let .Some(icon_r) = rect_of(w.slab.shown, icon_id) else { assert false; return }
+        let .Some(face_r) = rect_of(w.slab.shown, face_id) else { assert false; return }
+        assert std.f32.abs(icon_r.w - 24.0) < 0.05 && std.f32.abs(icon_r.h - 24.0) < 0.05
+        let face_cx = face_r.x + face_r.w * 0.5
+        let icon_cx = icon_r.x + icon_r.w * 0.5
+        assert std.f32.abs(face_cx - icon_cx) < 1.0
+        assert face_r.w >= 280.0 && face_r.w <= 560.0
+
+        // Title: HeadlineSmall, on_surface, centered when icon is present, Role.Heading.
+        let .Some(title_ix) = w.slab.shown.find(title_id) else { assert false; return }
+        assert w.slab.shown.style[title_ix].color == .Some(sc.on_surface)
+        assert w.slab.shown.style[title_ix].font.size_pt == 24.0
+        assert w.slab.shown.style[title_ix].text_align == .Some(.Center)
+        assert w.slab.shown.style[title_ix].transition is .Inherit
+        let .Some(title_sem) = w.a11y.node(title_id) else { assert false; return }
+        assert title_sem.role is .Heading
+
+        // Supporting text: BodyMedium, on_surface_variant.
+        let .Some(sup_ix) = w.slab.shown.find(sup_id) else { assert false; return }
+        assert w.slab.shown.style[sup_ix].color == .Some(sc.on_surface_variant)
+        assert w.slab.shown.style[sup_ix].font.size_pt == 14.0
+        assert w.slab.shown.style[sup_ix].transition is .Inherit
+
+        // Dialog accessibility: Role.Dialog + pane title mark.
+        let .Some(face_sem) = w.a11y.node(face_id) else { assert false; return }
+        assert face_sem.role is .Dialog
+        assert has_pane_title_mark(w.slab.v.decl, face_id, "Reset settings?")
+    }
+
+    // Without icon, title is left-aligned (start-aligned).
+    let s_no_icon = Harness { mode: .Alert, dark: true }
+    let w_ni = ui.Scene.open<Msg>(512, 840.0, 700.0)
+    w_ni.prefer(.Instant)
+    let sh_ni = ui.FakeShell {}
+    let _ = w_ni.step_with(s_no_icon, mut sh_ni, ui.OutlineText {}, draw_harness)
+    let title_ni = ui.key("root").child("dlg").child("center").child("surface").child("face").child("title_wrap").child("title")
+    let .Some(tni_ix) = w_ni.slab.shown.find(title_ni) else { assert false; return }
+    assert w_ni.slab.shown.style[tni_ix].text_align == .Some(.Left)
+}
+
+test "scrim click blocks background and dismisses, dialog interior does not dismiss, Escape dismisses, and DialogProperties opt-outs work" {
+    let s = Harness { mode: .Alert }
+    let w = ui.Scene.open<Msg>(512, 840.0, 700.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let bg_btn_id = ui.key("root").child("bg_content").child("bg_btn")
+    let face_id = ui.key("root").child("dlg").child("center").child("surface").child("face")
+    let .Some(bg_r) = rect_of(w.slab.shown, bg_btn_id) else { assert false; return }
+    let .Some(face_r) = rect_of(w.slab.shown, face_id) else { assert false; return }
+
+    // 1. Clicking inside the dialog face (near top-left padding) does NOT dismiss via scrim.
+    w.input_with(mut s, .Down { x: face_r.x + 12.0, y: face_r.y + 12.0 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: face_r.x + 12.0, y: face_r.y + 12.0 }, draw_harness, on_harness)
+    assert s.mode == .Alert && s.dismisses == 0u64 && s.bg_taps == 0u64
+
+    // 2. Clicking directly over the covered background button hits the scrim (dismisses dialog) and BLOCKS bg_btn!
+    let bx = bg_r.x + bg_r.w * 0.5
+    let by = bg_r.y + bg_r.h * 0.5
+    w.input_with(mut s, .Down { x: bx, y: by }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: bx, y: by }, draw_harness, on_harness)
+    assert s.mode == .Closed && s.dismisses == 1u64 && s.bg_taps == 0u64
+
+    // 3. Reopen and press Escape -> dismisses!
+    s.mode = .Alert
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_harness, on_harness)
+    assert s.mode == .Closed && s.dismisses == 2u64
+
+    // 4. With dismiss_on_scrim: false & dismiss_on_escape: false, neither dismisses AND background remains blocked.
+    s.mode = .Alert
+    s.dismiss_on_scrim = false
+    s.dismiss_on_escape = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Down { x: bx, y: by }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: bx, y: by }, draw_harness, on_harness)
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_harness, on_harness)
+    assert s.mode == .Alert && s.dismisses == 2u64 && s.bg_taps == 0u64
+
+    // 5. press_alert_dialog_with reuses open_dialog_shell (scrim is NOT a focusable a11y button),
+    // blocks interior clicks from dismissing, dismisses on scrim, passes strict lint, and renders custom body.
+    s.mode = .PressAlertCustomBody
+    s.dismiss_on_scrim = true
+    s.dismiss_on_escape = true
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let p_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 840.0, 700.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert p_findings.len() == 0u64
+    let dlg_id = ui.key("root").child("dlg")
+    let .Some(dlg_sem) = w.a11y.node(dlg_id) else { assert false; return }
+    assert dlg_sem.role is .Group
+    assert w.a11y.node(dlg_id.child("backdrop")) is .None
+    assert w.slab.shown.find(dlg_id.child("backdrop")) is .Some(_)
+    assert w.slab.shown.find(face_id.child("body").child("custom_row")) is .Some(_)
+    let .Some(pface_r) = rect_of(w.slab.shown, face_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: pface_r.x + 12.0, y: pface_r.y + 12.0 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: pface_r.x + 12.0, y: pface_r.y + 12.0 }, draw_harness, on_harness)
+    assert s.mode == .PressAlertCustomBody && s.dismisses == 2u64
+    w.input_with(mut s, .Down { x: bx, y: by }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: bx, y: by }, draw_harness, on_harness)
+    assert s.mode == .Closed && s.dismisses == 3u64 && s.bg_taps == 0u64
+}
+
+test "Alert Dialog action buttons fire confirm/dismiss, align end in LTR/RTL, support press ripples, custom body, and emit unclipped focus rings" {
+    for dark in [true, false] {
+        let s = Harness { mode: .PressAlert, dark }
+        let w = ui.Scene.open<Msg>(512, 840.0, 700.0)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let face_id = ui.key("root").child("dlg").child("center").child("surface").child("face")
+        let actions_id = face_id.child("actions")
+        let dismiss_id = actions_id.child("dismiss")
+        let confirm_id = actions_id.child("confirm")
+
+        let .Some(face_r) = rect_of(w.slab.shown, face_id) else { assert false; return }
+        let .Some(dis_r) = rect_of(w.slab.shown, dismiss_id) else { assert false; return }
+        let .Some(con_r) = rect_of(w.slab.shown, confirm_id) else { assert false; return }
+
+        // Touch target >= 48 pt, 8 pt gap between dismiss and confirm, right-aligned in LTR.
+        assert dis_r.h >= 48.0 && con_r.h >= 48.0
+        assert std.f32.abs((con_r.x - (dis_r.x + dis_r.w)) - 8.0) < 0.5
+        assert std.f32.abs((face_r.x + face_r.w - 24.0) - (con_r.x + con_r.w)) < 1.0
+
+        // Unclipped focus rings on both dismiss and confirm buttons.
+        for target in [dismiss_id, confirm_id] {
+            w.input_with(mut s, .Focus { id: target }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            let .Some(pill_r) = rect_of(w.slab.shown, target.child("pill")) else { assert false; return }
+            assert_focus_ring_emitted(sh.core.fb.quads.view_of(), pill_r, 840.0, 700.0)
+        }
+
+        // Press down on confirm emits circular ripple, release confirms & auto-releases press.
+        let cx = con_r.x + con_r.w * 0.5
+        let cy = con_r.y + con_r.h * 0.5
+        w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+        assert s.press.is_pressed(confirm_id)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        w.input_with(mut s, .Tick { now_ns: 648_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        assert w.slab.shown.find(confirm_id.child("pill").child("ripple_wrap").child("ripple")) is .Some(_)
+
+        w.input_with(mut s, .Up { x: cx, y: cy }, draw_harness, on_harness)
+        assert !s.press.is_pressed(confirm_id)
+        assert s.confirms == 1u64 && s.mode == .Closed
+
+        // Reopen and click dismiss button -> dismisses.
+        s.mode = .PressAlert
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        w.input_with(mut s, .Tick { now_ns: 1_200_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let .Some(dis_r2) = rect_of(w.slab.shown, dismiss_id) else { assert false; return }
+        w.input_with(mut s, .Down { x: dis_r2.x + dis_r2.w * 0.5, y: dis_r2.y + dis_r2.h * 0.5 }, draw_harness, on_harness)
+        w.input_with(mut s, .Up { x: dis_r2.x + dis_r2.w * 0.5, y: dis_r2.y + dis_r2.h * 0.5 }, draw_harness, on_harness)
+        assert s.dismisses == 1u64 && s.mode == .Closed
+    }
+
+    // RTL: confirm is flush with left (end) inner edge, dismiss sits to its right, and title + supporting text right-align.
+    let s_rtl = Harness { mode: .Alert, rtl: true }
+    let w_rtl = ui.Scene.open<Msg>(512, 840.0, 700.0)
+    w_rtl.prefer(.Instant)
+    let sh_rtl = ui.FakeShell {}
+    let _ = w_rtl.step_with(s_rtl, mut sh_rtl, ui.OutlineText {}, draw_harness)
+    let face_id = ui.key("root").child("dlg").child("center").child("surface").child("face")
+    let .Some(fr) = rect_of(w_rtl.slab.shown, face_id) else { assert false; return }
+    let .Some(cr) = rect_of(w_rtl.slab.shown, face_id.child("actions").child("confirm")) else { assert false; return }
+    let .Some(dr) = rect_of(w_rtl.slab.shown, face_id.child("actions").child("dismiss")) else { assert false; return }
+    assert std.f32.abs(cr.x - (fr.x + 24.0)) < 1.0
+    assert dr.x > cr.x + cr.w
+    let .Some(rtl_t_ix) = w_rtl.slab.shown.find(face_id.child("title_wrap").child("title")) else { assert false; return }
+    let .Some(rtl_s_ix) = w_rtl.slab.shown.find(face_id.child("body").child("supporting")) else { assert false; return }
+    assert w_rtl.slab.shown.style[rtl_t_ix].text_align == .Some(.Right)
+    assert w_rtl.slab.shown.style[rtl_s_ix].text_align == .Some(.Right)
+
+    // alert_dialog_with renders custom body child.
+    let s_cb = Harness { mode: .AlertCustomBody }
+    let w_cb = ui.Scene.open<Msg>(512, 840.0, 700.0)
+    w_cb.prefer(.Instant)
+    let sh_cb = ui.FakeShell {}
+    let _ = w_cb.step_with(s_cb, mut sh_cb, ui.OutlineText {}, draw_harness)
+    assert w_cb.slab.shown.find(face_id.child("body").child("extra")) is .Some(_)
+}
+
+test "narrow 320x728 viewport fits Alert Dialog with 24 pt margins and zero overflow" {
+    for mode in [DialogMode.Alert, DialogMode.AlertWithIcon, DialogMode.Basic] {
+        let s = Harness { mode, dark: true }
+        let w = ui.Scene.open<Msg>(512, 320.0, 728.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let face_id = ui.key("root").child("dlg").child("center").child("surface").child("face")
+        let .Some(fr) = rect_of(w.slab.shown, face_id) else { assert false; return }
+        assert fr.x >= 23.5 && fr.x + fr.w <= 296.5
+        assert std.f32.abs(fr.w - 272.0) < 0.5
+        assert fr.y >= 23.5 && fr.y + fr.h <= 704.5
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 320.0, 728.0)
+            theme: .Dark
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+    }
+}
+
+test "Full-Screen Dialog matches Dark and Light tokens, 56 pt header, Close and Save buttons, focus rings, Escape dismiss, and Role.Dialog" {
+    for dark in [true, false] {
+        for mode in [DialogMode.FullScreen, DialogMode.PressFullScreen] {
+            let s = Harness { mode, dark }
+            let w = ui.Scene.open<Msg>(512, 390.0, 728.0)
+            w.prefer(.Instant)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 390.0, 728.0)
+                theme: if dark { .Dark } else { .Light }
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let sc = if dark {
+                material.color.ColorScheme.baseline_dark()
+            } else {
+                material.color.ColorScheme.baseline_light()
+            }
+
+            let dlg_id = ui.key("root").child("dlg")
+            let hdr_id = dlg_id.child("header")
+            let close_id = hdr_id.child("close")
+            let title_id = hdr_id.child("title")
+            let save_id = hdr_id.child("action")
+            let div_id = dlg_id.child("header_divider")
+            let body_id = dlg_id.child("body")
+
+            let .Some(dlg_ix) = w.slab.shown.find(dlg_id) else { assert false; return }
+            let dlg_st = w.slab.shown.style[dlg_ix]
+            assert dlg_st.overlay && dlg_st.blocks_input
+            assert dlg_st.fade_enter && dlg_st.fade_exit
+            assert dlg_st.enter_dy == 24.0
+            assert dlg_st.bg == .Some(sc.surface)
+            assert dlg_st.radius == 0.0 && dlg_st.corners == ui.CornerShape.Sharp
+            assert dlg_st.transition is .Inherit
+
+            let (n_sh, _, _, _, _) = count_shadow_quads(sh.core.fb.quads.view_of())
+            assert n_sh == 0u64
+
+            // Full-viewport fill, 56 pt header, 1 pt outline_variant divider directly below.
+            let .Some(dlg_r) = rect_of(w.slab.shown, dlg_id) else { assert false; return }
+            let .Some(hdr_r) = rect_of(w.slab.shown, hdr_id) else { assert false; return }
+            let .Some(div_r) = rect_of(w.slab.shown, div_id) else { assert false; return }
+            assert std.f32.abs(dlg_r.w - 390.0) < 0.05 && std.f32.abs(dlg_r.h - 728.0) < 0.05
+            assert std.f32.abs(hdr_r.h - 56.0) < 0.05
+            assert std.f32.abs(div_r.y - 56.0) < 0.5 && std.f32.abs(div_r.h - 1.0) < 0.05
+
+            // Close 48x48 button (on_surface, "Close"), TitleLarge heading, Save button (>= 48 pt touch target).
+            let .Some(close_r) = rect_of(w.slab.shown, close_id) else { assert false; return }
+            let .Some(save_r) = rect_of(w.slab.shown, save_id) else { assert false; return }
+            assert std.f32.abs(close_r.w - 48.0) < 0.05 && std.f32.abs(close_r.h - 48.0) < 0.05
+            assert save_r.h >= 48.0
+
+            let .Some(close_pill_ix) = w.slab.shown.find(close_id.child("pill")) else { assert false; return }
+            assert w.slab.shown.style[close_pill_ix].color == .Some(sc.on_surface)
+            assert w.slab.shown.style[close_pill_ix].bg == .Some(sc.on_surface.with_alpha(0.0))
+            let .Some(close_sem) = w.a11y.node(close_id) else { assert false; return }
+            assert close_sem.role is .Button
+
+            let .Some(title_ix) = w.slab.shown.find(title_id) else { assert false; return }
+            assert w.slab.shown.style[title_ix].color == .Some(sc.on_surface)
+            assert w.slab.shown.style[title_ix].font.size_pt == 22.0
+            assert w.slab.shown.style[title_ix].text_align == .Some(.Left)
+            let .Some(title_sem) = w.a11y.node(title_id) else { assert false; return }
+            assert title_sem.role is .Heading
+
+            // Top-to-bottom declaration & reading order: header (Close -> Title -> Save) precedes scrollable body.
+            let .Some(hdr_ix) = w.slab.shown.find(hdr_id) else { assert false; return }
+            let .Some(body_ix) = w.slab.shown.find(body_id) else { assert false; return }
+            assert hdr_ix < body_ix
+            let .Some(close_ix) = w.slab.shown.find(close_id) else { assert false; return }
+            let .Some(save_ix) = w.slab.shown.find(save_id) else { assert false; return }
+            assert close_ix < title_ix && title_ix < save_ix && save_ix < body_ix
+
+            // Role.Dialog + pane title mark.
+            let .Some(dlg_sem) = w.a11y.node(dlg_id) else { assert false; return }
+            assert dlg_sem.role is .Dialog
+            let expected_title = if mode == .FullScreen { "New event" } else { "Edit profile" }
+            assert has_pane_title_mark(w.slab.v.decl, dlg_id, expected_title)
+
+            // Unclipped focus rings on Close and Save buttons.
+            for target in [close_id, save_id] {
+                w.input_with(mut s, .Focus { id: target }, draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                let .Some(pill_r) = rect_of(w.slab.shown, target.child("pill")) else { assert false; return }
+                assert_focus_ring_emitted(sh.core.fb.quads.view_of(), pill_r, 390.0, 728.0)
+            }
+
+            // Background button behind full-screen dialog is blocked.
+            let bg_btn_id = ui.key("root").child("bg_content").child("bg_btn")
+            let .Some(bg_r) = rect_of(w.slab.shown, bg_btn_id) else { assert false; return }
+            let bg_y = if bg_r.y + bg_r.h * 0.5 < 57.0 { 80.0 } else { bg_r.y + bg_r.h * 0.5 }
+            w.input_with(mut s, .Down { x: bg_r.x + bg_r.w * 0.5, y: bg_y }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: bg_r.x + bg_r.w * 0.5, y: bg_y }, draw_harness, on_harness)
+            assert s.bg_taps == 0u64 && s.mode == mode
+
+            // Clicking Save triggers Save & closes.
+            w.input_with(mut s, .Down { x: save_r.x + save_r.w * 0.5, y: save_r.y + save_r.h * 0.5 }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: save_r.x + save_r.w * 0.5, y: save_r.y + save_r.h * 0.5 }, draw_harness, on_harness)
+            assert s.saves == 1u64 && s.mode == .Closed
+
+            // Reopen and click Close -> dismisses.
+            s.mode = mode
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            w.input_with(mut s, .Down { x: close_r.x + 24.0, y: close_r.y + 24.0 }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: close_r.x + 24.0, y: close_r.y + 24.0 }, draw_harness, on_harness)
+            assert s.dismisses == 1u64 && s.mode == .Closed
+
+            // Reopen and press Escape -> dismisses.
+            s.mode = mode
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_harness, on_harness)
+            assert s.dismisses == 2u64 && s.mode == .Closed
+        }
+    }
+
+    // Narrow 320x728 Full-Screen Dialog passes strict layout lint, and RTL right-aligns the header title.
+    let s320 = Harness { mode: .PressFullScreen, dark: true }
+    let w320 = ui.Scene.open<Msg>(512, 320.0, 728.0)
+    w320.prefer(.Instant)
+    let sh320 = ui.Window.headless(.Dark)
+    let _ = w320.step_with(s320, mut sh320, ui.OutlineText {}, draw_harness)
+    let findings320 = ui.lint_layout(w320, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 320.0, 728.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings320.len() == 0u64
+
+    let s_fs_rtl = Harness { mode: .PressFullScreen, dark: true, rtl: true }
+    let w_fs_rtl = ui.Scene.open<Msg>(512, 390.0, 728.0)
+    w_fs_rtl.prefer(.Instant)
+    let sh_fs_rtl = ui.FakeShell {}
+    let _ = w_fs_rtl.step_with(s_fs_rtl, mut sh_fs_rtl, ui.OutlineText {}, draw_harness)
+    let fs_rtl_title = ui.key("root").child("dlg").child("header").child("title")
+    let .Some(fs_rtl_ix) = w_fs_rtl.slab.shown.find(fs_rtl_title) else { assert false; return }
+    assert w_fs_rtl.slab.shown.style[fs_rtl_ix].text_align == .Some(.Right)
+}
+
+test "warm-frame Alert Dialog and Full-Screen Dialog allocate zero heap memory including active press ripples" {
+    for mode in [DialogMode.PressAlert, DialogMode.PressFullScreen] {
+        let s = Harness { mode, dark: true }
+        let w = ui.Scene.open<Msg>(512, 840.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        // Start a ripple on a dialog button before measuring warm frames.
+        let btn_id = if mode == .PressAlert {
+            ui.key("root").child("dlg").child("center").child("surface").child("face").child("actions").child("confirm")
+        } else {
+            ui.key("root").child("dlg").child("header").child("close")
+        }
+        let .Some(br) = rect_of(w.slab.shown, btn_id) else { assert false; return }
+        w.input_with(mut s, .Down { x: br.x + br.w * 0.5, y: br.y + br.h * 0.5 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let before = std.perf.heap_allocs()
+        for i in 1u64..=10u64 {
+            w.input_with(mut s, .Tick { now_ns: 600_000_000u64 + i * 16_000_000u64 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        }
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}

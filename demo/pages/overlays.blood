@@ -1,0 +1,696 @@
+/// Overlays, Feedback & Menus page: Material 3 Expressive Snackbar, Plain & Rich Tooltips,
+/// Baseline / Expressive Standard / Expressive Vibrant Menus, Basic Alert & Full-Screen Dialogs,
+/// and Standard & Modal Bottom Sheets & Side Sheets.
+namespace material.demo
+
+pub fn overlay_menu_items(selected: u32) -> [material.menu.MenuItem; 6] {
+    [
+        .Action {
+            label: "Edit"
+            leading_icon: .Some(.Palette)
+            trailing_text: "E"
+            selected: selected == 0u32
+        },
+        .Action {
+            label: "Share"
+            leading_icon: .Some(.Sparkles)
+            trailing_text: "S"
+            selected: selected == 1u32
+        },
+        .Action {
+            label: "Favorite"
+            leading_icon: .Some(.Favorite)
+            trailing_text: "F"
+            selected: selected == 2u32
+        },
+        .Divider,
+        .Action {
+            label: "Refresh"
+            leading_icon: .Some(.Refresh)
+            trailing_text: "R"
+            selected: selected == 4u32
+        },
+        .Action {
+            label: "Archive"
+            leading_icon: .Some(.Layers)
+            trailing_text: "A"
+            disabled: true
+        },
+    ]
+}
+
+pub fn overlay_menu_label(index: u32) -> str {
+    match index {
+        0u32 => "Edit"
+        1u32 => "Share"
+        2u32 => "Favorite"
+        4u32 => "Refresh"
+        _ => "Item"
+    }
+}
+
+pub fn wrap_menu_interact(move pa: material.surface.PressAction<material.menu.MenuEvent>) -> Msg {
+    match move pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(ev) => .Interact(.Activate(.MenuEv { ev }))
+    }
+}
+
+pub fn wrap_inline_menu_interact(move pa: material.surface.PressAction<material.menu.MenuEvent>) -> Msg {
+    match move pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(ev) => .Interact(.Activate(.InlineMenuEv { ev }))
+    }
+}
+
+pub fn wrap_snackbar_interact(move pa: material.surface.PressAction<material.snackbar.SnackbarEvent>) -> Msg {
+    match move pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(ev) => .Interact(.Activate(.SnackbarEv { ev }))
+    }
+}
+
+pub fn draw_page_overlays(
+    s: Model,
+    wc: material.layout.WidthClass,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let is_compact = wc is .Compact
+    let is_narrow = wc is .Compact | .Medium
+
+    let card_spec = material.surface.SurfaceSpec {
+        tonal: .Level0
+        shape: sh.extra_large
+        border_w: 1.0
+        border: .Some(c.outline_variant)
+    }
+    let card_pad = s.density.adjust_pad(ui.Insets.all(18.0))
+    let card_title_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(c.on_surface) }))
+    let card_sub_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+    let lbl_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+
+    let hdr_sub = if is_compact {
+        "Snackbars, Tooltips, Menus & Sheets."
+    } else if is_narrow {
+        "Snackbars, Tooltips, Menus, Dialogs & Sheets."
+    } else {
+        "Material 3 Expressive Snackbars, Plain & Rich Tooltips, Menus, Dialogs, and Bottom & Side Sheets."
+    }
+    draw_section_heading(mut v, "ov_hdr", "Overlays & Menus", hdr_sub)
+
+    // 1. Snackbar (Root Host Overlay + FIFO Queue)
+    material.surface.surface(mut v, "snack_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("sc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            if is_compact {
+                v.col("sn_hdr", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                    v.text_box("t", "Snackbar", .Fill, .Hug, card_title_st)
+                    draw_pill_badge(mut v, "snack_pill", "Queue: ${s.snackbar_host.len()}", c.secondary_container, c.on_secondary_container)
+                }
+            } else {
+                v.row("sn_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                    v.text_box("t", "Snackbar (FIFO Queue & Auto-Dismiss)", .Fill, .Hug, card_title_st)
+                    draw_pill_badge(mut v, "snack_pill", "Queued: ${s.snackbar_host.len()}", c.secondary_container, c.on_secondary_container)
+                }
+            }
+            v.text_box(
+                "s",
+                if is_compact {
+                    "4s/10s queue, Undo & Close."
+                } else if is_narrow {
+                    "Inverse surface, Level 3 shadows & FIFO queue."
+                } else {
+                    "Inverse surface, two-layer Level 3 shadows, click-through overlay, live region & FIFO queue."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            let sn_cols: u64 = if is_compact { 2u64 } else if is_narrow { 3u64 } else { 5u64 }
+            v.grid("snack_grid", ui.Box { w: .Fill, gap: 8.0 }, FR_TRACKS[0u64..sn_cols]) { mut v =>
+                material.press_button(
+                    mut v, "sn_short", "Short (4s)",
+                    material.ButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .ShowSnackbar { kind: 0u64, now_ns: v.now_ns },
+                )
+                material.press_button(
+                    mut v, "sn_long", "Long (10s)",
+                    material.ButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .ShowSnackbar { kind: 1u64, now_ns: v.now_ns },
+                )
+                material.press_button(
+                    mut v, "sn_action", "Action",
+                    material.ButtonStyle { variant: .Filled, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .ShowSnackbar { kind: 2u64, now_ns: v.now_ns },
+                )
+                material.press_button(
+                    mut v, "sn_two", "Two-line",
+                    material.ButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .ShowSnackbar { kind: 3u64, now_ns: v.now_ns },
+                )
+                material.press_button(
+                    mut v, "sn_queue", "Queue x2",
+                    material.ButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .ShowSnackbar { kind: 4u64, now_ns: v.now_ns },
+                )
+            }
+            v.text_box("sn_note", "Status: ${s.snackbar_last_event}", .Fill, .Hug, lbl_st)
+        }
+    }
+
+    // 2. Tooltips (Plain & Rich with Caret & Action)
+    material.surface.surface(mut v, "tip_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("tc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Tooltips (Plain & Rich)" } else { "Tooltips (Plain & Rich with Caret)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "Plain (inverse) & Rich (Level 2 + action)."
+                } else {
+                    "Plain Tooltip (inverse surface, click-through) & Rich Tooltip (Level 2 shadow, subhead, caret & action)."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            if is_compact {
+                v.col("tip_ctrls", ui.Box { w: .Fill, gap: 12.0, align: .Start }) { mut v =>
+                    v.row("tip_plain_r", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        material.press_toggle_button(
+                            mut v, "btn_plain_tip", "Plain Tip", s.plain_tip_open,
+                            material.ToggleButtonStyle { variant: .Tonal, size: .Small },
+                            s.press, wrap_interact, .TogglePlainTip,
+                        )
+                        material.press_toggle_button(
+                            mut v, "btn_plain_caret", "Caret", s.plain_tip_caret,
+                            material.ToggleButtonStyle { variant: .Outlined, size: .Small },
+                            s.press, wrap_interact, .TogglePlainCaret,
+                        )
+                    }
+                    material.press_toggle_button(
+                        mut v, "btn_rich_tip", "Rich Tip", s.rich_tip_open,
+                        material.ToggleButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Info) },
+                        s.press, wrap_interact, .ToggleRichTip,
+                    )
+                }
+            } else {
+                v.row("tip_ctrls", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                    material.press_toggle_button(
+                        mut v, "btn_plain_tip", "Plain Tooltip", s.plain_tip_open,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .Small },
+                        s.press, wrap_interact, .TogglePlainTip,
+                    )
+                    material.press_toggle_button(
+                        mut v, "btn_plain_caret", "Caret", s.plain_tip_caret,
+                        material.ToggleButtonStyle { variant: .Outlined, size: .Small },
+                        s.press, wrap_interact, .TogglePlainCaret,
+                    )
+                    material.press_toggle_button(
+                        mut v, "btn_rich_tip", "Rich Tooltip", s.rich_tip_open,
+                        material.ToggleButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Info) },
+                        s.press, wrap_interact, .ToggleRichTip,
+                    )
+                }
+            }
+            v.text_box("tip_note", "Rich action taps: ${s.rich_tip_actions}", .Fill, .Hug, lbl_st)
+        }
+    }
+
+    // 3. Menus (Baseline, Expressive Standard & Expressive Vibrant)
+    material.surface.surface(mut v, "menu_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("mc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Menus (3 Variants)" } else { "Menus (Baseline, Expressive Standard & Vibrant)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "3 variants, inset focus & keyboard nav."
+                } else {
+                    "Baseline, Expressive Standard & Vibrant with Level 2 shadows, inset focus & Escape dismiss."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            let mv_cols: u64 = if is_compact { 1u64 } else { 3u64 }
+            v.grid("menu_var_grid", ui.Box { w: .Fill, gap: 8.0 }, FR_TRACKS[0u64..mv_cols]) { mut v =>
+                material.press_toggle_button(
+                    mut v, "mv_base", "Baseline", s.menu_variant is .Baseline,
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetMenuVariant { variant: .Baseline },
+                )
+                material.press_toggle_button(
+                    mut v, "mv_std", if is_narrow { "Standard" } else { "Expressive Standard" },
+                    s.menu_variant is .ExpressiveStandard,
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetMenuVariant { variant: .ExpressiveStandard },
+                )
+                material.press_toggle_button(
+                    mut v, "mv_vib", if is_narrow { "Vibrant" } else { "Expressive Vibrant" },
+                    s.menu_variant is .ExpressiveVibrant,
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetMenuVariant { variant: .ExpressiveVibrant },
+                )
+            }
+
+            if is_compact {
+                v.col("menu_act_row", ui.Box { w: .Fill, gap: 8.0, align: .Start }) { mut v =>
+                    material.press_button(
+                        mut v, "btn_open_menu", "Open Overlay Menu",
+                        material.ButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Menu), fill: true },
+                        s.press, wrap_interact, .OpenDropdownMenu,
+                    )
+                    v.text_box("menu_picked", "Picked: ${s.menu_last_label}", .Fill, .Hug, lbl_st)
+                }
+            } else {
+                v.row("menu_act_row", ui.Box { w: .Fill, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    material.press_button(
+                        mut v, "btn_open_menu", "Open Overlay Menu",
+                        material.ButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Menu) },
+                        s.press, wrap_interact, .OpenDropdownMenu,
+                    )
+                    v.text_box("menu_picked", "Picked: ${s.menu_last_label}", .Hug, .Hug, lbl_st)
+                }
+            }
+
+            // Inline live preview panel of the active MenuVariant
+            let inline_items = overlay_menu_items(s.menu_selected)
+            let inline_state = material.menu.MenuState { open: true, highlighted: .None }
+            v.row("inline_menu_wrap", ui.Box { w: .Fill, h: .Hug, align: .Start, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                material.menu.press_menu_panel(
+                    mut v, "inline_menu", inline_state, inline_items,
+                    material.menu.MenuStyle {
+                        variant: s.menu_variant
+                        width: if is_compact { 228.0 } else { 256.0 }
+                        min_touch_target: is_compact
+                    },
+                    s.press, wrap_inline_menu_interact,
+                )
+            }
+        }
+    }
+
+    // 4. Dialogs (Basic Alert & Full-Screen)
+    material.surface.surface(mut v, "dialog_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("dc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Dialogs (2 Modes)" } else { "Dialogs (Basic Alert & Full-Screen)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "Alert (28 pt, Level 3) & Full-Screen."
+                } else {
+                    "Basic Alert Dialog (28 pt radius, Level 3 shadows, Scrim @ 32%) & Full-Screen Dialog."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            let dlg_cols: u64 = if is_compact { 1u64 } else { 2u64 }
+            v.grid("dialog_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..dlg_cols]) { mut v =>
+                material.press_button(
+                    mut v, "btn_alert_dlg", "Open Alert Dialog",
+                    material.ButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Info), fill: true },
+                    s.press, wrap_interact, .OpenAlertDialog,
+                )
+                material.press_button(
+                    mut v, "btn_full_dlg", if is_compact { "Full-Screen Dialog" } else { "Open Full-Screen Dialog" },
+                    material.ButtonStyle { variant: .Tonal, size: .Small, icon: .Some(.Layers), fill: true },
+                    s.press, wrap_interact, .OpenFullScreenDialog,
+                )
+            }
+            v.text_box("dlg_note", "Confirmed: ${s.dialog_confirms} · Last: ${s.dialog_last}", .Fill, .Hug, lbl_st)
+        }
+    }
+
+    // 5. Bottom Sheets & Side Sheets (Standard & Modal)
+    material.surface.surface(mut v, "sheet_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("shc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Bottom & Side Sheets" } else { "Bottom Sheets & Side Sheets (Standard & Modal)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "Standard/Modal Bottom & Side Sheets."
+                } else {
+                    "Standard & Modal Bottom Sheets (28 pt top, drag handle) + Standard & Modal Side Sheets."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            let sh_cols: u64 = if is_compact { 1u64 } else { 2u64 }
+            v.grid("sheet_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..sh_cols]) { mut v =>
+                material.press_button(
+                    mut v, "btn_modal_bottom", "Modal Bottom Sheet",
+                    material.ButtonStyle { variant: .Filled, size: .Small, icon: .Some(.ExpandMore), fill: true },
+                    s.press, wrap_interact, .OpenModalBottomSheet,
+                )
+                material.press_button(
+                    mut v, "btn_modal_side", "Modal Side Sheet",
+                    material.ButtonStyle { variant: .Tonal, size: .Small, icon: .Some(.ChevronRight), fill: true },
+                    s.press, wrap_interact, .OpenModalSideSheet,
+                )
+            }
+
+            // Inline Standard Bottom Sheet peek / expand stage
+            let stage_spec = material.surface.SurfaceSpec {
+                tonal: .Level2
+                shape: sh.large
+                border_w: 1.0
+                border: .Some(c.outline_variant)
+                clip: true
+            }
+            let is_bs_exp = s.std_bottom_detent is .Expanded
+            v.col("std_bs_wrap", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                if is_compact {
+                    v.col("std_bs_hdr", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                        v.text_box("l", "Standard Bottom Sheet", .Fill, .Hug, lbl_st)
+                        material.press_button(
+                            mut v, "btn_std_bs_toggle", if is_bs_exp { "Collapse" } else { "Expand" },
+                            material.ButtonStyle { variant: .Outlined, size: .ExtraSmall },
+                            s.press, wrap_interact, .ToggleStdBottomSheet,
+                        )
+                    }
+                } else {
+                    v.row("std_bs_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                        v.text_box("l", "Standard Bottom Sheet (Peek / Expand Spring)", .Fill, .Hug, lbl_st)
+                        material.press_button(
+                            mut v, "btn_std_bs_toggle", if is_bs_exp { "Collapse" } else { "Expand" },
+                            material.ButtonStyle { variant: .Outlined, size: .ExtraSmall },
+                            s.press, wrap_interact, .ToggleStdBottomSheet,
+                        )
+                    }
+                }
+                material.surface.surface(
+                    mut v, "std_bs_stage",
+                    ui.Box { w: .Fill, h: .Fixed { pt: 224.0 } },
+                    stage_spec,
+                ) { mut v, move _fg =>
+                    v.col("bs_col", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
+                        material.sheet.standard_bottom_sheet_toggle(
+                            mut v, "std_bottom_sheet", s.std_bottom_detent,
+                            material.sheet.BottomSheetSpec {
+                                show_drag_handle: true
+                                peek_height: 56.0
+                                expanded_height: 172.0
+                                pad: ui.Insets.xy(16.0, 0.0)
+                            },
+                            .Direct(.ToggleStdBottomSheet),
+                        ) { mut v, move fg =>
+                            if is_bs_exp {
+                                let t_st = v.style(ty.emphasized(.TitleSmall).apply(ui.Style { color: .Some(fg) }))
+                                let b_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+                                v.col("bs_body", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                                    v.text_box("t", "Expanded Sheet", .Fill, .Hug, t_st)
+                                    v.text_box(
+                                        "b",
+                                        if is_compact { "Drag handle or tap button." } else { "Docked Standard Bottom Sheet animates via DefaultSpatial spring." },
+                                        .Fill, .Hug, b_st,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Inline Standard Side Sheet docked preview (Medium+ screens >= 600 pt per M3 spec)
+            if !is_compact {
+                v.col("std_ss_wrap", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    v.row("std_ss_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                        v.text_box("l", "Standard Side Sheet (Docked Inline)", .Fill, .Hug, lbl_st)
+                        if !s.std_side_open {
+                            material.press_button(
+                                mut v, "btn_std_ss_open", "Reopen",
+                                material.ButtonStyle { variant: .Outlined, size: .ExtraSmall },
+                                s.press, wrap_interact, .ToggleStdSideSheet,
+                            )
+                        }
+                    }
+                    material.surface.surface(
+                        mut v, "std_ss_stage",
+                        ui.Box { w: .Fill, h: .Fixed { pt: 192.0 } },
+                        stage_spec,
+                    ) { mut v, move fg =>
+                        let b_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+                        let t_st = v.style(ty.emphasized(.TitleSmall).apply(ui.Style { color: .Some(fg) }))
+                        v.row("ss_row", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            v.col("ss_main", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 6.0 }) { mut v =>
+                                v.text_box("t", "Primary Pane", .Fill, .Hug, t_st)
+                                v.text_box("b", "Non-modal co-planar content.", .Fill, .Hug, b_st)
+                            }
+                            if s.std_side_open {
+                                material.sheet.press_standard_side_sheet(
+                                    mut v, "std_side_sheet", "Inspector",
+                                    material.sheet.SideSheetSpec {
+                                        width: 260.0
+                                        show_close: true
+                                        scroll_content: false
+                                        pad: ui.Insets.all(16.0)
+                                    },
+                                    s.press, wrap_interact, .Some(.ToggleStdSideSheet),
+                                ) { mut v, move sfg =>
+                                    let sb_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(sfg) }))
+                                    v.text_box("sb", "Level 0 surface + 1 pt divider.", .Fill, .Hug, sb_st)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                v.text_box("std_ss_note", "Docked surface, 1 pt divider.", .Fill, .Hug, lbl_st)
+            }
+        }
+    }
+}
+
+/// Renders all active full-viewport Batch 5 overlays (Dropdown Menu, Modal Bottom Sheet,
+/// Modal Side Sheet, Basic Alert Dialog, Full-Screen Dialog, and Snackbar Host) above the
+/// root scaffold. Emits 0 nodes when every overlay is closed/empty.
+pub fn draw_root_overlays(
+    s: Model,
+    wc: material.layout.WidthClass,
+    tip_safe: ui.Insets,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let modal_settings_open = s.settings_open && !wc.supports_two_panes()
+    let has_modal = s.menu_state.open
+        || s.alert_dialog_open
+        || s.fullscreen_dialog_open
+        || s.modal_bottom_open
+        || s.modal_side_open
+        || modal_settings_open
+    let show_plain_tip = s.page is .Overlays && s.plain_tip_open && !has_modal
+    let show_rich_tip = s.page is .Overlays && s.rich_tip_open && !has_modal
+    let show_snackbar = !s.snackbar_host.is_empty() && !has_modal
+    let any_active = show_plain_tip
+        || show_rich_tip
+        || show_snackbar
+        || s.menu_state.open
+        || s.alert_dialog_open
+        || s.fullscreen_dialog_open
+        || s.modal_bottom_open
+        || s.modal_side_open
+    if !any_active { return }
+
+    let c = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let is_compact = wc is .Compact
+    let is_short = v.vp().h > 0.0 && v.vp().h < 420.0
+    let root_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        direction: if s.rtl { .RightToLeft } else { .LeftToRight }
+        transition: .Inherit
+    })
+
+    v.stack("overlays_root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        // 1. Full-viewport Dropdown Menu overlay
+        if s.menu_state.open {
+            let items = overlay_menu_items(s.menu_selected)
+            material.menu.press_dropdown_menu(
+                mut v, "overlay_menu", s.menu_state, items,
+                material.menu.MenuStyle {
+                    variant: s.menu_variant
+                    placement: .TopEnd
+                    offset_x: if is_short { 12.0 } else { 24.0 }
+                    offset_y: if is_short { 12.0 } else { 72.0 }
+                    min_touch_target: is_compact
+                    scrim_alpha: 0.08
+                },
+                s.press, wrap_menu_interact,
+            )
+        }
+
+        // 2. Modal Bottom Sheet overlay
+        if s.modal_bottom_open {
+            material.sheet.press_modal_bottom_sheet(
+                mut v, "modal_bottom_sheet", true, "Share options",
+                material.sheet.BottomSheetSpec {
+                    show_drag_handle: true
+                    dismiss_on_scrim: true
+                    dismiss_on_escape: true
+                },
+                s.press, wrap_interact, .DismissModalBottomSheet,
+            ) { mut v, move fg =>
+                let t_st = v.style(ty.emphasized(.TitleLarge).apply(ui.Style { color: .Some(fg) }))
+                let b_st = v.style(ty.get(.BodyMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+                v.col("mbs_body", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                    v.text_box("t", "Modal Bottom Sheet", .Fill, .Hug, t_st)
+                    v.text_box(
+                        "b",
+                        if is_compact { "Swipe handle, Escape, or tap scrim." } else { "Swipe drag handle down, press Escape, or tap scrim to close." },
+                        .Fill, .Hug, b_st,
+                    )
+                    v.row("mbs_acts", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+                        material.press_button(
+                            mut v, "mbs_close", "Done",
+                            material.ButtonStyle { variant: .Filled, size: .Small },
+                            s.press, wrap_interact, .DismissModalBottomSheet,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Modal Side Sheet overlay
+        if s.modal_side_open {
+            material.sheet.press_modal_side_sheet(
+                mut v, "modal_side_sheet", true, "Filters",
+                material.sheet.SideSheetSpec {
+                    width: 320.0
+                    show_close: true
+                    dismiss_on_scrim: true
+                    dismiss_on_escape: true
+                },
+                s.press, wrap_interact, .DismissModalSideSheet,
+            ) { mut v, move fg =>
+                let b_st = v.style(ty.get(.BodyMedium).apply(ui.Style { color: .Some(fg) }))
+                let sub_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+                v.col("mss_body", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                    v.text_box("b1", "16 pt inner corners & Level 1.", .Fill, .Hug, b_st)
+                    v.text_box("b2", "Press Escape, Close, or tap scrim.", .Fill, .Hug, sub_st)
+                    material.press_button(
+                        mut v, "mss_apply", "Apply Filters",
+                        material.ButtonStyle { variant: .Filled, size: .Small, fill: true },
+                        s.press, wrap_interact, .DismissModalSideSheet,
+                    )
+                }
+            }
+        }
+
+        // 4. Basic Alert Dialog overlay
+        if s.alert_dialog_open {
+            material.dialog.press_alert_dialog(
+                mut v, "alert_dialog", true,
+                material.dialog.AlertDialogSpec {
+                    icon: .Some(.Sparkles)
+                    title: "Apply M3E preset?"
+                    supporting_text: if is_compact { "Applies M3E springs & HCT." } else { "Updates theme tokens with Expressive springs and HCT roles." }
+                    confirm_label: "Apply"
+                    dismiss_label: "Cancel"
+                },
+                s.press, wrap_interact, .ConfirmAlertDialog, .DismissAlertDialog,
+            )
+        }
+
+        // 5. Full-Screen Dialog overlay
+        if s.fullscreen_dialog_open {
+            material.dialog.press_full_screen_dialog(
+                mut v, "fullscreen_dialog", true,
+                material.dialog.FullScreenDialogSpec {
+                    title: if is_compact { "New Preset" } else { "Create Theme Preset" }
+                    action_label: "Save"
+                    close_label: "Close"
+                },
+                s.press, wrap_interact, .SaveFullScreenDialog, .DismissFullScreenDialog,
+            ) { mut v, move fg =>
+                let t_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(fg) }))
+                let b_st = v.style(ty.get(.BodyMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+                v.col("fsd_body", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                    v.text_box("t", "Full-Screen Dialog", .Fill, .Hug, t_st)
+                    v.text_box(
+                        "b1",
+                        if is_compact { "56 pt header, Close & Save." } else { "56 pt header with 48x48 Close button, TitleLarge heading, and Save action." },
+                        .Fill, .Hug, b_st,
+                    )
+                    v.text_box(
+                        "b2",
+                        if is_compact { "Press Escape or tap Close/Save." } else { "Press Escape or tap Close/Save to return to Overlays & Menus." },
+                        .Fill, .Hug, b_st,
+                    )
+                }
+            }
+        }
+
+        // 6. Collision-aware root Tooltips (Plain & Rich, suppressed while any modal overlay is active).
+        if show_plain_tip {
+            material.tooltip.plain_tooltip_overlay(
+                mut v,
+                "plain_tip_overlay",
+                true,
+                if is_compact { "Save changes" } else { "Save current theme" },
+                material.tooltip.TooltipAnchor {
+                    x: s.plain_tip_anchor_x
+                    y: s.plain_tip_anchor_y
+                    half_h: s.plain_tip_anchor_half_h
+                    safe: tip_safe
+                    has_anchor: s.plain_tip_has_anchor
+                },
+                material.tooltip.PlainTooltipStyle {
+                    placement: .Above
+                    caret: s.plain_tip_caret
+                },
+                .Some(.Direct(.DismissPlainTip)),
+            )
+        }
+        if show_rich_tip {
+            let rich_content = if is_compact {
+                material.tooltip.RichTooltipContent {
+                    subhead: "Rich Tooltip"
+                    body: "Level 2 shadow & action."
+                    action_label: "Learn more"
+                }
+            } else {
+                material.tooltip.RichTooltipContent {
+                    subhead: "M3E Rich Tooltip"
+                    body: "Level 2 shadow, caret & action."
+                    body_line2: "Action taps: ${s.rich_tip_actions}"
+                    action_label: "Learn more"
+                }
+            }
+            material.tooltip.press_rich_tooltip_overlay(
+                mut v,
+                "rich_tip_overlay",
+                true,
+                rich_content,
+                material.tooltip.TooltipAnchor {
+                    x: s.rich_tip_anchor_x
+                    y: s.rich_tip_anchor_y
+                    half_h: s.rich_tip_anchor_half_h
+                    safe: tip_safe
+                    has_anchor: s.rich_tip_has_anchor
+                },
+                material.tooltip.RichTooltipStyle {
+                    placement: .Above
+                    caret: true
+                    max_w: if is_compact { 240.0 } else { 280.0 }
+                },
+                s.press,
+                wrap_interact,
+                .Some(.RichTipAction),
+                .Some(.DismissRichTip),
+            )
+        }
+
+        // 7. Non-blocking Snackbar Host overlay (suppressed while any modal overlay is active,
+        //    and lifted above Compact bottom Navigation Bar).
+        if show_snackbar {
+            let snack_mb: f32 = if is_compact { material.layout.NAV_BAR_HEIGHT + 12.0 } else { 16.0 }
+            material.snackbar.press_snackbar_host(
+                mut v, "snackbar_host", s.snackbar_host,
+                material.snackbar.SnackbarStyle {
+                    alignment: .Center
+                    margin_x: 16.0
+                    margin_bottom: snack_mb
+                },
+                s.press, wrap_snackbar_interact,
+            )
+        }
+    }
+}

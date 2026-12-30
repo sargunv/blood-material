@@ -1,0 +1,913 @@
+namespace material.sheet_tests
+
+@derive(Copy, Eq)
+enum Action {
+    OpenBottom
+    DismissBottom
+    OpenSide
+    DismissSide
+    CloseStandardSide
+    ToggleStandardBottom
+    BaseShortcut
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Interact(material.surface.PressAction<Action>)
+    Plain(Action)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+struct SheetHarness {
+    dark: bool = true
+    rtl: bool = false
+    use_press: bool = false
+    modal_bottom_open: bool = false
+    modal_side_open: bool = false
+    show_standard_bottom: bool = false
+    show_standard_side: bool = false
+    standard_detent: material.sheet.SheetDetent = .Expanded
+    bottom_spec: material.sheet.BottomSheetSpec = material.sheet.BottomSheetSpec {}
+    side_spec: material.sheet.SideSheetSpec = material.sheet.SideSheetSpec {}
+    bottom_dismisses: u64 = 0u64
+    side_dismisses: u64 = 0u64
+    standard_side_closes: u64 = 0u64
+    standard_bottom_toggles: u64 = 0u64
+    base_shortcuts: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn has_pane_title(decl: ui.engine.Decl, id: ui.Id, expected: str) -> bool {
+    let target: Option<u32> = .None
+    for i in 0u64..decl.id.len() {
+        if decl.id[i] == id {
+            target = .Some(i.to_u32())
+            break
+        }
+    }
+    let .Some(node) = target else { return false }
+    for mk in decl.marks {
+        if mk.node == node && mk.extra == ui.engine.MARK_PANE_TITLE {
+            let from = mk.value_at.to_u64()
+            let end = from + mk.value_len.to_u64()
+            if end <= decl.bytes.len() && mk.value_len.to_u64() == expected.len() {
+                let ok = true
+                for j in 0u64..expected.len() {
+                    if decl.bytes[from + j] != expected.byte(j) {
+                        ok = false
+                        break
+                    }
+                }
+                if ok { return true }
+            }
+        }
+    }
+    false
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, f32, f32, f32, f32) {
+    let n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if n == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if n == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            n += 1u64
+        }
+    }
+    (n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+priv fn assert_focus_ring_unclipped(quads: [ui.engine.QuadInst], target_r: ui.Rect, vw: f32, vh: f32) {
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            assert r[0u64] <= target_r.x + 1.0 && r[1u64] <= target_r.y + 1.0
+            assert r[0u64] + r[2u64] >= target_r.x + target_r.w - 1.0
+            assert r[1u64] + r[3u64] >= target_r.y + target_r.h - 1.0
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+priv fn draw_sheet_body_copy(mut v: ui.View<Msg>, heading: str, copy: str, fg: ui.Color) needs { material.Theme } {
+    let ty = material.Theme.typography()
+    let h_st = v.style(ui.Style { font: ty.get(.TitleMedium).font(), color: .Some(fg) })
+    let p_st = v.style(ui.Style { font: ty.get(.BodyMedium).font(), color: .Some(fg) })
+    v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.text_box("h", heading, .Fill, .Hug, h_st)
+        v.text_box("p", copy, .Fill, .Hug, p_st)
+    }
+}
+
+priv fn draw_harness_themed(s: SheetHarness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), direction: dir })
+    let base_txt_st = v.style(ui.Style { font: ty.get(.BodyLarge).font(), color: .Some(c.on_surface) })
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.row("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("main", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 16.0 }) { mut v =>
+                v.key(.Char { ch: 'k' }, ui.Mods {}, .Plain(.BaseShortcut))
+                v.text_box("base_text", "Primary canvas content", .Fill, .Hug, base_txt_st)
+                if s.show_standard_bottom {
+                    v.spacer("push_bottom", .Fixed { pt: 0.0 }, .Fill)
+                    if s.use_press {
+                        material.sheet.standard_bottom_sheet_toggle(
+                            mut v, "std_bottom", s.standard_detent, s.bottom_spec,
+                            .Plain(.ToggleStandardBottom),
+                        ) { mut v, move fg =>
+                            draw_sheet_body_copy(mut v, "Standard Bottom Sheet", "Docked non-modal sheet content.", fg)
+                        }
+                    } else {
+                        material.sheet.standard_bottom_sheet(
+                            mut v, "std_bottom", s.standard_detent, s.bottom_spec,
+                        ) { mut v, move fg =>
+                            draw_sheet_body_copy(mut v, "Standard Bottom Sheet", "Docked non-modal sheet content.", fg)
+                        }
+                    }
+                }
+            }
+            if s.show_standard_side {
+                if s.use_press {
+                    material.sheet.press_standard_side_sheet(
+                        mut v, "std_side", "Inspector", s.side_spec,
+                        s.press, wrap_interact, .Some(.CloseStandardSide),
+                    ) { mut v, move fg =>
+                        draw_sheet_body_copy(mut v, "Properties", "Docked side panel details.", fg)
+                    }
+                } else {
+                    material.sheet.standard_side_sheet(
+                        mut v, "std_side", "Inspector", s.side_spec,
+                        .Some(.Plain(.CloseStandardSide)),
+                    ) { mut v, move fg =>
+                        draw_sheet_body_copy(mut v, "Properties", "Docked side panel details.", fg)
+                    }
+                }
+            }
+        }
+
+        if s.use_press {
+            material.sheet.press_modal_bottom_sheet(
+                mut v, "modal_bottom", s.modal_bottom_open, "Share Options", s.bottom_spec,
+                s.press, wrap_interact, .DismissBottom,
+            ) { mut v, move fg =>
+                draw_sheet_body_copy(mut v, "Share", "Choose a destination for this item.", fg)
+            }
+            material.sheet.press_modal_side_sheet(
+                mut v, "modal_side", s.modal_side_open, "Filters", s.side_spec,
+                s.press, wrap_interact, .DismissSide,
+            ) { mut v, move fg =>
+                draw_sheet_body_copy(mut v, "Refine results", "Adjust active search criteria.", fg)
+            }
+        } else {
+            material.sheet.modal_bottom_sheet(
+                mut v, "modal_bottom", s.modal_bottom_open, "Share Options", s.bottom_spec,
+                .Plain(.DismissBottom),
+            ) { mut v, move fg =>
+                draw_sheet_body_copy(mut v, "Share", "Choose a destination for this item.", fg)
+            }
+            material.sheet.modal_side_sheet(
+                mut v, "modal_side", s.modal_side_open, "Filters", s.side_spec,
+                .Plain(.DismissSide),
+            ) { mut v, move fg =>
+                draw_sheet_body_copy(mut v, "Refine results", "Adjust active search criteria.", fg)
+            }
+        }
+    }
+}
+
+priv fn draw_harness(s: SheetHarness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn on_harness(mut s: SheetHarness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let act: Action = match msg {
+        .Interact(ev) => {
+            let .Some(a) = s.press.route(move ev) else { return move cmds }
+            a
+        }
+        .Plain(a) => a
+    }
+    match act {
+        .OpenBottom => {
+            s.modal_bottom_open = true
+        }
+        .DismissBottom => {
+            s.modal_bottom_open = false
+            s.bottom_dismisses += 1u64
+        }
+        .OpenSide => {
+            s.modal_side_open = true
+        }
+        .DismissSide => {
+            s.modal_side_open = false
+            s.side_dismisses += 1u64
+        }
+        .CloseStandardSide => {
+            s.show_standard_side = false
+            s.standard_side_closes += 1u64
+        }
+        .ToggleStandardBottom => {
+            s.standard_detent = match s.standard_detent {
+                .Peek => .Expanded
+                .Expanded => .Peek
+            }
+            s.standard_bottom_toggles += 1u64
+        }
+        .BaseShortcut => {
+            s.base_shortcuts += 1u64
+        }
+    }
+    move cmds
+}
+
+test "Copy struct sizes stay <= 64 B and pure token/geometry helpers allocate zero heap memory" {
+    assert std.mem.size_of<material.sheet.SheetDetent>() <= 64u64
+    assert std.mem.size_of<material.sheet.BottomSheetSpec>() <= 64u64
+    assert std.mem.size_of<material.sheet.SideSheetSpec>() <= 64u64
+
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let before = std.perf.heap_allocs()
+
+        // Scrim & Bottom Sheet tokens
+        assert material.sheet.scrim_color(sc) == sc.scrim.with_alpha(0.32)
+        assert material.sheet.bottom_sheet_radii() == ui.CornerRadii.new(28.0, 28.0, 0.0, 0.0)
+        let rb = material.sheet.BottomSheetSpec {}.resolve(sc)
+        assert rb.bg == sc.surface_container_low
+        assert rb.fg == sc.on_surface
+        assert rb.scrim == sc.scrim.with_alpha(0.32)
+        assert rb.drag_handle == sc.on_surface_variant
+        assert rb.radii == ui.CornerRadii.new(28.0, 28.0, 0.0, 0.0)
+        assert rb.elevation == .Level1
+        assert rb.shadows == material.surface.Shadow.pair_for_level(.Level1, dark)
+        assert rb.max_width == 640.0
+        assert rb.peek_height == 56.0
+
+        // Bottom sheet width capping
+        assert material.sheet.bottom_sheet_width(640.0, 1280.0) == 640.0
+        assert material.sheet.bottom_sheet_width(900.0, 1280.0) == 640.0
+        assert material.sheet.bottom_sheet_width(640.0, 320.0) == 320.0
+        assert material.sheet.bottom_sheet_width(0.0, 1000.0) == 640.0
+
+        // Standard Side Sheet tokens
+        let rss = material.sheet.SideSheetSpec {}.resolve_standard(sc)
+        assert rss.bg == sc.surface
+        assert rss.fg == sc.on_surface
+        assert rss.close_fg == sc.on_surface_variant
+        assert rss.divider == .Some(sc.outline_variant)
+        assert rss.divider_w == 1.0
+        assert rss.radii == ui.CornerRadii.zero()
+        assert rss.elevation == .Level0
+        assert rss.shadows == material.surface.ShadowPair.none()
+        assert rss.width == 320.0
+        assert material.sheet.standard_side_sheet_width(120.0) == 256.0
+        assert material.sheet.standard_side_sheet_width(520.0) == 400.0
+        assert material.sheet.standard_side_sheet_width(0.0) == 320.0
+
+        // Modal Side Sheet tokens (LTR & RTL + narrow width clamping)
+        let rms_ltr = material.sheet.SideSheetSpec {}.resolve_modal(sc, 1280.0, false)
+        assert rms_ltr.bg == sc.surface_container_low
+        assert rms_ltr.fg == sc.on_surface
+        assert rms_ltr.scrim == sc.scrim.with_alpha(0.32)
+        assert rms_ltr.divider is .None && rms_ltr.divider_w == 0.0
+        assert rms_ltr.radii == ui.CornerRadii.new(16.0, 0.0, 0.0, 16.0)
+        assert rms_ltr.elevation == .Level1
+        assert rms_ltr.shadows == material.surface.Shadow.pair_for_level(.Level1, dark)
+        assert rms_ltr.width == 320.0
+
+        let rms_rtl = material.sheet.SideSheetSpec {}.resolve_modal(sc, 1280.0, true)
+        assert rms_rtl.radii == ui.CornerRadii.new(0.0, 16.0, 16.0, 0.0)
+
+        assert material.sheet.modal_side_sheet_width(320.0, 1280.0) == 320.0
+        assert material.sheet.modal_side_sheet_width(450.0, 1280.0) == 400.0
+        assert material.sheet.modal_side_sheet_width(360.0, 390.0) == 334.0
+        assert material.sheet.modal_side_sheet_width(320.0, 320.0) == 264.0
+        assert material.sheet.modal_side_sheet_width(400.0, 320.0) == 264.0
+        assert material.sheet.modal_side_sheet_width(320.0, 280.0) == 232.0
+        assert material.sheet.modal_side_sheet_width(320.0, 40.0) == 40.0
+
+        // Drag dismiss threshold helper
+        let ev_ok = ui.DragEvent {
+            kind: .End, x: 100.0, y: 256.0, start_x: 100.0, start_y: 200.0,
+            dx: 0.0, dy: 56.0, rect: ui.Rect.new(0.0, 200.0, 320.0, 48.0),
+        }
+        let ev_short = ui.DragEvent { y: 255.0, dy: 55.0, ..ev_ok }
+        let ev_move = ui.DragEvent { kind: .Move, ..ev_ok }
+        assert material.sheet.drag_should_dismiss(ev_ok)
+        assert !material.sheet.drag_should_dismiss(ev_short)
+        assert !material.sheet.drag_should_dismiss(ev_move)
+
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}
+
+test "Closed modal bottom and side sheets emit zero nodes" {
+    for use_press in [false, true] {
+        let s = SheetHarness { use_press, modal_bottom_open: false, modal_side_open: false }
+        let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let root = ui.key("root")
+        assert w.slab.shown.find(root.child("modal_bottom")) is .None
+        assert w.slab.shown.find(root.child("modal_side")) is .None
+        assert w.slab.shown.find(root.child("modal_bottom").child("anchor").child("sheet")) is .None
+        assert w.slab.shown.find(root.child("modal_side").child("anchor").child("sheet")) is .None
+        // Exact node count matches root + stage + main + base_text = 4 nodes (zero modal nodes).
+        assert w.slab.shown.presented.len() == 4u64
+    }
+}
+
+test "Modal Bottom Sheet verifies exact Dark & Light tokens, 2 Level1 shadow quads, 640 pt centering, drag >= 56 pt, Role.Dialog, Escape & scrim" {
+    for use_press in [false, true] {
+        for dark in [true, false] {
+            let sc = if dark {
+                material.color.ColorScheme.baseline_dark()
+            } else {
+                material.color.ColorScheme.baseline_light()
+            }
+            let s = SheetHarness { dark, use_press, modal_bottom_open: true }
+            let w = ui.Scene.open<Msg>(512, 1280.0, 800.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 1280.0, 800.0)
+                theme: if dark { .Dark } else { .Light }
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let ov = ui.key("root").child("modal_bottom")
+            let sheet_id = ov.child("anchor").child("sheet")
+            let face_id = sheet_id.child("face")
+            let handle_id = face_id.child("drag_handle")
+            let pill_id = handle_id.child("pill")
+
+            let .Some(ov_ix) = w.slab.shown.find(ov) else { assert false; return }
+            let .Some(sh_ix) = w.slab.shown.find(sheet_id) else { assert false; return }
+            let .Some(fa_ix) = w.slab.shown.find(face_id) else { assert false; return }
+            let .Some(hg_ix) = w.slab.shown.find(handle_id) else { assert false; return }
+            let .Some(pl_ix) = w.slab.shown.find(pill_id) else { assert false; return }
+
+            // Scrim & overlay barrier
+            assert w.slab.shown.style[ov_ix].overlay && w.slab.shown.style[ov_ix].blocks_input
+            assert w.slab.shown.style[ov_ix].bg == .Some(sc.scrim.with_alpha(0.32))
+            assert w.slab.shown.style[ov_ix].fade_enter && w.slab.shown.style[ov_ix].fade_exit
+            assert w.slab.shown.style[ov_ix].transition is .Inherit
+
+            // Ambient shadow outer sheet + enter_dy 40.0 + CornerExtraLargeTop
+            assert w.slab.shown.style[sh_ix].overlay && w.slab.shown.style[sh_ix].blocks_input
+            assert w.slab.shown.style[sh_ix].radii == .Some(ui.CornerRadii.new(28.0, 28.0, 0.0, 0.0))
+            assert w.slab.shown.style[sh_ix].fade_enter && w.slab.shown.style[sh_ix].fade_exit
+            assert w.slab.shown.style[sh_ix].enter_dy == 40.0
+            assert w.slab.shown.style[sh_ix].transition is .Inherit
+
+            // Face surface_container_low + key shadow + clip_children
+            assert w.slab.shown.style[fa_ix].bg == .Some(sc.surface_container_low)
+            assert w.slab.shown.style[fa_ix].radii == .Some(ui.CornerRadii.new(28.0, 28.0, 0.0, 0.0))
+            assert w.slab.shown.style[fa_ix].clip_children
+            assert w.slab.shown.style[fa_ix].transition is .Inherit
+
+            // Exact 2 Level1 Key + Ambient shadow quads
+            let (n_sh, ab, aa, kb, ka) = count_shadow_quads(sh.core.fb.quads.view_of())
+            let p1 = material.surface.Shadow.pair_for_level(.Level1, dark)
+            assert n_sh == 2u64
+            assert std.f32.abs(ab - p1.ambient.blur) < 0.05
+            assert std.f32.abs(aa - p1.ambient.alpha) < 0.01
+            assert std.f32.abs(kb - p1.key.blur) < 0.05
+            assert std.f32.abs(ka - p1.key.alpha) < 0.01
+
+            // Centered 640 pt max width at bottom of 1280x800 viewport
+            let sh_r = w.slab.shown.presented[sh_ix]
+            assert std.f32.abs(sh_r.w - 640.0) < 0.5
+            assert std.f32.abs(sh_r.x - 320.0) < 0.5
+            assert std.f32.abs(sh_r.bottom() - 800.0) < 0.5
+
+            // Drag handle: 48 pt vertical touch wrapper, 32 x 4 capsule pill
+            let hg_r = w.slab.shown.presented[hg_ix]
+            let pl_r = w.slab.shown.presented[pl_ix]
+            assert std.f32.abs(hg_r.h - 48.0) < 0.5
+            assert std.f32.abs(pl_r.w - 32.0) < 0.5 && std.f32.abs(pl_r.h - 4.0) < 0.5
+            assert w.slab.shown.style[pl_ix].corners == ui.CornerShape.Capsule
+            assert w.slab.shown.style[pl_ix].bg == .Some(sc.on_surface_variant)
+
+            // Role.Dialog & pane title accessibility
+            let .Some(sem) = w.a11y.node(sheet_id) else { assert false; return }
+            assert sem.role is .Dialog
+            assert has_pane_title(w.slab.v.decl, sheet_id, "Share Options")
+
+            // Modal barrier blocks base 'k' shortcut
+            w.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods {} }, draw_harness, on_harness)
+            assert s.base_shortcuts == 0u64
+
+            // Clicking inside sheet body does NOT dismiss
+            w.input_with(mut s, .Down { x: sh_r.x + 120.0, y: sh_r.bottom() - 20.0 }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: sh_r.x + 120.0, y: sh_r.bottom() - 20.0 }, draw_harness, on_harness)
+            assert s.modal_bottom_open && s.bottom_dismisses == 0u64
+
+            // Downward drag on drag handle < 56 pt (40 pt) does NOT dismiss
+            let hx = hg_r.x + hg_r.w * 0.5
+            let hy = hg_r.y + hg_r.h * 0.5
+            w.input_with(mut s, .Down { x: hx, y: hy }, draw_harness, on_harness)
+            w.input_with(mut s, .Move { x: hx, y: hy + 40.0 }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: hx, y: hy + 40.0 }, draw_harness, on_harness)
+            assert s.modal_bottom_open && s.bottom_dismisses == 0u64
+
+            // Downward drag on drag handle >= 56 pt (60 pt) DOES dismiss
+            w.input_with(mut s, .Down { x: hx, y: hy }, draw_harness, on_harness)
+            w.input_with(mut s, .Move { x: hx, y: hy + 60.0 }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: hx, y: hy + 60.0 }, draw_harness, on_harness)
+            assert !s.modal_bottom_open && s.bottom_dismisses == 1u64
+
+            // Step once while closed so fade_exit ghost is observed, then re-open via dispatch_with and test Escape
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            ui.dispatch_with(mut w, mut s, .Plain(.OpenBottom), draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_harness, on_harness)
+            assert !s.modal_bottom_open && s.bottom_dismisses == 2u64
+
+            // Re-open via dispatch_with and test scrim click dismissal
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            ui.dispatch_with(mut w, mut s, .Plain(.OpenBottom), draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            w.input_with(mut s, .Tick { now_ns: 1_200_000_000u64 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            w.input_with(mut s, .Down { x: 40.0, y: 40.0 }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: 40.0, y: 40.0 }, draw_harness, on_harness)
+            assert !s.modal_bottom_open && s.bottom_dismisses == 3u64
+        }
+    }
+}
+
+test "Modal Bottom Sheet respects narrow 320 px viewport and dismiss_on_scrim / dismiss_on_escape opt-outs" {
+    let s = SheetHarness {
+        modal_bottom_open: true
+        bottom_spec: material.sheet.BottomSheetSpec {
+            dismiss_on_scrim: false
+            dismiss_on_escape: false
+        }
+    }
+    let w = ui.Scene.open<Msg>(512, 320.0, 728.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let sheet_id = ui.key("root").child("modal_bottom").child("anchor").child("sheet")
+    let .Some(sh_r) = rect_of(w.slab.shown, sheet_id) else { assert false; return }
+    assert std.f32.abs(sh_r.w - 320.0) < 0.5 && std.f32.abs(sh_r.x) < 0.5
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 320.0, 728.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_harness, on_harness)
+    w.input_with(mut s, .Down { x: 20.0, y: 20.0 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: 20.0, y: 20.0 }, draw_harness, on_harness)
+    assert s.modal_bottom_open && s.bottom_dismisses == 0u64
+}
+
+test "Standard Bottom Sheet renders non-modal Level1 shadows, 640 pt max width, and DefaultSpatial peek/expand spring" {
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let s = SheetHarness {
+            dark
+            use_press: true
+            show_standard_bottom: true
+            standard_detent: .Peek
+            bottom_spec: material.sheet.BottomSheetSpec { expanded_height: 220.0 }
+        }
+        let w = ui.Scene.open<Msg>(512, 1280.0, 800.0)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let base = ui.key("root").child("stage").child("main").child("std_bottom")
+        let sheet_id = base.child("sheet")
+        let face_id = sheet_id.child("face")
+        let handle_id = face_id.child("drag_handle")
+        let pill_id = handle_id.child("pill")
+
+        let .Some(sh_ix) = w.slab.shown.find(sheet_id) else { assert false; return }
+        let .Some(fa_ix) = w.slab.shown.find(face_id) else { assert false; return }
+        let .Some(pl_ix) = w.slab.shown.find(pill_id) else { assert false; return }
+
+        assert !w.slab.shown.style[sh_ix].overlay && !w.slab.shown.style[sh_ix].blocks_input
+        assert w.slab.shown.style[fa_ix].bg == .Some(sc.surface_container_low)
+        assert w.slab.shown.style[fa_ix].radii == .Some(ui.CornerRadii.new(28.0, 28.0, 0.0, 0.0))
+        assert w.slab.shown.style[fa_ix].transition is .Inherit
+        assert w.slab.shown.style[pl_ix].corners == ui.CornerShape.Capsule
+        assert w.slab.shown.style[pl_ix].bg == .Some(sc.on_surface_variant)
+
+        let sh_r = w.slab.shown.presented[sh_ix]
+        assert std.f32.abs(sh_r.w - 640.0) < 0.5
+        assert std.f32.abs(sh_r.h - 56.0) < 0.5
+
+        let (n_sh, ab, aa, kb, ka) = count_shadow_quads(sh.core.fb.quads.view_of())
+        let p1 = material.surface.Shadow.pair_for_level(.Level1, dark)
+        assert n_sh == 2u64
+        assert std.f32.abs(ab - p1.ambient.blur) < 0.05
+        assert std.f32.abs(aa - p1.ambient.alpha) < 0.01
+        assert std.f32.abs(kb - p1.key.blur) < 0.05
+        assert std.f32.abs(ka - p1.key.alpha) < 0.01
+
+        // Base shortcut still works because standard bottom sheet is non-modal
+        w.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods {} }, draw_harness, on_harness)
+        assert s.base_shortcuts == 1u64
+
+        // Upward drag on drag handle toggles Peek -> Expanded and animates smoothly via DefaultSpatial
+        let .Some(hg_r) = rect_of(w.slab.shown, handle_id) else { assert false; return }
+        let hx = hg_r.x + hg_r.w * 0.5
+        let hy = hg_r.y + hg_r.h * 0.5
+        w.input_with(mut s, .Down { x: hx, y: hy }, draw_harness, on_harness)
+        w.input_with(mut s, .Move { x: hx, y: hy - 64.0 }, draw_harness, on_harness)
+        w.input_with(mut s, .Up { x: hx, y: hy - 64.0 }, draw_harness, on_harness)
+        assert s.standard_detent == .Expanded && s.standard_bottom_toggles == 1u64
+
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        assert w.wants_frame()
+        w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let .Some(mid_r) = rect_of(w.slab.shown, sheet_id) else { assert false; return }
+        assert mid_r.h > 70.0 && mid_r.h < 220.0
+
+        w.input_with(mut s, .Tick { now_ns: 1_200_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let .Some(exp_r) = rect_of(w.slab.shown, sheet_id) else { assert false; return }
+        assert std.f32.abs(exp_r.h - 220.0) < 1.0
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 1280.0, 800.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+    }
+}
+
+test "Standard Side Sheet verifies Dark & Light tokens, Level0 0 shadows, LTR/RTL divider edge, heading, and Close focus ring" {
+    for dark in [true, false] {
+        for rtl in [false, true] {
+            let sc = if dark {
+                material.color.ColorScheme.baseline_dark()
+            } else {
+                material.color.ColorScheme.baseline_light()
+            }
+            let s = SheetHarness { dark, rtl, use_press: true, show_standard_side: true }
+            let w = ui.Scene.open<Msg>(512, 1024.0, 720.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 1024.0, 720.0)
+                theme: if dark { .Dark } else { .Light }
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let ss = ui.key("root").child("stage").child("std_side")
+            let div_id = ss.child("divider")
+            let panel_id = ss.child("panel")
+            let header_id = panel_id.child("header")
+            let title_id = header_id.child("title")
+            let close_id = header_id.child("close")
+            let close_pill_id = close_id.child("pill")
+
+            let .Some(ss_ix) = w.slab.shown.find(ss) else { assert false; return }
+            let .Some(dv_ix) = w.slab.shown.find(div_id) else { assert false; return }
+            let .Some(pn_ix) = w.slab.shown.find(panel_id) else { assert false; return }
+            let .Some(ti_ix) = w.slab.shown.find(title_id) else { assert false; return }
+            let .Some(cl_ix) = w.slab.shown.find(close_id) else { assert false; return }
+
+            // Exact Standard Side Sheet tokens: 320 pt default width, surface, Level0 (0 shadow quads), 0 radius
+            let ss_r = w.slab.shown.presented[ss_ix]
+            let dv_r = w.slab.shown.presented[dv_ix]
+            assert std.f32.abs(ss_r.w - 320.0) < 0.5
+            assert w.slab.shown.style[pn_ix].bg == .Some(sc.surface)
+            assert w.slab.shown.style[pn_ix].corners == ui.CornerShape.Sharp
+            assert w.slab.shown.style[pn_ix].radius == 0.0
+            assert w.slab.shown.style[pn_ix].transition is .Inherit
+            assert w.slab.shown.style[dv_ix].bg == .Some(sc.outline_variant)
+            assert std.f32.abs(dv_r.w - 1.0) < 0.05
+
+            let (n_sh, _, _, _, _) = count_shadow_quads(sh.core.fb.quads.view_of())
+            assert n_sh == 0u64
+
+            // Inner divider edge: LEFT edge in LTR, RIGHT edge in RTL
+            if rtl {
+                assert std.f32.abs(dv_r.right() - ss_r.right()) < 0.5
+            } else {
+                assert std.f32.abs(dv_r.x - ss_r.x) < 0.5
+            }
+
+            // TitleLarge heading (RTL-aware text alignment) + 48x48 Close button
+            assert w.slab.shown.style[ti_ix].font.size_pt == 22.0
+            let expected_align: ui.TextAlign = if rtl { .Right } else { .Left }
+            assert w.slab.shown.style[ti_ix].text_align == .Some(expected_align)
+            let .Some(ti_sem) = w.a11y.node(title_id) else { assert false; return }
+            assert ti_sem.role is .Heading
+
+            let cl_r = w.slab.shown.presented[cl_ix]
+            assert std.f32.abs(cl_r.w - 48.0) < 0.5 && std.f32.abs(cl_r.h - 48.0) < 0.5
+
+            // Keyboard focus on Close button emits unclipped focus ring
+            w.input_with(mut s, .Focus { id: close_id }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            let .Some(pill_r) = rect_of(w.slab.shown, close_pill_id) else { assert false; return }
+            assert_focus_ring_unclipped(sh.core.fb.quads.view_of(), pill_r, 1024.0, 720.0)
+
+            // Clicking Close dismisses standard side sheet
+            w.input_with(mut s, .Down { x: cl_r.x + 24.0, y: cl_r.y + 24.0 }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: cl_r.x + 24.0, y: cl_r.y + 24.0 }, draw_harness, on_harness)
+            assert !s.show_standard_side && s.standard_side_closes == 1u64
+        }
+    }
+}
+
+test "Modal Side Sheet verifies Dark & Light tokens, 2 Level1 shadows, LTR/RTL 16 pt corners, 320 px clamping, Close focus ring, Escape & scrim" {
+    for use_press in [false, true] {
+        for dark in [true, false] {
+            for rtl in [false, true] {
+                let sc = if dark {
+                    material.color.ColorScheme.baseline_dark()
+                } else {
+                    material.color.ColorScheme.baseline_light()
+                }
+                let s = SheetHarness { dark, rtl, use_press, modal_side_open: true }
+                let w = ui.Scene.open<Msg>(512, 1280.0, 800.0)
+                let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+                let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                    viewport: ui.Rect.new(0.0, 0.0, 1280.0, 800.0)
+                    theme: if dark { .Dark } else { .Light }
+                    ..ui.LayoutLintConfig.strict()
+                })
+                assert findings.len() == 0u64
+
+                let ov = ui.key("root").child("modal_side")
+                let sheet_id = ov.child("anchor").child("sheet")
+                let face_id = sheet_id.child("face")
+                let header_id = face_id.child("header")
+                let title_id = header_id.child("title")
+                let close_id = header_id.child("close")
+                let close_pill_id = close_id.child("pill")
+
+                let .Some(ov_ix) = w.slab.shown.find(ov) else { assert false; return }
+                let .Some(sh_ix) = w.slab.shown.find(sheet_id) else { assert false; return }
+                let .Some(fa_ix) = w.slab.shown.find(face_id) else { assert false; return }
+                let .Some(cl_ix) = w.slab.shown.find(close_id) else { assert false; return }
+
+                // Scrim & modal barrier
+                assert w.slab.shown.style[ov_ix].overlay && w.slab.shown.style[ov_ix].blocks_input
+                assert w.slab.shown.style[ov_ix].bg == .Some(sc.scrim.with_alpha(0.32))
+
+                // LTR vs RTL inner-edge 16 pt radii and edge placement
+                let expected_radii = if rtl {
+                    ui.CornerRadii.new(0.0, 16.0, 16.0, 0.0)
+                } else {
+                    ui.CornerRadii.new(16.0, 0.0, 0.0, 16.0)
+                }
+                assert w.slab.shown.style[sh_ix].radii == .Some(expected_radii)
+                assert w.slab.shown.style[fa_ix].radii == .Some(expected_radii)
+                assert w.slab.shown.style[fa_ix].bg == .Some(sc.surface_container_low)
+                assert w.slab.shown.style[fa_ix].transition is .Inherit
+
+                let sh_r = w.slab.shown.presented[sh_ix]
+                assert std.f32.abs(sh_r.w - 320.0) < 0.5
+                if rtl {
+                    assert std.f32.abs(sh_r.x) < 0.5
+                } else {
+                    assert std.f32.abs(sh_r.right() - 1280.0) < 0.5
+                }
+
+                // Exact 2 Level1 Key + Ambient shadow quads
+                let (n_sh, ab, aa, kb, ka) = count_shadow_quads(sh.core.fb.quads.view_of())
+                let p1 = material.surface.Shadow.pair_for_level(.Level1, dark)
+                assert n_sh == 2u64
+                assert std.f32.abs(ab - p1.ambient.blur) < 0.05
+                assert std.f32.abs(aa - p1.ambient.alpha) < 0.01
+                assert std.f32.abs(kb - p1.key.blur) < 0.05
+                assert std.f32.abs(ka - p1.key.alpha) < 0.01
+
+                // Role.Dialog, pane title, decorative backdrop, TitleLarge RTL heading, Close 48x48 + focus ring
+                let .Some(sem) = w.a11y.node(sheet_id) else { assert false; return }
+                assert sem.role is .Dialog
+                assert has_pane_title(w.slab.v.decl, sheet_id, "Filters")
+                assert w.a11y.node(ov.child("backdrop")) is .None
+                let .Some(ti_ix) = w.slab.shown.find(title_id) else { assert false; return }
+                let expected_align: ui.TextAlign = if rtl { .Right } else { .Left }
+                assert w.slab.shown.style[ti_ix].text_align == .Some(expected_align)
+                let .Some(ti_sem) = w.a11y.node(title_id) else { assert false; return }
+                assert ti_sem.role is .Heading
+
+                let cl_r = w.slab.shown.presented[cl_ix]
+                assert std.f32.abs(cl_r.w - 48.0) < 0.5 && std.f32.abs(cl_r.h - 48.0) < 0.5
+
+                w.input_with(mut s, .Focus { id: close_id }, draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                let .Some(pill_r) = rect_of(w.slab.shown, close_pill_id) else { assert false; return }
+                assert_focus_ring_unclipped(sh.core.fb.quads.view_of(), pill_r, 1280.0, 800.0)
+
+                // Base shortcut blocked behind modal side sheet
+                w.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods {} }, draw_harness, on_harness)
+                assert s.base_shortcuts == 0u64
+
+                // Clicking inside sheet body does NOT dismiss
+                w.input_with(mut s, .Down { x: sh_r.x + 80.0, y: sh_r.y + 300.0 }, draw_harness, on_harness)
+                w.input_with(mut s, .Up { x: sh_r.x + 80.0, y: sh_r.y + 300.0 }, draw_harness, on_harness)
+                assert s.modal_side_open && s.side_dismisses == 0u64
+
+                // Escape dismisses
+                w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_harness, on_harness)
+                assert !s.modal_side_open && s.side_dismisses == 1u64
+
+                // Re-open via dispatch_with and test scrim click dismiss
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                ui.dispatch_with(mut w, mut s, .Plain(.OpenSide), draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                let scrim_x = if rtl { 1200.0 } else { 40.0 }
+                w.input_with(mut s, .Down { x: scrim_x, y: 200.0 }, draw_harness, on_harness)
+                w.input_with(mut s, .Up { x: scrim_x, y: 200.0 }, draw_harness, on_harness)
+                assert !s.modal_side_open && s.side_dismisses == 2u64
+
+                // Re-open via dispatch_with and test Close button press/ripple + click dismiss
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                ui.dispatch_with(mut w, mut s, .Plain(.OpenSide), draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                w.input_with(mut s, .Tick { now_ns: 1_200_000_000u64 }, draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                let .Some(cl_r2) = rect_of(w.slab.shown, close_id) else { assert false; return }
+                w.input_with(mut s, .Down { x: cl_r2.x + 24.0, y: cl_r2.y + 24.0 }, draw_harness, on_harness)
+                if use_press {
+                    assert s.press.is_pressed(close_id)
+                }
+                w.input_with(mut s, .Up { x: cl_r2.x + 24.0, y: cl_r2.y + 24.0 }, draw_harness, on_harness)
+                if use_press {
+                    assert !s.press.is_pressed(close_id)
+                }
+                assert !s.modal_side_open && s.side_dismisses == 3u64
+            }
+        }
+    }
+}
+
+test "Modal Side Sheet clamps cleanly on narrow 320 px and 280 px viewports with zero overflow" {
+    for vw in [320.0f32, 280.0f32] {
+        let s = SheetHarness {
+            modal_side_open: true
+            side_spec: material.sheet.SideSheetSpec { width: 400.0 }
+        }
+        let w = ui.Scene.open<Msg>(512, vw, 728.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let sheet_id = ui.key("root").child("modal_side").child("anchor").child("sheet")
+        let .Some(sh_r) = rect_of(w.slab.shown, sheet_id) else { assert false; return }
+        let expected_w = if vw == 320.0 { 264.0 } else { 232.0 }
+        assert std.f32.abs(sh_r.w - expected_w) < 0.5
+        assert sh_r.x >= 47.5 && sh_r.right() <= vw + 0.5
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, vw, 728.0)
+            theme: .Dark
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        // Remaining scrim strip on the left is clickable and dismisses the modal side sheet
+        w.input_with(mut s, .Down { x: 16.0, y: 200.0 }, draw_harness, on_harness)
+        w.input_with(mut s, .Up { x: 16.0, y: 200.0 }, draw_harness, on_harness)
+        assert !s.modal_side_open && s.side_dismisses == 1u64
+    }
+}
+
+test "Stateless standard_bottom_sheet (.Hug without drag handle) and modal_side_sheet (show_close: false) behave cleanly" {
+    let s = SheetHarness {
+        use_press: false
+        show_standard_bottom: true
+        standard_detent: .Expanded
+        bottom_spec: material.sheet.BottomSheetSpec {
+            show_drag_handle: false
+            expanded_height: 0.0
+        }
+    }
+    let w = ui.Scene.open<Msg>(512, 800.0, 600.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let face_id = ui.key("root").child("stage").child("main").child("std_bottom").child("sheet").child("face")
+    assert w.slab.shown.find(face_id.child("drag_handle")) is .None
+    let .Some(fa_r) = rect_of(w.slab.shown, face_id) else { assert false; return }
+    let .Some(copy_r) = rect_of(w.slab.shown, face_id.child("body").child("copy")) else { assert false; return }
+    // Without drag handle, default top padding is 24.0 pt
+    assert std.f32.abs((copy_r.y - fa_r.y) - 24.0) < 0.5
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 800.0, 600.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    // Modal side sheet with show_close: false omits Close button while keeping Escape dismissal
+    let s2 = SheetHarness {
+        modal_side_open: true
+        side_spec: material.sheet.SideSheetSpec { show_close: false }
+    }
+    let w2 = ui.Scene.open<Msg>(512, 800.0, 600.0)
+    let sh2 = ui.Window.headless(.Dark)
+    let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw_harness)
+    let hdr_id = ui.key("root").child("modal_side").child("anchor").child("sheet").child("face").child("header")
+    assert w2.slab.shown.find(hdr_id.child("close")) is .None
+    assert w2.slab.shown.find(hdr_id.child("title")) is .Some(_)
+    w2.input_with(mut s2, .Key { key: .Escape, mods: ui.Mods {} }, draw_harness, on_harness)
+    assert !s2.modal_side_open && s2.side_dismisses == 1u64
+}
+
+test "warm-frame Sheets allocate zero heap memory across Standard & Modal Bottom and Side Sheets" {
+    let configs: [(bool, bool, bool, bool); 4] = [
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (false, false, false, true),
+    ]
+    for (sb, mb, ss, ms) in configs {
+        let s = SheetHarness {
+            use_press: true
+            show_standard_bottom: sb
+            modal_bottom_open: mb
+            show_standard_side: ss
+            modal_side_open: ms
+            bottom_spec: material.sheet.BottomSheetSpec { expanded_height: 200.0 }
+        }
+        let w = ui.Scene.open<Msg>(512, 1280.0, 800.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let before = std.perf.heap_allocs()
+        for i in 1u64..=10u64 {
+            w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        }
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}

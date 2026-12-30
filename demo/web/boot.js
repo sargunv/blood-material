@@ -15,6 +15,7 @@ const PAGES = [
   { slug: 'progress', label: 'Progress' },
   { slug: 'selection', label: 'Selection' },
   { slug: 'containment', label: 'Containment & Chips' },
+  { slug: 'overlays', label: 'Overlays & Menus' },
 ]
 const LABEL_TO_SLUG = new Map(PAGES.map(p => [p.label, p.slug]))
 const SLUG_TO_LABEL = new Map(PAGES.map(p => [p.slug, p.label]))
@@ -139,6 +140,7 @@ const SLUG_TO_KEY = new Map([
   ['progress', '9'],
   ['selection', '0'],
   ['containment', 'c'],
+  ['overlays', 'o'],
 ])
 const observedAccess = new WeakSet()
 
@@ -197,7 +199,7 @@ function syncAccessState() {
     }
   }
 
-  // 3. Resolve initial `?page=<slug>` once via the '1'..'0'/'c' keyboard shortcuts (works on every
+  // 3. Resolve initial `?page=<slug>` once via the '1'..'0'/'c'/'o' keyboard shortcuts (works on every
   //    viewport size including short 680x320 rails and Compact 390x728), and clear
   //    `pendingInitialPage` immediately so it can never hijack subsequent user navigation.
   if (pendingInitialPage) {

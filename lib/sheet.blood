@@ -1,0 +1,1369 @@
+/// Material 3 Expressive Bottom Sheets (Standard & Modal) and Side Sheets (Standard & Modal)
+/// matching `androidx.compose.material3:material3:1.4.0` (`SheetBottomTokens.kt`,
+/// `SheetDefaults.kt`, `ScrimTokens.kt`) and the Material 3 Side Sheets specification.
+///
+/// Built directly on `material.Theme`, `material.surface`, `material.typography`, and
+/// `material.icon_button` with two-layer Key + Ambient shadows
+/// (`material.surface.Shadow.pair_for_level`), full-viewport `Scrim @ 0.32` modal barriers,
+/// interactive `32 × 4` pt drag handles (`48` pt touch wrapper, `56` pt positional dismiss
+/// threshold via `View.on_drag`), `DefaultSpatial` spring-animated peek/expanded height on
+/// standard bottom sheets, LTR/RTL inner divider & `16` pt corner mirroring on side sheets,
+/// `Role.Dialog` + `describe_pane_title` + `describe_heading` accessibility semantics,
+/// `Escape` and scrim click dismissal, `Style.transition: .Inherit`, and zero warm-frame
+/// heap allocations.
+namespace material.sheet
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Material 3 Sheet Tokens & Constants
+// ---------------------------------------------------------------------------
+
+/// Modal backdrop scrim opacity (`ScrimTokens.ContainerOpacity = 0.32f`).
+pub const SCRIM_ALPHA: f32 = 0.32
+
+/// Top corner radius (pt) for Bottom Sheets (`SheetBottomTokens.DockedContainerShape = CornerExtraLargeTop`).
+pub const BOTTOM_SHEET_CORNER_RADIUS: f32 = 28.0
+/// Maximum width (pt) for Bottom Sheets (`BottomSheetDefaults.SheetMaxWidth = 640.dp`).
+pub const BOTTOM_SHEET_MAX_WIDTH: f32 = 640.0
+/// Default peek height (pt) for Standard Bottom Sheets (`BottomSheetDefaults.SheetPeekHeight = 56.dp`).
+pub const BOTTOM_SHEET_PEEK_HEIGHT: f32 = 56.0
+/// Drag handle pill width (pt) (`SheetBottomTokens.DockedDragHandleWidth = 32.0.dp`).
+pub const DRAG_HANDLE_WIDTH: f32 = 32.0
+/// Drag handle pill height (pt) (`SheetBottomTokens.DockedDragHandleHeight = 4.0.dp`).
+pub const DRAG_HANDLE_HEIGHT: f32 = 4.0
+/// Vertical padding above and below the drag handle pill (`DragHandleVerticalPadding = 22.dp`).
+pub const DRAG_HANDLE_PAD_Y: f32 = 22.0
+/// Total vertical touch target height (pt) of the drag handle wrapper (`22 + 4 + 22 = 48.0` pt).
+pub const DRAG_HANDLE_HIT_HEIGHT: f32 = 48.0
+/// Downward drag distance (pt) required to dismiss a Modal Bottom Sheet (`BottomSheetDefaults.PositionalThreshold = 56.dp`).
+pub const POSITIONAL_THRESHOLD: f32 = 56.0
+/// Vertical slide-in offset (pt) for Modal Bottom Sheet enter transitions (`enter_dy = 40.0`).
+pub const BOTTOM_SHEET_ENTER_DY: f32 = 40.0
+/// Default horizontal and bottom content padding (pt) for Bottom Sheets.
+pub const BOTTOM_SHEET_PAD: f32 = 24.0
+
+/// Minimum width (pt) for Standard and Modal Side Sheets per M3 Side Sheets spec (`256` dp).
+pub const SIDE_SHEET_MIN_WIDTH: f32 = 256.0
+/// Default width (pt) for Standard and Modal Side Sheets (`320` dp).
+pub const SIDE_SHEET_DEFAULT_WIDTH: f32 = 320.0
+/// Maximum width (pt) for Standard and Modal Side Sheets (`400` dp).
+pub const SIDE_SHEET_MAX_WIDTH: f32 = 400.0
+/// Inner-edge corner radius (pt) for Modal Side Sheets (`16` dp).
+pub const SIDE_SHEET_CORNER_RADIUS: f32 = 16.0
+/// Header and content padding (pt) for Side Sheets (`24` dp).
+pub const SIDE_SHEET_PAD: f32 = 24.0
+/// Inner edge divider thickness (pt) for Standard Side Sheets (`1` dp).
+pub const SIDE_SHEET_DIVIDER_W: f32 = 1.0
+/// Preferred scrim clearance (pt) beside a Modal Side Sheet (`56` dp).
+pub const SIDE_SHEET_SCRIM_MARGIN: f32 = 56.0
+/// Minimum clickable scrim strip (pt) preserved beside a Modal Side Sheet on narrow viewports (`48` dp).
+pub const SIDE_SHEET_MIN_SCRIM_STRIP: f32 = 48.0
+
+priv const BOTTOM_SHEET_MIN_SCRIM_TOP: f32 = 56.0
+priv const SIDE_SHEET_HEADER_BOTTOM_GAP: f32 = 16.0
+priv const SIDE_SHEET_HEADER_ITEM_GAP: f32 = 8.0
+
+// ---------------------------------------------------------------------------
+// 2. Public Specs, Detents & Resolved Token Descriptors
+// ---------------------------------------------------------------------------
+
+/// Resting height state for `standard_bottom_sheet` and `standard_bottom_sheet_toggle`.
+@derive(Copy, Eq, Hash, Show)
+pub enum SheetDetent {
+    /// Collapsed to `spec.peek_height` (`56.0` pt default).
+    Peek
+    /// Expanded to `spec.expanded_height` (or natural `.Hug` height when `expanded_height <= 0.0`).
+    Expanded
+}
+
+/// Configuration for `standard_bottom_sheet`, `standard_bottom_sheet_toggle`,
+/// `modal_bottom_sheet`, and `press_modal_bottom_sheet`.
+///
+/// Flat `Copy` struct (`<= 64` bytes).
+@derive(Copy, Eq)
+pub struct BottomSheetSpec {
+    /// Renders the M3 `32 × 4` pt capsule drag handle inside a `48` pt vertical touch wrapper.
+    pub show_drag_handle: bool = true
+    /// Dismisses a modal bottom sheet when clicking the backdrop scrim.
+    pub dismiss_on_scrim: bool = true
+    /// Dismisses a modal bottom sheet when pressing `Escape`.
+    pub dismiss_on_escape: bool = true
+    /// Wraps the sheet body in a vertical `Scroll` container when `true`.
+    pub scroll_content: bool = false
+    /// Maximum sheet width in logical points (clamped to `<= BOTTOM_SHEET_MAX_WIDTH` = `640.0`).
+    pub max_width: f32 = BOTTOM_SHEET_MAX_WIDTH
+    /// Collapsed height (pt) for `standard_bottom_sheet` in `.Peek` (`56.0` pt default).
+    pub peek_height: f32 = BOTTOM_SHEET_PEEK_HEIGHT
+    /// Explicit expanded height (pt) for spring-animated `standard_bottom_sheet` (`0.0` hugs content).
+    pub expanded_height: f32 = 0.0
+    /// Optional maximum height cap (pt) for the sheet container (`0.0` auto-caps to `vp.h - 56`).
+    pub max_height: f32 = 0.0
+    /// Inner body padding (`ui.Insets.unset()` applies `24` pt horizontal/bottom and `0` top with
+    /// drag handle, or `24` pt all sides without drag handle).
+    pub pad: ui.Insets = ui.Insets.unset()
+}
+
+/// Configuration for `standard_side_sheet`, `press_standard_side_sheet`,
+/// `modal_side_sheet`, and `press_modal_side_sheet`.
+///
+/// Flat `Copy` struct (`<= 64` bytes).
+@derive(Copy, Eq)
+pub struct SideSheetSpec {
+    /// Preferred sheet width in logical points (`256.0..400.0`, default `320.0`).
+    pub width: f32 = SIDE_SHEET_DEFAULT_WIDTH
+    /// Renders the trailing `48 × 48` `Close` icon button (`on_surface_variant`).
+    pub show_close: bool = true
+    /// Dismisses a modal side sheet when clicking the backdrop scrim.
+    pub dismiss_on_scrim: bool = true
+    /// Dismisses a modal side sheet when pressing `Escape`.
+    pub dismiss_on_escape: bool = true
+    /// Wraps the body below the pinned header in a vertical `Scroll` container (`true` default).
+    pub scroll_content: bool = true
+    /// Header and body padding (`24.0` pt all sides by default).
+    pub pad: ui.Insets = ui.Insets.all(SIDE_SHEET_PAD)
+}
+
+/// Resolved container, ink, scrim, drag handle, corner radii, elevation, and geometry tokens
+/// for a Bottom Sheet under a concrete `ColorScheme`.
+@derive(Eq)
+pub struct ResolvedBottomSheet {
+    pub bg: ui.Color
+    pub fg: ui.Color
+    pub scrim: ui.Color
+    pub drag_handle: ui.Color
+    pub radii: ui.CornerRadii
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+    pub max_width: f32
+    pub peek_height: f32
+}
+
+/// Resolved container, ink, close icon ink, scrim, divider, corner radii, elevation, and width
+/// tokens for a Standard or Modal Side Sheet under a concrete `ColorScheme`.
+@derive(Eq)
+pub struct ResolvedSideSheet {
+    pub bg: ui.Color
+    pub fg: ui.Color
+    pub close_fg: ui.Color
+    pub scrim: ui.Color
+    pub divider: Option<ui.Color>
+    pub divider_w: f32
+    pub radii: ui.CornerRadii
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+    pub width: f32
+}
+
+// ---------------------------------------------------------------------------
+// 3. Pure Zero-Allocation Token & Geometry Helpers
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn clean_pos_or(v: f32, fallback: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { fallback } else { ui.nonneg_f32(v) }
+}
+
+/// Returns the Material 3 modal scrim color (`scheme.scrim.with_alpha(0.32)`).
+@budget(max_heap_allocs: 0)
+pub fn scrim_color(scheme: material.color.ColorScheme) -> ui.Color {
+    scheme.scrim.with_alpha(SCRIM_ALPHA)
+}
+
+/// Returns `CornerExtraLargeTop` (`28, 28, 0, 0`) per `SheetBottomTokens.DockedContainerShape`.
+@budget(max_heap_allocs: 0)
+pub fn bottom_sheet_radii() -> ui.CornerRadii {
+    ui.CornerRadii.new(BOTTOM_SHEET_CORNER_RADIUS, BOTTOM_SHEET_CORNER_RADIUS, 0.0, 0.0)
+}
+
+/// Returns the `16.0` pt inner-edge corner radii for a Modal Side Sheet:
+/// `(16, 0, 0, 16)` in LTR (trailing edge) and `(0, 16, 16, 0)` in RTL (leading edge).
+@budget(max_heap_allocs: 0)
+pub fn modal_side_sheet_radii(rtl: bool) -> ui.CornerRadii {
+    let r = SIDE_SHEET_CORNER_RADIUS
+    if rtl {
+        ui.CornerRadii.new(0.0, r, r, 0.0)
+    } else {
+        ui.CornerRadii.new(r, 0.0, 0.0, r)
+    }
+}
+
+/// Clamps `requested_max_w` to `(0, BOTTOM_SHEET_MAX_WIDTH]` (`640.0` pt default).
+@budget(max_heap_allocs: 0)
+pub fn resolve_bottom_sheet_max_width(requested_max_w: f32) -> f32 {
+    let raw = clean_pos_or(requested_max_w, BOTTOM_SHEET_MAX_WIDTH)
+    std.num.min<f32>(raw, BOTTOM_SHEET_MAX_WIDTH)
+}
+
+/// Computes the presented width of a Bottom Sheet for viewport width `vp_w`, capped at
+/// `resolve_bottom_sheet_max_width(requested_max_w)` (`640.0` pt) and never exceeding `vp_w`.
+@budget(max_heap_allocs: 0)
+pub fn bottom_sheet_width(requested_max_w: f32, vp_w: f32) -> f32 {
+    let max_w = resolve_bottom_sheet_max_width(requested_max_w)
+    let vw = ui.nonneg_f32(vp_w)
+    if !(vw > 0.0) { return max_w }
+    std.num.min<f32>(vw, max_w)
+}
+
+/// Clamps a Standard Side Sheet's requested width into `[256.0, 400.0]` (`320.0` default).
+@budget(max_heap_allocs: 0)
+pub fn standard_side_sheet_width(requested_w: f32) -> f32 {
+    let raw = clean_pos_or(requested_w, SIDE_SHEET_DEFAULT_WIDTH)
+    std.num.clamp<f32>(raw, SIDE_SHEET_MIN_WIDTH, SIDE_SHEET_MAX_WIDTH)
+}
+
+/// Computes the presented width of a Modal Side Sheet for viewport width `vp_w`:
+/// `min(max(vp.w - 56.0, 256.0), clamp(requested_w, 256.0, 400.0))`, further capped to
+/// `vp.w - 48.0` on narrow viewports so a clickable scrim strip always remains and the sheet
+/// never overflows.
+@budget(max_heap_allocs: 0)
+pub fn modal_side_sheet_width(requested_w: f32, vp_w: f32) -> f32 {
+    let req = standard_side_sheet_width(requested_w)
+    let vw = ui.nonneg_f32(vp_w)
+    if !(vw > 0.0) { return req }
+    let preferred = std.num.min<f32>(
+        std.num.max<f32>(vw - SIDE_SHEET_SCRIM_MARGIN, SIDE_SHEET_MIN_WIDTH),
+        req,
+    )
+    if vw > SIDE_SHEET_MIN_SCRIM_STRIP {
+        std.num.min<f32>(preferred, vw - SIDE_SHEET_MIN_SCRIM_STRIP)
+    } else {
+        std.num.min<f32>(preferred, vw)
+    }
+}
+
+/// True when `ev` completes a downward drag gesture of at least `threshold` pt
+/// (`POSITIONAL_THRESHOLD = 56.0` pt by default).
+@budget(max_heap_allocs: 0)
+pub fn drag_should_dismiss(ev: ui.DragEvent, threshold: f32 = POSITIONAL_THRESHOLD) -> bool {
+    if !(ev.kind is .End) { return false }
+    if !std.f32.is_finite(ev.y) || !std.f32.is_finite(ev.start_y) { return false }
+    let thresh = clean_pos_or(threshold, POSITIONAL_THRESHOLD)
+    (ev.y - ev.start_y) >= thresh
+}
+
+/// True when `ev` completes an upward drag gesture of at least `threshold` pt.
+@budget(max_heap_allocs: 0)
+pub fn drag_should_expand(ev: ui.DragEvent, threshold: f32 = POSITIONAL_THRESHOLD) -> bool {
+    if !(ev.kind is .End) { return false }
+    if !std.f32.is_finite(ev.y) || !std.f32.is_finite(ev.start_y) { return false }
+    let thresh = clean_pos_or(threshold, POSITIONAL_THRESHOLD)
+    (ev.start_y - ev.y) >= thresh
+}
+
+/// Resolves `spec` against `scheme` into exact Compose `material3:1.4.0` Bottom Sheet tokens
+/// with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn BottomSheetSpec.resolve(
+    spec: BottomSheetSpec,
+    scheme: material.color.ColorScheme,
+) -> ResolvedBottomSheet {
+    let bg = scheme.surface_container_low
+    let fg = material.surface.content_color_for(scheme, bg)
+    let dark = scheme.is_dark()
+    ResolvedBottomSheet {
+        bg
+        fg
+        scrim: scrim_color(scheme)
+        drag_handle: scheme.on_surface_variant
+        radii: bottom_sheet_radii()
+        elevation: .Level1
+        shadows: material.surface.Shadow.pair_for_level(.Level1, dark)
+        max_width: resolve_bottom_sheet_max_width(spec.max_width)
+        peek_height: clean_pos_or(spec.peek_height, BOTTOM_SHEET_PEEK_HEIGHT)
+    }
+}
+
+/// Resolves `spec` against `scheme` into exact M3 Standard Side Sheet tokens
+/// (`surface`, `Level0` 0 shadow quads, `0.0` pt radii, `1.0` pt `outline_variant` divider).
+@budget(max_heap_allocs: 0)
+pub fn SideSheetSpec.resolve_standard(
+    spec: SideSheetSpec,
+    scheme: material.color.ColorScheme,
+) -> ResolvedSideSheet {
+    let bg = scheme.surface
+    let fg = material.surface.content_color_for(scheme, bg)
+    ResolvedSideSheet {
+        bg
+        fg
+        close_fg: scheme.on_surface_variant
+        scrim: ui.Color.clear()
+        divider: .Some(scheme.outline_variant)
+        divider_w: SIDE_SHEET_DIVIDER_W
+        radii: ui.CornerRadii.zero()
+        elevation: .Level0
+        shadows: material.surface.ShadowPair.none()
+        width: standard_side_sheet_width(spec.width)
+    }
+}
+
+/// Resolves `spec` against `scheme`, viewport width `vp_w`, and `rtl` into exact M3 Modal Side
+/// Sheet tokens (`surface_container_low`, `Level1` two-layer Key + Ambient shadows, `16.0` pt
+/// inner-edge LTR/RTL mirrored radii, `Scrim @ 0.32`, clamped width).
+@budget(max_heap_allocs: 0)
+pub fn SideSheetSpec.resolve_modal(
+    spec: SideSheetSpec,
+    scheme: material.color.ColorScheme,
+    vp_w: f32,
+    rtl: bool,
+) -> ResolvedSideSheet {
+    let bg = scheme.surface_container_low
+    let fg = material.surface.content_color_for(scheme, bg)
+    let dark = scheme.is_dark()
+    ResolvedSideSheet {
+        bg
+        fg
+        close_fg: scheme.on_surface_variant
+        scrim: scrim_color(scheme)
+        divider: .None
+        divider_w: 0.0
+        radii: modal_side_sheet_radii(rtl)
+        elevation: .Level1
+        shadows: material.surface.Shadow.pair_for_level(.Level1, dark)
+        width: modal_side_sheet_width(spec.width, vp_w)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_bottom_sheet_pad(spec: BottomSheetSpec) -> ui.Insets {
+    if spec.pad.specified {
+        return spec.pad
+    }
+    if spec.show_drag_handle {
+        ui.Insets {
+            left: BOTTOM_SHEET_PAD
+            top: 0.0
+            right: BOTTOM_SHEET_PAD
+            bottom: BOTTOM_SHEET_PAD
+            specified: true
+        }
+    } else {
+        ui.Insets.all(BOTTOM_SHEET_PAD)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_modal_bottom_max_h(spec: BottomSheetSpec, vp_h: f32) -> f32 {
+    let vh = ui.nonneg_f32(vp_h)
+    let vp_cap: f32 = if vh > BOTTOM_SHEET_MIN_SCRIM_TOP {
+        vh - BOTTOM_SHEET_MIN_SCRIM_TOP
+    } else {
+        vh
+    }
+    if std.f32.is_finite(spec.max_height) && spec.max_height > 0.0 {
+        if vp_cap > 0.0 {
+            std.num.min<f32>(spec.max_height, vp_cap)
+        } else {
+            spec.max_height
+        }
+    } else {
+        vp_cap
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_side_sheet_pad(spec: SideSheetSpec) -> ui.Insets {
+    if spec.pad.specified { spec.pad } else { ui.Insets.all(SIDE_SHEET_PAD) }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Internal Drag Handle & Side Sheet Header Helpers
+// ---------------------------------------------------------------------------
+
+priv fn emit_drag_handle_visual<Msg>(
+    mut v: ui.View<Msg>,
+    handle_color: ui.Color,
+    decorative_wrapper: bool,
+) {
+    let handle_st = v.style(ui.Style {
+        pad: ui.Insets.xy(0.0, DRAG_HANDLE_PAD_Y)
+        transition: .Inherit
+    })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(handle_color)
+        corners: .Capsule
+        transition: .Inherit
+    })
+    let hg: ui.Group = v.open_row("drag_handle", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: DRAG_HANDLE_HIT_HEIGHT }
+        align: .Center
+        justify: .Center
+        style: handle_st
+    })
+    defer v.end(move hg)
+    if decorative_wrapper { v.decorative() }
+    v.rect("pill", ui.Box {
+        w: .Fixed { pt: DRAG_HANDLE_WIDTH }
+        h: .Fixed { pt: DRAG_HANDLE_HEIGHT }
+        style: pill_st
+    })
+    v.decorative()
+}
+
+priv fn emit_bottom_sheet_body<Msg>(
+    mut v: ui.View<Msg>,
+    fill_h: bool,
+    scroll: bool,
+    pad: ui.Insets,
+    fg: ui.Color,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) {
+    let bh: ui.Sizing = if fill_h { .Fill } else { .Hug }
+    if scroll {
+        let sg: ui.Group = v.open_scroll("body", ui.Box { w: .Fill, h: bh, pad })
+        defer v.end(move sg)
+        body(mut v, move fg)
+    } else {
+        let cg: ui.Group = v.open_col("body", ui.Box { w: .Fill, h: bh, pad })
+        defer v.end(move cg)
+        body(mut v, move fg)
+    }
+}
+
+priv fn emit_side_sheet_header_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    title: str,
+    fg: ui.Color,
+    pad: ui.Insets,
+    show_close: bool,
+    move on_close: Option<Msg>,
+) needs { material.Theme } {
+    let has_title = !title.is_empty()
+    let has_close = show_close && on_close is .Some(_)
+    if !has_title && !has_close { return }
+
+    let ty = material.Theme.typography()
+    let hdr_pad = ui.Insets {
+        left: pad.left
+        top: pad.top
+        right: pad.right
+        bottom: SIDE_SHEET_HEADER_BOTTOM_GAP
+        specified: true
+    }
+    let hg: ui.Group = v.open_row("header", ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Center
+        gap: SIDE_SHEET_HEADER_ITEM_GAP
+        pad: hdr_pad
+    })
+    defer v.end(move hg)
+
+    if has_title {
+        let align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+        let title_st = v.style(ui.Style {
+            font: ty.get(.TitleLarge).font_aligned(align)
+            text_align: .Some(align)
+            color: .Some(fg)
+            transition: .Inherit
+        })
+        v.text_box("title", title, .Fill, .Hug, title_st)
+        v.describe_heading()
+    } else {
+        v.spacer("title_spacer", .Fill, .Fixed { pt: 0.0 })
+    }
+
+    if show_close {
+        if move on_close is .Some(msg) {
+            material.icon_button(
+                mut v, "close", .Close, "Close",
+                material.IconButtonStyle {
+                    variant: .Standard
+                    size: .Small
+                    min_touch_target: true
+                },
+                move msg,
+            )
+        }
+    }
+}
+
+priv fn emit_side_sheet_header_press<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    title: str,
+    fg: ui.Color,
+    pad: ui.Insets,
+    show_close: bool,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move close_action: Option<A>,
+) needs { material.Theme } {
+    let has_title = !title.is_empty()
+    let has_close = show_close && close_action is .Some(_)
+    if !has_title && !has_close { return }
+
+    let ty = material.Theme.typography()
+    let hdr_pad = ui.Insets {
+        left: pad.left
+        top: pad.top
+        right: pad.right
+        bottom: SIDE_SHEET_HEADER_BOTTOM_GAP
+        specified: true
+    }
+    let hg: ui.Group = v.open_row("header", ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Center
+        gap: SIDE_SHEET_HEADER_ITEM_GAP
+        pad: hdr_pad
+    })
+    defer v.end(move hg)
+
+    if has_title {
+        let align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+        let title_st = v.style(ui.Style {
+            font: ty.get(.TitleLarge).font_aligned(align)
+            text_align: .Some(align)
+            color: .Some(fg)
+            transition: .Inherit
+        })
+        v.text_box("title", title, .Fill, .Hug, title_st)
+        v.describe_heading()
+    } else {
+        v.spacer("title_spacer", .Fill, .Fixed { pt: 0.0 })
+    }
+
+    if show_close {
+        if move close_action is .Some(act) {
+            material.press_icon_button(
+                mut v, "close", .Close, "Close",
+                material.IconButtonStyle {
+                    variant: .Standard
+                    size: .Small
+                    min_touch_target: true
+                },
+                press, on_action, move act,
+            )
+        }
+    }
+}
+
+priv fn emit_side_sheet_body<Msg>(
+    mut v: ui.View<Msg>,
+    scroll: bool,
+    has_header: bool,
+    pad: ui.Insets,
+    fg: ui.Color,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) {
+    let body_pad = if has_header {
+        ui.Insets {
+            left: pad.left
+            top: 0.0
+            right: pad.right
+            bottom: pad.bottom
+            specified: true
+        }
+    } else {
+        pad
+    }
+    if scroll {
+        let sg: ui.Group = v.open_scroll("body", ui.Box { w: .Fill, h: .Fill, pad: body_pad })
+        defer v.end(move sg)
+        body(mut v, move fg)
+    } else {
+        let cg: ui.Group = v.open_col("body", ui.Box { w: .Fill, h: .Fill, pad: body_pad })
+        defer v.end(move cg)
+        body(mut v, move fg)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Standard & Modal Bottom Sheets
+// ---------------------------------------------------------------------------
+
+priv fn standard_bottom_sheet_impl<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    detent: SheetDetent,
+    spec: BottomSheetSpec,
+    move on_toggle: Option<Msg>,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let rb = spec.resolve(scheme)
+    let pad = resolve_bottom_sheet_pad(spec)
+    let has_fixed_expanded = std.f32.is_finite(spec.expanded_height) && spec.expanded_height > 0.0
+    let exp_h = if has_fixed_expanded {
+        std.num.max<f32>(spec.expanded_height, rb.peek_height)
+    } else {
+        rb.peek_height
+    }
+    let target_h: f32 = match detent {
+        .Peek => rb.peek_height
+        .Expanded => exp_h
+    }
+    let use_fixed_h = (detent is .Peek) || has_fixed_expanded
+
+    let amb_st = v.style(rb.shadows.ambient.apply(ui.Style {
+        overlay: false
+        blocks_input: false
+        bg: .None
+        radii: .Some(rb.radii)
+        pad: ui.Insets.zero()
+        clip_children: false
+        transition: .Inherit
+    }))
+    let face_st = v.style(rb.shadows.key.apply(ui.Style {
+        overlay: false
+        blocks_input: false
+        bg: .Some(rb.bg)
+        color: .Some(rb.fg)
+        radii: .Some(rb.radii)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    }))
+
+    let wg: ui.Group = v.open_col(key, ui.Box { w: .Fill, h: .Hug, align: .Center })
+    defer v.end(move wg)
+
+    let cur_h = std.num.max<f32>(v.spring("height", target_h, mo.token(.DefaultSpatial)), 1.0)
+    let sheet_h: ui.Sizing = if use_fixed_h { .Fixed { pt: cur_h } } else { .Hug }
+    let min_h: f32 = if use_fixed_h { 0.0 } else { rb.peek_height }
+    let max_h: f32 = if !use_fixed_h && std.f32.is_finite(spec.max_height) && spec.max_height > 0.0 {
+        spec.max_height
+    } else {
+        0.0
+    }
+
+    let ag: ui.Group = v.open_stack("sheet", ui.Box {
+        w: .Fill
+        h: sheet_h
+        max_w: rb.max_width
+        min_h
+        max_h
+        style: amb_st
+    })
+    defer v.end(move ag)
+
+    let face_h: ui.Sizing = if use_fixed_h { .Fill } else { .Hug }
+    let fg_grp: ui.Group = v.open_col("face", ui.Box {
+        w: .Fill
+        h: face_h
+        style: face_st
+    })
+    defer v.end(move fg_grp)
+
+    if spec.show_drag_handle {
+        let interactive = on_toggle is .Some(_)
+        emit_drag_handle_visual(mut v, rb.drag_handle, !interactive)
+        if move on_toggle is .Some(msg) {
+            v.describe_label("Drag handle")
+            v.on_click(msg.clone())
+            v.on_drag(|ev| {
+                let trig = match detent {
+                    .Peek => drag_should_expand(ev)
+                    .Expanded => drag_should_dismiss(ev)
+                }
+                if trig { .Some(msg.clone()) } else { .None }
+            })
+        }
+    }
+
+    // When constrained to fixed peek/spring height, scroll the inner body so collapsed content
+    // clips cleanly without triggering layout overflow findings.
+    let use_scroll = spec.scroll_content || use_fixed_h
+    emit_bottom_sheet_body(mut v, use_fixed_h, use_scroll, pad, rb.fg, body)
+}
+
+/// Emits a non-modal docked Material 3 Standard Bottom Sheet (`overlay: false`,
+/// `blocks_input: false`) styled with `surface_container_low`, `CornerExtraLargeTop`
+/// (`28, 28, 0, 0`), two-layer `Level1` Key + Ambient shadows, `640.0` pt centered max width,
+/// optional `32 × 4` pt capsule drag handle, and `DefaultSpatial` spring-animated peek/expanded
+/// height.
+pub fn standard_bottom_sheet<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    detent: SheetDetent,
+    spec: BottomSheetSpec,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let rb = spec.resolve(scheme)
+    let pad = resolve_bottom_sheet_pad(spec)
+    let has_fixed_expanded = std.f32.is_finite(spec.expanded_height) && spec.expanded_height > 0.0
+    let exp_h = if has_fixed_expanded {
+        std.num.max<f32>(spec.expanded_height, rb.peek_height)
+    } else {
+        rb.peek_height
+    }
+    let target_h: f32 = match detent {
+        .Peek => rb.peek_height
+        .Expanded => exp_h
+    }
+    let use_fixed_h = (detent is .Peek) || has_fixed_expanded
+
+    let amb_st = v.style(rb.shadows.ambient.apply(ui.Style {
+        overlay: false
+        blocks_input: false
+        bg: .None
+        radii: .Some(rb.radii)
+        pad: ui.Insets.zero()
+        clip_children: false
+        transition: .Inherit
+    }))
+    let face_st = v.style(rb.shadows.key.apply(ui.Style {
+        overlay: false
+        blocks_input: false
+        bg: .Some(rb.bg)
+        color: .Some(rb.fg)
+        radii: .Some(rb.radii)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    }))
+
+    let wg: ui.Group = v.open_col(key, ui.Box { w: .Fill, h: .Hug, align: .Center })
+    defer v.end(move wg)
+
+    let cur_h = std.num.max<f32>(v.spring("height", target_h, mo.token(.DefaultSpatial)), 1.0)
+    let sheet_h: ui.Sizing = if use_fixed_h { .Fixed { pt: cur_h } } else { .Hug }
+    let min_h: f32 = if use_fixed_h { 0.0 } else { rb.peek_height }
+    let max_h: f32 = if !use_fixed_h && std.f32.is_finite(spec.max_height) && spec.max_height > 0.0 {
+        spec.max_height
+    } else {
+        0.0
+    }
+
+    let ag: ui.Group = v.open_stack("sheet", ui.Box {
+        w: .Fill
+        h: sheet_h
+        max_w: rb.max_width
+        min_h
+        max_h
+        style: amb_st
+    })
+    defer v.end(move ag)
+
+    let face_h: ui.Sizing = if use_fixed_h { .Fill } else { .Hug }
+    let fg_grp: ui.Group = v.open_col("face", ui.Box {
+        w: .Fill
+        h: face_h
+        style: face_st
+    })
+    defer v.end(move fg_grp)
+
+    if spec.show_drag_handle {
+        emit_drag_handle_visual(mut v, rb.drag_handle, true)
+    }
+
+    let use_scroll = spec.scroll_content || use_fixed_h
+    emit_bottom_sheet_body(mut v, use_fixed_h, use_scroll, pad, rb.fg, body)
+}
+
+/// Like `standard_bottom_sheet`, wiring the drag handle so clicking or swiping `>= 56` pt
+/// (upward in `.Peek`, downward in `.Expanded`) emits `on_toggle`.
+pub fn standard_bottom_sheet_toggle<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    detent: SheetDetent,
+    spec: BottomSheetSpec,
+    move on_toggle: Msg,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    standard_bottom_sheet_impl(mut v, key, detent, spec, .Some(move on_toggle), body)
+}
+
+priv fn modal_bottom_sheet_impl<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    title: str,
+    spec: BottomSheetSpec,
+    move on_dismiss: Msg,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    if !open {
+        let _ = move on_dismiss
+        return
+    }
+    let scheme = material.Theme.colors()
+    let rb = spec.resolve(scheme)
+    let vp = v.vp()
+    let sheet_w = bottom_sheet_width(spec.max_width, vp.w)
+    let max_h = resolve_modal_bottom_max_h(spec, vp.h)
+    let min_h: f32 = if max_h > 0.0 {
+        std.num.min<f32>(rb.peek_height, max_h)
+    } else {
+        rb.peek_height
+    }
+    let pad = resolve_bottom_sheet_pad(spec)
+
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rb.scrim)
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let amb_st = v.style(rb.shadows.ambient.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .None
+        radii: .Some(rb.radii)
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: true
+        fade_exit: true
+        enter_dy: BOTTOM_SHEET_ENTER_DY
+        transition: .Inherit
+    }))
+    let face_st = v.style(rb.shadows.key.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rb.bg)
+        color: .Some(rb.fg)
+        radii: .Some(rb.radii)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    }))
+
+    let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+    defer v.end(move sg)
+
+    v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    if spec.dismiss_on_scrim {
+        v.on_click(on_dismiss.clone())
+    }
+    v.decorative()
+
+    let anc: ui.Group = v.open_col("anchor", ui.Box { w: .Fill, h: .Fill, align: .Center })
+    defer v.end(move anc)
+    v.spacer("scrim_top", .Fixed { pt: 0.0 }, .Fill)
+
+    let has_fixed_h = std.f32.is_finite(spec.expanded_height) && spec.expanded_height > 0.0
+    let sheet_h: ui.Sizing = if has_fixed_h {
+        let clamped = if max_h > 0.0 {
+            std.num.min<f32>(spec.expanded_height, max_h)
+        } else {
+            spec.expanded_height
+        }
+        .Fixed { pt: std.num.max<f32>(clamped, min_h) }
+    } else {
+        .Hug
+    }
+    let sheet_w_sz: ui.Sizing = if vp.w > 0.0 { .Fixed { pt: sheet_w } } else { .Fill }
+    let sheet_max_w: f32 = if vp.w > 0.0 { 0.0 } else { rb.max_width }
+
+    let sh_grp: ui.Group = v.open_stack("sheet", ui.Box {
+        w: sheet_w_sz
+        h: sheet_h
+        max_w: sheet_max_w
+        min_h: if has_fixed_h { 0.0 } else { min_h }
+        max_h: if has_fixed_h { 0.0 } else { max_h }
+        style: amb_st
+    })
+    defer v.end(move sh_grp)
+    v.describe_dialog()
+    if !title.is_empty() {
+        v.describe_pane_title(title)
+    }
+    if spec.dismiss_on_escape {
+        v.key(.Escape, ui.Mods {}, on_dismiss.clone())
+    }
+
+    let face_h: ui.Sizing = if has_fixed_h { .Fill } else { .Hug }
+    let fg_grp: ui.Group = v.open_col("face", ui.Box {
+        w: .Fill
+        h: face_h
+        style: face_st
+    })
+    defer v.end(move fg_grp)
+
+    if spec.show_drag_handle {
+        emit_drag_handle_visual(mut v, rb.drag_handle, false)
+        v.describe_label("Drag handle")
+        v.on_drag(|ev| {
+            if drag_should_dismiss(ev) { .Some(on_dismiss.clone()) } else { .None }
+        })
+    }
+
+    emit_bottom_sheet_body(mut v, has_fixed_h, spec.scroll_content, pad, rb.fg, body)
+}
+
+/// Emits a full-viewport Material 3 Modal Bottom Sheet overlay when `open` is `true`, or
+/// returns immediately emitting 0 nodes when `open` is `false`.
+///
+/// Renders `Scrim @ 0.32` (`overlay: true, blocks_input: true`), `surface_container_low` with
+/// `CornerExtraLargeTop` (`28, 28, 0, 0`), two-layer `Level1` Key + Ambient shadows, centered
+/// `640.0` pt max width, optional interactive `32 × 4` pt drag handle (`>= 56` pt downward drag
+/// emits `on_dismiss`), `Role.Dialog` + `describe_pane_title(title)`, backdrop click & `Escape`
+/// dismissal, and `fade_enter` / `fade_exit` / `enter_dy: 40.0`.
+pub fn modal_bottom_sheet<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    title: str,
+    spec: BottomSheetSpec,
+    move on_dismiss: Msg,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    modal_bottom_sheet_impl(mut v, key, open, title, spec, move on_dismiss, body)
+}
+
+/// Like `modal_bottom_sheet`, routing dismissal through `material.surface.PressAction<A>` so
+/// screens using unified `Press.route` handle bottom sheet dismissal alongside button ripples.
+pub fn press_modal_bottom_sheet<Msg: std.Storable, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    title: str,
+    spec: BottomSheetSpec,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move dismiss_action: A,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let _ = press
+    if !open {
+        let _ = move dismiss_action
+        return
+    }
+    let scheme = material.Theme.colors()
+    let rb = spec.resolve(scheme)
+    let vp = v.vp()
+    let sheet_w = bottom_sheet_width(spec.max_width, vp.w)
+    let max_h = resolve_modal_bottom_max_h(spec, vp.h)
+    let min_h: f32 = if max_h > 0.0 {
+        std.num.min<f32>(rb.peek_height, max_h)
+    } else {
+        rb.peek_height
+    }
+    let pad = resolve_bottom_sheet_pad(spec)
+
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rb.scrim)
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let amb_st = v.style(rb.shadows.ambient.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .None
+        radii: .Some(rb.radii)
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: true
+        fade_exit: true
+        enter_dy: BOTTOM_SHEET_ENTER_DY
+        transition: .Inherit
+    }))
+    let face_st = v.style(rb.shadows.key.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rb.bg)
+        color: .Some(rb.fg)
+        radii: .Some(rb.radii)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    }))
+
+    let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+    defer v.end(move sg)
+
+    v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    if spec.dismiss_on_scrim {
+        v.on_click(on_action(.Activate(dismiss_action.clone())))
+    }
+    v.decorative()
+
+    let anc: ui.Group = v.open_col("anchor", ui.Box { w: .Fill, h: .Fill, align: .Center })
+    defer v.end(move anc)
+    v.spacer("scrim_top", .Fixed { pt: 0.0 }, .Fill)
+
+    let has_fixed_h = std.f32.is_finite(spec.expanded_height) && spec.expanded_height > 0.0
+    let sheet_h: ui.Sizing = if has_fixed_h {
+        let clamped = if max_h > 0.0 {
+            std.num.min<f32>(spec.expanded_height, max_h)
+        } else {
+            spec.expanded_height
+        }
+        .Fixed { pt: std.num.max<f32>(clamped, min_h) }
+    } else {
+        .Hug
+    }
+    let sheet_w_sz: ui.Sizing = if vp.w > 0.0 { .Fixed { pt: sheet_w } } else { .Fill }
+    let sheet_max_w: f32 = if vp.w > 0.0 { 0.0 } else { rb.max_width }
+
+    let sh_grp: ui.Group = v.open_stack("sheet", ui.Box {
+        w: sheet_w_sz
+        h: sheet_h
+        max_w: sheet_max_w
+        min_h: if has_fixed_h { 0.0 } else { min_h }
+        max_h: if has_fixed_h { 0.0 } else { max_h }
+        style: amb_st
+    })
+    defer v.end(move sh_grp)
+    v.describe_dialog()
+    if !title.is_empty() {
+        v.describe_pane_title(title)
+    }
+    if spec.dismiss_on_escape {
+        v.key(.Escape, ui.Mods {}, on_action(.Activate(dismiss_action.clone())))
+    }
+
+    let face_h: ui.Sizing = if has_fixed_h { .Fill } else { .Hug }
+    let fg_grp: ui.Group = v.open_col("face", ui.Box {
+        w: .Fill
+        h: face_h
+        style: face_st
+    })
+    defer v.end(move fg_grp)
+
+    if spec.show_drag_handle {
+        emit_drag_handle_visual(mut v, rb.drag_handle, false)
+        v.describe_label("Drag handle")
+        v.on_drag(|ev| {
+            if drag_should_dismiss(ev) {
+                .Some(on_action(.Activate(dismiss_action.clone())))
+            } else {
+                .None
+            }
+        })
+    }
+
+    emit_bottom_sheet_body(mut v, has_fixed_h, spec.scroll_content, pad, rb.fg, body)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Standard & Modal Side Sheets
+// ---------------------------------------------------------------------------
+
+/// Emits a docked non-modal Material 3 Standard Side Sheet (`256..400` pt, default `320` pt):
+/// `scheme.surface`, `Level0` (0 shadow quads), `0.0` pt corner radius, `1.0` pt
+/// `scheme.outline_variant` inner divider edge (left edge in LTR, right edge in RTL via
+/// `v.rtl()`), `24.0` pt padding, `TitleLarge` heading (`v.describe_heading()`), and optional
+/// trailing `48 × 48` `Close` icon button (`on_surface_variant`).
+pub fn standard_side_sheet<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    spec: SideSheetSpec,
+    move on_close: Option<Msg>,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let rs = spec.resolve_standard(scheme)
+    let pad = resolve_side_sheet_pad(spec)
+    let rtl = v.rtl()
+    let has_header = !title.is_empty() || (spec.show_close && on_close is .Some(_))
+
+    let row_st = v.style(ui.Style {
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    let div_st = v.style(ui.Style {
+        bg: rs.divider
+        corners: .Sharp
+        transition: .Inherit
+    })
+    let panel_st = v.style(ui.Style {
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rs.bg)
+        color: .Some(rs.fg)
+        corners: .Sharp
+        radius: 0.0
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+
+    let rg: ui.Group = v.open_row(key, ui.Box {
+        w: .Fixed { pt: rs.width }
+        h: .Fill
+        style: row_st
+    })
+    defer v.end(move rg)
+
+    if !rtl {
+        v.rect("divider", ui.Box { w: .Fixed { pt: rs.divider_w }, h: .Fill, style: div_st })
+        v.decorative()
+    }
+
+    {
+        let pg: ui.Group = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, style: panel_st })
+        defer v.end(move pg)
+        emit_side_sheet_header_stateless(mut v, title, rs.fg, pad, spec.show_close, move on_close)
+        emit_side_sheet_body(mut v, spec.scroll_content, has_header, pad, rs.fg, body)
+    }
+
+    if rtl {
+        v.rect("divider", ui.Box { w: .Fixed { pt: rs.divider_w }, h: .Fill, style: div_st })
+        v.decorative()
+    }
+}
+
+/// Like `standard_side_sheet`, wiring the trailing `48 × 48` `Close` icon button through
+/// `material.press_icon_button` and `material.surface.PressAction<A>` for clipped press ripples.
+pub fn press_standard_side_sheet<Msg: std.Storable, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    spec: SideSheetSpec,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move close_action: Option<A>,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let rs = spec.resolve_standard(scheme)
+    let pad = resolve_side_sheet_pad(spec)
+    let rtl = v.rtl()
+    let has_header = !title.is_empty() || (spec.show_close && close_action is .Some(_))
+
+    let row_st = v.style(ui.Style {
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    let div_st = v.style(ui.Style {
+        bg: rs.divider
+        corners: .Sharp
+        transition: .Inherit
+    })
+    let panel_st = v.style(ui.Style {
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rs.bg)
+        color: .Some(rs.fg)
+        corners: .Sharp
+        radius: 0.0
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+
+    let rg: ui.Group = v.open_row(key, ui.Box {
+        w: .Fixed { pt: rs.width }
+        h: .Fill
+        style: row_st
+    })
+    defer v.end(move rg)
+
+    if !rtl {
+        v.rect("divider", ui.Box { w: .Fixed { pt: rs.divider_w }, h: .Fill, style: div_st })
+        v.decorative()
+    }
+
+    {
+        let pg: ui.Group = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, style: panel_st })
+        defer v.end(move pg)
+        emit_side_sheet_header_press(
+            mut v, title, rs.fg, pad, spec.show_close, press, on_action, move close_action,
+        )
+        emit_side_sheet_body(mut v, spec.scroll_content, has_header, pad, rs.fg, body)
+    }
+
+    if rtl {
+        v.rect("divider", ui.Box { w: .Fixed { pt: rs.divider_w }, h: .Fill, style: div_st })
+        v.decorative()
+    }
+}
+
+/// Emits a full-viewport Material 3 Modal Side Sheet overlay when `open` is `true`, or returns
+/// immediately emitting 0 nodes when `open` is `false`.
+///
+/// Renders `Scrim @ 0.32` (`overlay: true, blocks_input: true`), `surface_container_low` with
+/// two-layer `Level1` Key + Ambient shadows, `16.0` pt inner-edge corners mirrored automatically
+/// via `v.rtl()` (`(16, 0, 0, 16)` in LTR, `(0, 16, 16, 0)` in RTL), narrow-viewport width
+/// clamping (`min(max(vp.w - 56, 256), clamp(w, 256, 400))` capped to `vp.w - 48`), `24.0` pt
+/// padding, `TitleLarge` heading (`v.describe_heading()`), trailing `48 × 48` `Close` icon
+/// button, `Role.Dialog` + `describe_pane_title(title)`, and `Escape` + backdrop click dismiss.
+pub fn modal_side_sheet<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    title: str,
+    spec: SideSheetSpec,
+    move on_dismiss: Msg,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    if !open {
+        let _ = move on_dismiss
+        return
+    }
+    let scheme = material.Theme.colors()
+    let rtl = v.rtl()
+    let rs = spec.resolve_modal(scheme, v.vp().w, rtl)
+    let pad = resolve_side_sheet_pad(spec)
+    let has_header = !title.is_empty() || spec.show_close
+
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rs.scrim)
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let amb_st = v.style(rs.shadows.ambient.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .None
+        radii: .Some(rs.radii)
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    }))
+    let face_st = v.style(rs.shadows.key.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rs.bg)
+        color: .Some(rs.fg)
+        radii: .Some(rs.radii)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    }))
+
+    let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+    defer v.end(move sg)
+
+    v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    if spec.dismiss_on_scrim {
+        v.on_click(on_dismiss.clone())
+    }
+    v.decorative()
+
+    let anc: ui.Group = v.open_row("anchor", ui.Box.fill())
+    defer v.end(move anc)
+    v.spacer("scrim_gap", .Fill, .Fixed { pt: 0.0 })
+
+    let sh_grp: ui.Group = v.open_stack("sheet", ui.Box {
+        w: .Fixed { pt: rs.width }
+        h: .Fill
+        style: amb_st
+    })
+    defer v.end(move sh_grp)
+    v.describe_dialog()
+    if !title.is_empty() {
+        v.describe_pane_title(title)
+    }
+    if spec.dismiss_on_escape {
+        v.key(.Escape, ui.Mods {}, on_dismiss.clone())
+    }
+
+    let fg_grp: ui.Group = v.open_col("face", ui.Box { w: .Fill, h: .Fill, style: face_st })
+    defer v.end(move fg_grp)
+
+    let close_msg: Option<Msg> = if spec.show_close { .Some(on_dismiss.clone()) } else { .None }
+    emit_side_sheet_header_stateless(mut v, title, rs.fg, pad, spec.show_close, move close_msg)
+    emit_side_sheet_body(mut v, spec.scroll_content, has_header, pad, rs.fg, body)
+}
+
+/// Like `modal_side_sheet`, wiring the trailing `48 × 48` `Close` icon button through
+/// `material.press_icon_button` and routing scrim click, `Escape`, and `Close` activation
+/// through `material.surface.PressAction<A>` for clipped press ripples and auto-release.
+pub fn press_modal_side_sheet<Msg: std.Storable, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    title: str,
+    spec: SideSheetSpec,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move dismiss_action: A,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    if !open {
+        let _ = move dismiss_action
+        return
+    }
+    let scheme = material.Theme.colors()
+    let rtl = v.rtl()
+    let rs = spec.resolve_modal(scheme, v.vp().w, rtl)
+    let pad = resolve_side_sheet_pad(spec)
+    let has_header = !title.is_empty() || spec.show_close
+
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rs.scrim)
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let amb_st = v.style(rs.shadows.ambient.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .None
+        radii: .Some(rs.radii)
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    }))
+    let face_st = v.style(rs.shadows.key.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rs.bg)
+        color: .Some(rs.fg)
+        radii: .Some(rs.radii)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    }))
+
+    let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+    defer v.end(move sg)
+
+    v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    if spec.dismiss_on_scrim {
+        v.on_click(on_action(.Activate(dismiss_action.clone())))
+    }
+    v.decorative()
+
+    let anc: ui.Group = v.open_row("anchor", ui.Box.fill())
+    defer v.end(move anc)
+    v.spacer("scrim_gap", .Fill, .Fixed { pt: 0.0 })
+
+    let sh_grp: ui.Group = v.open_stack("sheet", ui.Box {
+        w: .Fixed { pt: rs.width }
+        h: .Fill
+        style: amb_st
+    })
+    defer v.end(move sh_grp)
+    v.describe_dialog()
+    if !title.is_empty() {
+        v.describe_pane_title(title)
+    }
+    if spec.dismiss_on_escape {
+        v.key(.Escape, ui.Mods {}, on_action(.Activate(dismiss_action.clone())))
+    }
+
+    let fg_grp: ui.Group = v.open_col("face", ui.Box { w: .Fill, h: .Fill, style: face_st })
+    defer v.end(move fg_grp)
+
+    let close_act: Option<A> = if spec.show_close { .Some(dismiss_action.clone()) } else { .None }
+    emit_side_sheet_header_press(
+        mut v, title, rs.fg, pad, spec.show_close, press, on_action, move close_act,
+    )
+    emit_side_sheet_body(mut v, spec.scroll_content, has_header, pad, rs.fg, body)
+}

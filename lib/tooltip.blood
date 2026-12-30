@@ -1,0 +1,2112 @@
+/// Material 3 Expressive Tooltips (Plain & Rich) matching
+/// `androidx.compose.material3:material3:1.4.0` (`PlainTooltipTokens.kt`,
+/// `RichTooltipTokens.kt`, `Tooltip.kt`).
+///
+/// Provides:
+/// - Pure headless hover-delay & warm-cooldown state machine (`TooltipState`, `TooltipConfig`).
+/// - RTL-aware logical placement (`TooltipPlacement`: `Above`, `Below`, `Start`, `End`).
+/// - **Plain Tooltip (`plain_tooltip`):** `inverse_surface` container, `CornerExtraSmall`
+///   (`4.0 pt`), `Level0` (0 shadow quads), `min_w = 40.0`, `min_h = 24.0`, `max_w = 200.0`,
+///   `8 × 4 pt` padding, `BodySmall` `inverse_on_surface` ink, non-blocking overlay
+///   (`overlay: true, blocks_input: false`), container `v.describe(0u8, text)` with
+///   decorative inner text, and optional `16 × 8 pt` portable `v.canvas` caret.
+/// - **Rich Tooltip (`rich_tooltip`, `press_rich_tooltip`):** `surface_container` container,
+///   `CornerMedium` (`12.0 pt`), two-layer `Level2` Key + Ambient overlay shadows
+///   (`Shadow.pair_for_level(.Level2, dark)`), `max_w = 320.0`, `16 pt` horizontal padding,
+///   `12 pt` top padding, `8 pt` bottom padding with action (`12 pt` without), optional
+///   `TitleSmall` subhead (`on_surface_variant`), `BodyMedium` supporting copy
+///   (`on_surface_variant`, plus optional `body_line2`), optional `LabelLarge` `primary`
+///   action button (`min_h = 36.0`, configurable `min_touch_target`, `focus_for`, clipped
+///   circular press ripple in `press_rich_tooltip`, `blocks_input: true` when interactive
+///   action is present else `false`), and optional `16 × 8 pt` portable `v.canvas` caret.
+/// - **Anchor wrappers (`tooltip_box`, `plain_tooltip_box`, `rich_tooltip_box`,
+///   `press_rich_tooltip_box`):** Zero-layout-shift anchoring at `ANCHOR_GAP = 4.0 pt` with
+///   automatic RTL mirroring, `fade_enter: true, fade_exit: true`, `Style.transition: .Inherit`,
+///   zero tooltip nodes when `!visible` or empty text, and zero warm-frame heap allocations.
+namespace material.tooltip
+
+// ---------------------------------------------------------------------------
+// 1. Verbatim M3 1.4.0 Tooltip Constants & Tokens
+// ---------------------------------------------------------------------------
+
+/// Gap between tooltip (or caret tip) and anchor bounds (`SpacingBetweenTooltipAndAnchor = 4.dp`).
+pub const ANCHOR_GAP: f32 = 4.0
+/// Base width of the tooltip caret triangle (`TooltipDefaults.caretSize.width = 16.dp`).
+pub const CARET_WIDTH: f32 = 16.0
+/// Height (base-to-apex) of the tooltip caret triangle (`TooltipDefaults.caretSize.height = 8.dp`).
+pub const CARET_HEIGHT: f32 = 8.0
+/// Minimum tooltip container width (`TooltipMinWidth = 40.dp`).
+pub const MIN_WIDTH: f32 = 40.0
+/// Minimum tooltip container height (`TooltipMinHeight = 24.dp`).
+pub const MIN_HEIGHT: f32 = 24.0
+/// Default maximum width for a Plain Tooltip (`TooltipDefaults.plainTooltipMaxWidth = 200.dp`).
+pub const PLAIN_MAX_WIDTH: f32 = 200.0
+/// Default maximum width for a Rich Tooltip (`TooltipDefaults.richTooltipMaxWidth = 320.dp`).
+pub const RICH_MAX_WIDTH: f32 = 320.0
+/// Plain Tooltip horizontal padding (`PlainTooltipContentPadding = 8.dp, 4.dp`).
+pub const PLAIN_PAD_X: f32 = 8.0
+/// Plain Tooltip vertical padding (`PlainTooltipContentPadding = 8.dp, 4.dp`).
+pub const PLAIN_PAD_Y: f32 = 4.0
+/// Rich Tooltip horizontal padding (`RichTooltipHorizontalPadding = 16.dp`).
+pub const RICH_PAD_X: f32 = 16.0
+/// Rich Tooltip top padding (`12.dp`).
+pub const RICH_PAD_TOP: f32 = 12.0
+/// Rich Tooltip bottom padding without an action button (`12.dp`).
+pub const RICH_PAD_BOTTOM: f32 = 12.0
+/// Rich Tooltip bottom padding when an action button is present (`ActionLabelBottomPadding = 8.dp`).
+pub const RICH_PAD_BOTTOM_ACTION: f32 = 8.0
+/// Minimum visual height for a Rich Tooltip action button (`ActionLabelMinHeight = 36.dp`).
+pub const RICH_ACTION_MIN_HEIGHT: f32 = 36.0
+/// Default hover delay before a cold tooltip opens, in milliseconds.
+pub const DEFAULT_OPEN_DELAY_MS: u32 = 450u32
+/// Default warm cooldown window after leaving a visible tooltip, in milliseconds.
+pub const DEFAULT_COOLDOWN_MS: u32 = 300u32
+
+priv const RICH_ACTION_PAD_X: f32 = 12.0
+priv const RICH_ACTION_MIN_W: f32 = 48.0
+priv const CARET_STEPS: u64 = 15u64
+priv const CARET_STROKE_W: f32 = 0.70
+priv const CARET_HALF_STROKE: f32 = 0.35
+priv const CARET_TIP_HALF_W: f32 = 0.25
+priv const TIP_STAGE_W: f32 = 640.0
+
+// ---------------------------------------------------------------------------
+// 2. Pure Headless State Machine & Placement Types (`<= 64 B`, Zero Allocs)
+// ---------------------------------------------------------------------------
+
+/// Pure headless hover-delay and warm-cooldown state machine for a tooltip.
+@derive(Copy, Eq, Hash, Show)
+pub enum TooltipState {
+    Hidden
+    HoverDelay { elapsed_ms: u32 }
+    Visible
+    Cooldown { elapsed_ms: u32 }
+}
+
+impl std.Default for material.tooltip.TooltipState {
+    fn default() -> material.tooltip.TooltipState { material.tooltip.TooltipState.Hidden }
+}
+
+/// Logical placement of a tooltip relative to its anchor (`Start`/`End` mirror in RTL).
+@derive(Copy, Eq, Hash, Show)
+pub enum TooltipPlacement {
+    Above
+    Below
+    Start
+    End
+}
+
+impl std.Default for material.tooltip.TooltipPlacement {
+    fn default() -> material.tooltip.TooltipPlacement { material.tooltip.TooltipPlacement.Above }
+}
+
+/// Physical edge of an anchor after resolving `TooltipPlacement` against `v.rtl()`.
+@derive(Copy, Eq, Hash, Show)
+pub enum PhysicalPlacement {
+    Top
+    Bottom
+    Left
+    Right
+}
+
+/// Cross-axis alignment of an anchored tooltip relative to its anchor (`Start`/`End` mirror
+/// horizontally in RTL for `Above`/`Below` placements; `Start`/`End` map to top/bottom for
+/// `Start`/`End` placements).
+@derive(Copy, Eq, Hash, Show)
+pub enum TooltipAlign {
+    Start
+    Center
+    End
+}
+
+impl std.Default for material.tooltip.TooltipAlign {
+    fn default() -> material.tooltip.TooltipAlign { material.tooltip.TooltipAlign.Center }
+}
+
+/// Timing and anchor-placement configuration for `TooltipState` and `plain_tooltip_box`.
+@derive(Copy, Eq, Hash, Show)
+pub struct TooltipConfig {
+    pub open_delay_ms: u32 = DEFAULT_OPEN_DELAY_MS
+    pub cooldown_ms: u32 = DEFAULT_COOLDOWN_MS
+    pub placement: TooltipPlacement = .Above
+    pub align: TooltipAlign = .Center
+    pub caret: bool = false
+    pub anchor_gap: f32 = ANCHOR_GAP
+}
+
+/// Visual options for `plain_tooltip`.
+@derive(Copy, Eq, Hash, Show)
+pub struct PlainTooltipStyle {
+    pub placement: TooltipPlacement = .Above
+    pub align: TooltipAlign = .Center
+    pub caret: bool = false
+    pub max_w: f32 = PLAIN_MAX_WIDTH
+    pub fade: bool = true
+}
+
+/// Visual and touch-target options for `rich_tooltip` and `press_rich_tooltip`.
+@derive(Copy, Eq, Hash, Show)
+pub struct RichTooltipStyle {
+    pub placement: TooltipPlacement = .Above
+    pub align: TooltipAlign = .Center
+    pub caret: bool = false
+    pub max_w: f32 = RICH_MAX_WIDTH
+    /// Enforces M3's `48 × 48 pt` minimum touch target around the `36 pt` visual action pill.
+    pub min_touch_target: bool = true
+    pub fade: bool = true
+}
+
+/// Textual content slots for a Material 3 Rich Tooltip (passed by borrow).
+@derive(Eq)
+pub struct RichTooltipContent {
+    /// Optional `TitleSmall` subhead (`""` omits the subhead row).
+    pub subhead: str = ""
+    /// Primary `BodyMedium` supporting text.
+    pub body: str = ""
+    /// Optional second `BodyMedium` supporting line for clean two-line display.
+    pub body_line2: str = ""
+    /// Optional `LabelLarge` action button label (shown when non-empty and action is `.Some`).
+    pub action_label: str = ""
+}
+
+/// True when `content` has no visible textual copy (`subhead`, `body`, and `body_line2` are all empty).
+@budget(max_heap_allocs: 0)
+pub fn RichTooltipContent.is_empty(content: RichTooltipContent) -> bool {
+    content.subhead.is_empty() && content.body.is_empty() && content.body_line2.is_empty()
+}
+
+/// Resolves logical `p` to a physical anchor edge under `rtl` (`v.rtl()`).
+@budget(max_heap_allocs: 0)
+pub fn TooltipPlacement.resolve(p: TooltipPlacement, rtl: bool) -> PhysicalPlacement {
+    match p {
+        .Above => .Top
+        .Below => .Bottom
+        .Start => if rtl { .Right } else { .Left }
+        .End => if rtl { .Left } else { .Right }
+    }
+}
+
+/// Returns a new hidden `TooltipState`.
+@budget(max_heap_allocs: 0)
+pub fn TooltipState.new() -> TooltipState {
+    TooltipState.Hidden
+}
+
+/// Returns `true` when the tooltip should be displayed.
+@budget(max_heap_allocs: 0)
+pub fn TooltipState.is_visible(s: TooltipState) -> bool {
+    s is TooltipState.Visible
+}
+
+/// Immediately shows the tooltip (e.g. keyboard focus or programmatic trigger).
+@budget(max_heap_allocs: 0)
+pub fn TooltipState.show(mut s: TooltipState) {
+    s = TooltipState.Visible
+}
+
+/// Immediately dismisses the tooltip to `Hidden` without entering cooldown.
+@budget(max_heap_allocs: 0)
+pub fn TooltipState.dismiss(mut s: TooltipState) {
+    s = TooltipState.Hidden
+}
+
+/// Handles pointer enter (or focus) on the trigger.
+///
+/// Opens immediately when `s` is in warm `Cooldown` or when `cfg.open_delay_ms == 0`.
+@budget(max_heap_allocs: 0)
+pub fn TooltipState.on_enter(mut s: TooltipState, cfg: TooltipConfig) {
+    match s {
+        TooltipState.Hidden => {
+            s = if cfg.open_delay_ms == 0u32 {
+                TooltipState.Visible
+            } else {
+                TooltipState.HoverDelay { elapsed_ms: 0u32 }
+            }
+        }
+        TooltipState.Cooldown { elapsed_ms: _ } => {
+            s = TooltipState.Visible
+        }
+        TooltipState.HoverDelay { elapsed_ms: _ } | TooltipState.Visible => {}
+    }
+}
+
+/// Handles pointer leave (or blur) from the trigger.
+///
+/// Cancels a pending `HoverDelay` straight to `Hidden`, and moves `Visible` into `Cooldown`
+/// (or `Hidden` when `cfg.cooldown_ms == 0`).
+@budget(max_heap_allocs: 0)
+pub fn TooltipState.on_leave(mut s: TooltipState, cfg: TooltipConfig) {
+    match s {
+        TooltipState.Visible => {
+            s = if cfg.cooldown_ms == 0u32 {
+                TooltipState.Hidden
+            } else {
+                TooltipState.Cooldown { elapsed_ms: 0u32 }
+            }
+        }
+        TooltipState.HoverDelay { elapsed_ms: _ } => {
+            s = TooltipState.Hidden
+        }
+        TooltipState.Hidden | TooltipState.Cooldown { elapsed_ms: _ } => {}
+    }
+}
+
+/// Immediately cancels the tooltip to `Hidden` on pointer down without entering cooldown.
+@budget(max_heap_allocs: 0)
+pub fn TooltipState.on_pointer_down(mut s: TooltipState) {
+    s = TooltipState.Hidden
+}
+
+/// Advances pending `HoverDelay` or `Cooldown` timers by `dt_ms` using saturating arithmetic.
+///
+/// Returns `true` when `s` transitions between variants (`HoverDelay -> Visible` or
+/// `Cooldown -> Hidden`).
+@budget(max_heap_allocs: 0)
+pub fn TooltipState.tick(mut s: TooltipState, dt_ms: u32, cfg: TooltipConfig) -> bool {
+    match s {
+        TooltipState.HoverDelay { elapsed_ms } => {
+            let next = std.u32.saturating_add(elapsed_ms, dt_ms)
+            if next >= cfg.open_delay_ms {
+                s = TooltipState.Visible
+                true
+            } else {
+                s = TooltipState.HoverDelay { elapsed_ms: next }
+                false
+            }
+        }
+        TooltipState.Cooldown { elapsed_ms } => {
+            let next = std.u32.saturating_add(elapsed_ms, dt_ms)
+            if next >= cfg.cooldown_ms {
+                s = TooltipState.Hidden
+                true
+            } else {
+                s = TooltipState.Cooldown { elapsed_ms: next }
+                false
+            }
+        }
+        TooltipState.Hidden | TooltipState.Visible => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Pure M3 1.4.0 Token Resolution & Canonical ID Helpers (Zero Allocs)
+// ---------------------------------------------------------------------------
+
+/// Resolved M3 1.4.0 Plain Tooltip tokens under a concrete `ColorScheme`, `Shapes`, and `Typography`.
+@derive(Eq)
+pub struct ResolvedPlainTooltip {
+    pub bg: ui.Color
+    pub fg: ui.Color
+    pub shape: material.shape.Shape
+    pub text_style: material.typography.TextStyle
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+}
+
+/// Resolved M3 1.4.0 Rich Tooltip tokens under a concrete `ColorScheme`, `Shapes`, and `Typography`.
+@derive(Eq)
+pub struct ResolvedRichTooltip {
+    pub bg: ui.Color
+    pub subhead_fg: ui.Color
+    pub body_fg: ui.Color
+    pub action_fg: ui.Color
+    pub shape: material.shape.Shape
+    pub subhead_style: material.typography.TextStyle
+    pub body_style: material.typography.TextStyle
+    pub action_style: material.typography.TextStyle
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+}
+
+/// Resolves exact M3 1.4.0 `PlainTooltipTokens` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_plain_tooltip(
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+    ty: material.typography.Typography,
+) -> ResolvedPlainTooltip {
+    ResolvedPlainTooltip {
+        bg: scheme.inverse_surface
+        fg: scheme.inverse_on_surface
+        shape: shapes.get(.ExtraSmall)
+        text_style: ty.get(.BodySmall)
+        elevation: .Level0
+        shadows: material.surface.ShadowPair.none()
+    }
+}
+
+/// Resolves exact M3 1.4.0 `RichTooltipTokens` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_rich_tooltip(
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+    ty: material.typography.Typography,
+) -> ResolvedRichTooltip {
+    ResolvedRichTooltip {
+        bg: scheme.surface_container
+        subhead_fg: scheme.on_surface_variant
+        body_fg: scheme.on_surface_variant
+        action_fg: scheme.primary
+        shape: shapes.get(.Medium)
+        subhead_style: ty.get(.TitleSmall)
+        body_style: ty.get(.BodyMedium)
+        action_style: ty.get(.LabelLarge)
+        elevation: .Level2
+        shadows: material.surface.Shadow.pair_for_level(.Level2, scheme.is_dark())
+    }
+}
+
+/// Canonical `ui.Id` of the Plain Tooltip container node inside `tip_id`.
+@budget(max_heap_allocs: 0)
+pub fn plain_surface_id(tip_id: ui.Id, caret: bool) -> ui.Id {
+    if caret { tip_id.child("surface") } else { tip_id }
+}
+
+/// Canonical `ui.Id` of the Rich Tooltip outer ambient-shadow container inside `tip_id`.
+@budget(max_heap_allocs: 0)
+pub fn rich_surface_id(tip_id: ui.Id, caret: bool) -> ui.Id {
+    if caret { tip_id.child("surface") } else { tip_id }
+}
+
+/// Canonical `ui.Id` of the Rich Tooltip inner key-shadow face container inside `tip_id`.
+@budget(max_heap_allocs: 0)
+pub fn rich_face_id(tip_id: ui.Id, caret: bool) -> ui.Id {
+    rich_surface_id(tip_id, caret).child("face")
+}
+
+/// Canonical `ui.Id` of the Rich Tooltip action button inside `tip_id`.
+@budget(max_heap_allocs: 0)
+pub fn rich_action_id(tip_id: ui.Id, caret: bool) -> ui.Id {
+    rich_face_id(tip_id, caret).child("body_col").child("action")
+}
+
+/// Canonical `ui.Id` of the optional caret canvas node inside `tip_id`.
+@budget(max_heap_allocs: 0)
+pub fn caret_id(tip_id: ui.Id) -> ui.Id {
+    tip_id.child("caret")
+}
+
+/// Canonical `ui.Id` of the tooltip content slot inside a `tooltip_box` with ID `box_id`.
+@budget(max_heap_allocs: 0)
+pub fn tooltip_box_content_id(box_id: ui.Id) -> ui.Id {
+    box_id.child("tip_layer").child("pin").child("offset").child("content")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_max_w(v: f32, fallback: f32) -> f32 {
+    if std.f32.is_finite(v) && v > 0.0 {
+        std.num.max<f32>(v, MIN_WIDTH)
+    } else {
+        fallback
+    }
+}
+
+/// Clamps effective tooltip `max_w` to `min(sanitized, max(vp_w - 32.0, 120.0))` when `vp_w > 0`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_tooltip_max_w(requested: f32, fallback: f32, vp_w: f32) -> f32 {
+    let base = sanitize_max_w(requested, fallback)
+    if std.f32.is_finite(vp_w) && vp_w > 0.0 {
+        let vp_cap = std.num.max<f32>(vp_w - 32.0, 120.0)
+        std.num.min<f32>(base, vp_cap)
+    } else {
+        base
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn horizontal_align(align: TooltipAlign, rtl: bool) -> ui.Align {
+    match align {
+        .Center => .Center
+        .Start => if rtl { .End } else { .Start }
+        .End => if rtl { .Start } else { .End }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn horizontal_justify(align: TooltipAlign, rtl: bool) -> ui.Justify {
+    match align {
+        .Center => .Center
+        .Start => if rtl { .End } else { .Start }
+        .End => if rtl { .Start } else { .End }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn vertical_align(align: TooltipAlign) -> ui.Align {
+    match align {
+        .Start => .Start
+        .Center => .Center
+        .End => .End
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn vertical_justify(align: TooltipAlign) -> ui.Justify {
+    match align {
+        .Start => .Start
+        .Center => .Center
+        .End => .End
+    }
+}
+
+priv fn emit_aligned_caret<Msg>(
+    mut v: ui.View<Msg>,
+    side: PhysicalPlacement,
+    align: TooltipAlign,
+    is_rtl: bool,
+    surf_w: f32,
+    fill: ui.Color,
+) {
+    if side is .Left | .Right || align is .Center {
+        emit_caret(mut v, side, fill)
+        return
+    }
+    let j = horizontal_justify(align, is_rtl)
+    let max_inset = std.num.max<f32>((surf_w - CARET_WIDTH) * 0.5, 0.0)
+    let inset = std.num.min<f32>(16.0, max_inset)
+    let pad = if j is .Start {
+        ui.Insets { left: inset, top: 0.0, right: 0.0, bottom: 0.0 }
+    } else {
+        ui.Insets { left: 0.0, top: 0.0, right: inset, bottom: 0.0 }
+    }
+    let row_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    v.row("caret_align", ui.Box {
+        w: .Fixed { pt: surf_w }
+        h: .Fixed { pt: CARET_HEIGHT }
+        justify: j
+        pad
+        style: row_st
+    }) { mut v =>
+        emit_caret(mut v, side, fill)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_gap(v: f32) -> f32 {
+    if std.f32.is_finite(v) && v >= 0.0 { v } else { ANCHOR_GAP }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Portable `16 × 8 pt` Tapered `v.canvas` Caret (Zero `v.tris`!)
+// ---------------------------------------------------------------------------
+
+/// Emits a `16 × 8 pt` (or `8 × 16 pt` for Left/Right) filled triangular caret using
+/// tapered horizontal/vertical `c.line` strokes so rendering is bit-identical across
+/// WebGPU, Canvas 2D, Metal, Vulkan, and headless software backends (no `v.tris`).
+priv fn emit_caret<Msg>(
+    mut v: ui.View<Msg>,
+    side: PhysicalPlacement,
+    fill: ui.Color,
+) {
+    let size = match side {
+        .Top | .Bottom => ui.Size.new(CARET_WIDTH, CARET_HEIGHT)
+        .Left | .Right => ui.Size.new(CARET_HEIGHT, CARET_WIDTH)
+    }
+    let caret_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        transition: .Inherit
+    })
+    let stroke_st = ui.canvas.StrokeStyle {
+        width: CARET_STROKE_W
+        ink: fill
+        caps: 0u32
+    }
+    let span = CARET_HEIGHT - 2.0 * CARET_HALF_STROKE
+    let denom = (CARET_STEPS - 1u64).to_f32()
+    let half_base = CARET_WIDTH * 0.5
+    v.canvas_static_styled("caret", size, caret_st) { mut c =>
+        c.set_overlay(true)
+        for i in 0u64..CARET_STEPS {
+            let t = i.to_f32() / denom
+            let hw = std.num.max<f32>((1.0 - t) * half_base, CARET_TIP_HALF_W)
+            let d = CARET_HALF_STROKE + t * span
+            match side {
+                // Tooltip sits ABOVE anchor -> caret points DOWN (base y=0, apex y=8).
+                .Top => c.line(
+                    ui.canvas.Pt.new(half_base - hw, d),
+                    ui.canvas.Pt.new(half_base + hw, d),
+                    stroke_st,
+                )
+                // Tooltip sits BELOW anchor -> caret points UP (base y=8, apex y=0).
+                .Bottom => {
+                    let y = CARET_HEIGHT - d
+                    c.line(
+                        ui.canvas.Pt.new(half_base - hw, y),
+                        ui.canvas.Pt.new(half_base + hw, y),
+                        stroke_st,
+                    )
+                }
+                // Tooltip sits LEFT of anchor -> caret points RIGHT (base x=0, apex x=8).
+                .Left => c.line(
+                    ui.canvas.Pt.new(d, half_base - hw),
+                    ui.canvas.Pt.new(d, half_base + hw),
+                    stroke_st,
+                )
+                // Tooltip sits RIGHT of anchor -> caret points LEFT (base x=8, apex x=0).
+                .Right => {
+                    let x = CARET_HEIGHT - d
+                    c.line(
+                        ui.canvas.Pt.new(x, half_base - hw),
+                        ui.canvas.Pt.new(x, half_base + hw),
+                        stroke_st,
+                    )
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+// ---------------------------------------------------------------------------
+// 5. Plain Tooltip (`plain_tooltip`)
+// ---------------------------------------------------------------------------
+
+priv fn measure_plain_w<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) -> f32 {
+    let raw_w = v.measure_text(text, font)
+    let want = std.f32.ceil(raw_w * 1.06 + 2.0 * PLAIN_PAD_X)
+    std.num.clamp<f32>(want, MIN_WIDTH, max_w)
+}
+
+priv fn emit_plain_surface<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    text: str,
+    rp: ResolvedPlainTooltip,
+    surf_w: f32,
+    max_w: f32,
+    fade: bool,
+    dir: ui.Direction,
+) {
+    let container_st = v.style(rp.shape.apply(ui.Style {
+        bg: .Some(rp.bg)
+        color: .Some(rp.fg)
+        overlay: true
+        blocks_input: false
+        fade_enter: fade
+        fade_exit: fade
+        direction: dir
+        transition: .Inherit
+    }))
+    let label_st = v.style(ui.Style {
+        font: rp.text_style.font_aligned(.Center)
+        text_align: .Some(.Center)
+        color: .Some(rp.fg)
+        transition: .Inherit
+    })
+    v.col(key, ui.Box {
+        w: .Fixed { pt: surf_w }
+        h: .Hug
+        min_w: MIN_WIDTH
+        min_h: MIN_HEIGHT
+        max_w
+        pad: ui.Insets.xy(PLAIN_PAD_X, PLAIN_PAD_Y)
+        align: .Center
+        justify: .Center
+        style: container_st
+    }) { mut v =>
+        v.describe(0u8, text)
+        v.text_box("label", text, .Fill, .Hug, label_st)
+        v.decorative()
+    }
+}
+
+/// Emits a Material 3 Plain Tooltip (`inverse_surface`, `CornerExtraSmall` `4.0 pt`,
+/// `Level0` 0 shadow quads, `BodySmall` `inverse_on_surface` ink, non-blocking overlay).
+///
+/// Returns immediately with 0 emitted nodes when `!visible` or `text.is_empty()`.
+pub fn plain_tooltip<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    text: str,
+    style: PlainTooltipStyle = PlainTooltipStyle {},
+) needs { material.Theme } {
+    if !visible || text.is_empty() { return }
+    let rp = resolve_plain_tooltip(
+        material.Theme.colors(),
+        material.Theme.shapes(),
+        material.Theme.typography(),
+    )
+    let max_w = clamp_tooltip_max_w(style.max_w, PLAIN_MAX_WIDTH, v.vp().w)
+    let surf_w = measure_plain_w(mut v, text, rp.text_style.font_aligned(.Center), max_w)
+    let is_rtl = v.rtl()
+    let restore_dir: ui.Direction = if is_rtl { .RightToLeft } else { .LeftToRight }
+
+    if !style.caret {
+        emit_plain_surface(mut v, key, text, rp, surf_w, max_w, style.fade, .Inherit)
+        return
+    }
+
+    let side = style.placement.resolve(is_rtl)
+    let wrap_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        fade_enter: style.fade
+        fade_exit: style.fade
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    match side {
+        .Top => v.col(key, ui.Box { w: .Fixed { pt: surf_w }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st }) { mut v =>
+            emit_plain_surface(mut v, "surface", text, rp, surf_w, max_w, false, restore_dir)
+            emit_aligned_caret(mut v, side, style.align, is_rtl, surf_w, rp.bg)
+        }
+        .Bottom => v.col(key, ui.Box { w: .Fixed { pt: surf_w }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st }) { mut v =>
+            emit_aligned_caret(mut v, side, style.align, is_rtl, surf_w, rp.bg)
+            emit_plain_surface(mut v, "surface", text, rp, surf_w, max_w, false, restore_dir)
+        }
+        .Left => v.row(key, ui.Box { w: .Fixed { pt: surf_w + CARET_HEIGHT }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st }) { mut v =>
+            emit_plain_surface(mut v, "surface", text, rp, surf_w, max_w, false, restore_dir)
+            emit_caret(mut v, side, rp.bg)
+        }
+        .Right => v.row(key, ui.Box { w: .Fixed { pt: surf_w + CARET_HEIGHT }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st }) { mut v =>
+            emit_caret(mut v, side, rp.bg)
+            emit_plain_surface(mut v, "surface", text, rp, surf_w, max_w, false, restore_dir)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Rich Tooltip (`rich_tooltip`, `press_rich_tooltip`)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct RichActionGeometry {
+    vis_w_pt: f32
+    vis_w: ui.Sizing
+    vis_h: ui.Sizing
+    hit_w: ui.Sizing
+    hit_h: ui.Sizing
+    needs_wrap: bool
+}
+
+priv fn compute_rich_action_geometry<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    font: ui.Font,
+    max_content_w: f32,
+    min_touch_target: bool,
+) -> RichActionGeometry {
+    let raw_w = v.measure_text(label, font)
+    let want_w = std.f32.ceil(std.num.max<f32>(raw_w * 1.16 + 2.0 * RICH_ACTION_PAD_X, RICH_ACTION_MIN_W))
+    let vis_w_pt = if max_content_w > RICH_ACTION_MIN_W {
+        std.num.min<f32>(want_w, max_content_w)
+    } else {
+        want_w
+    }
+    let needs_wrap = min_touch_target && (RICH_ACTION_MIN_HEIGHT < material.MIN_TOUCH_TARGET || vis_w_pt < material.MIN_TOUCH_TARGET)
+    let hit_w_pt = std.num.max<f32>(vis_w_pt, material.MIN_TOUCH_TARGET)
+    let hit_h_pt = std.num.max<f32>(RICH_ACTION_MIN_HEIGHT, material.MIN_TOUCH_TARGET)
+    RichActionGeometry {
+        vis_w_pt
+        vis_w: .Fixed { pt: vis_w_pt }
+        vis_h: .Fixed { pt: RICH_ACTION_MIN_HEIGHT }
+        hit_w: .Fixed { pt: hit_w_pt }
+        hit_h: .Fixed { pt: hit_h_pt }
+        needs_wrap
+    }
+}
+
+priv fn emit_rich_copy<Msg>(
+    mut v: ui.View<Msg>,
+    content: RichTooltipContent,
+    rr: ResolvedRichTooltip,
+) {
+    let text_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    if !content.subhead.is_empty() {
+        let sub_st = v.style(ui.Style {
+            font: rr.subhead_style.font_aligned(text_align)
+            text_align: .Some(text_align)
+            color: .Some(rr.subhead_fg)
+            transition: .Inherit
+        })
+        v.text_box("subhead", content.subhead, .Fill, .Hug, sub_st)
+    }
+    let body_st = v.style(ui.Style {
+        font: rr.body_style.font_aligned(text_align)
+        text_align: .Some(text_align)
+        color: .Some(rr.body_fg)
+        transition: .Inherit
+    })
+    if !content.body.is_empty() {
+        v.text_box("body", content.body, .Fill, .Hug, body_st)
+    }
+    if !content.body_line2.is_empty() {
+        v.text_box("body_line2", content.body_line2, .Fill, .Hug, body_st)
+    }
+}
+
+priv fn emit_stateless_rich_action<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    rr: ResolvedRichTooltip,
+    max_content_w: f32,
+    min_touch_target: bool,
+    move msg: Msg,
+) {
+    let font = rr.action_style.font_aligned(.Center)
+    let geo = compute_rich_action_geometry(mut v, label, font, max_content_w, min_touch_target)
+    let id = v.scope_id().child("action")
+    let clear = rr.action_fg.with_alpha(0.0)
+    let hover_bg = material.surface.state_layer(clear, rr.action_fg, material.surface.HOVER_ALPHA)
+    let pressed_bg = material.surface.state_layer(clear, rr.action_fg, material.surface.PRESSED_ALPHA)
+
+    let pill_st = v.style(ui.Style {
+        bg: .Some(clear)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        color: .Some(rr.action_fg)
+        corners: .Capsule
+        pad: ui.Insets.zero()
+        inherit_hover: geo.needs_wrap
+        focus_for: id
+        transition: .Inherit
+    })
+    let lbl_st = v.style(ui.Style {
+        font
+        text_align: .Some(.Center)
+        text_trim: .Cap
+        color: .Some(rr.action_fg)
+        transition: .Inherit
+    })
+
+    if geo.needs_wrap {
+        {
+            let g: ui.Group = v.open_row("action", ui.Box {
+                w: geo.hit_w
+                h: geo.hit_h
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box {
+                w: geo.vis_w
+                h: geo.vis_h
+                style: pill_st
+            })
+            defer v.end(move pg)
+            v.decorative()
+            v.text_box("label", label, .Fill, .Fill, lbl_st)
+            v.decorative()
+        }
+        v.on_click(move msg)
+        v.describe_label(label)
+        return
+    }
+
+    {
+        let g: ui.Group = v.open_stack("action", ui.Box {
+            w: geo.vis_w
+            h: geo.vis_h
+            style: pill_st
+        })
+        defer v.end(move g)
+        v.text_box("label", label, .Fill, .Fill, lbl_st)
+        v.decorative()
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+}
+
+priv fn emit_press_rich_action<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    label: str,
+    rr: ResolvedRichTooltip,
+    max_content_w: f32,
+    min_touch_target: bool,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { material.Theme } {
+    let font = rr.action_style.font_aligned(.Center)
+    let geo = compute_rich_action_geometry(mut v, label, font, max_content_w, min_touch_target)
+    let id = v.scope_id().child("action")
+    let ripple = material.surface.sample_ripple(mut v, "action", press)
+    let clear = rr.action_fg.with_alpha(0.0)
+
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(clear), .Some(clear))
+    } else {
+        (
+            .Some(material.surface.state_layer(clear, rr.action_fg, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(clear, rr.action_fg, material.surface.FOCUS_ALPHA)),
+        )
+    }
+
+    let pill_st = v.style(ui.Style {
+        bg: .Some(clear)
+        hover_bg
+        pressed_bg
+        color: .Some(rr.action_fg)
+        corners: .Capsule
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: geo.needs_wrap
+        focus_for: id
+        transition: .Inherit
+    })
+    let lbl_st = v.style(ui.Style {
+        font
+        text_align: .Some(.Center)
+        text_trim: .Cap
+        color: .Some(rr.action_fg)
+        transition: .Inherit
+    })
+
+    if geo.needs_wrap {
+        let dx = std.num.max<f32>((press.w - geo.vis_w_pt) * 0.5, 0.0)
+        let dy = std.num.max<f32>((press.h - RICH_ACTION_MIN_HEIGHT) * 0.5, 0.0)
+        let local_press = material.surface.Press {
+            x: std.num.clamp<f32>(press.x - dx, 0.0, geo.vis_w_pt)
+            y: std.num.clamp<f32>(press.y - dy, 0.0, RICH_ACTION_MIN_HEIGHT)
+            w: geo.vis_w_pt
+            h: RICH_ACTION_MIN_HEIGHT
+            ..press
+        }
+        {
+            let g: ui.Group = v.open_row("action", ui.Box {
+                w: geo.hit_w
+                h: geo.hit_h
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box {
+                w: geo.vis_w
+                h: geo.vis_h
+                style: pill_st
+            })
+            defer v.end(move pg)
+            v.decorative()
+            material.surface.paint_ripple(mut v, id, local_press, ripple, rr.action_fg)
+            v.text_box("label", label, .Fill, .Fill, lbl_st)
+            v.decorative()
+        }
+        v.on_click(on_action(.Activate(action.clone())))
+        v.describe_label(label)
+        material.surface.attach_press(mut v, id, on_action, move action)
+        return
+    }
+
+    {
+        let g: ui.Group = v.open_stack("action", ui.Box {
+            w: geo.vis_w
+            h: geo.vis_h
+            style: pill_st
+        })
+        defer v.end(move g)
+        material.surface.paint_ripple(mut v, id, press, ripple, rr.action_fg)
+        v.text_box("label", label, .Fill, .Fill, lbl_st)
+        v.decorative()
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    v.describe_label(label)
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+priv fn measure_rich_w<Msg>(
+    mut v: ui.View<Msg>,
+    content: RichTooltipContent,
+    rr: ResolvedRichTooltip,
+    has_action: bool,
+    max_w: f32,
+) -> f32 {
+    let best: f32 = 0.0
+    if !content.subhead.is_empty() {
+        best = std.num.max<f32>(best, v.measure_text(content.subhead, rr.subhead_style.font()))
+    }
+    if !content.body.is_empty() {
+        best = std.num.max<f32>(best, v.measure_text(content.body, rr.body_style.font()))
+    }
+    if !content.body_line2.is_empty() {
+        best = std.num.max<f32>(best, v.measure_text(content.body_line2, rr.body_style.font()))
+    }
+    let want = std.f32.ceil(best * 1.06 + 2.0 * RICH_PAD_X)
+    if has_action {
+        let act_raw = v.measure_text(content.action_label, rr.action_style.font_aligned(.Center))
+        let act_w = std.f32.ceil(std.num.max<f32>(act_raw * 1.16 + 2.0 * RICH_ACTION_PAD_X, RICH_ACTION_MIN_W))
+        let act_total = act_w + 2.0 * RICH_PAD_X
+        return std.num.clamp<f32>(std.num.max<f32>(want, act_total), MIN_WIDTH, max_w)
+    }
+    std.num.clamp<f32>(want, MIN_WIDTH, max_w)
+}
+
+priv linear struct RichSurfaceGuard {
+    outer: ui.Group
+    face: ui.Group
+    body: ui.Group
+}
+
+priv fn open_rich_surface<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    rr: ResolvedRichTooltip,
+    surf_w: f32,
+    max_w: f32,
+    has_action: bool,
+    fade: bool,
+    dir: ui.Direction,
+) -> RichSurfaceGuard {
+    let blocks = has_action
+    let pad_bottom = if has_action { RICH_PAD_BOTTOM_ACTION } else { RICH_PAD_BOTTOM }
+    let body_pad = ui.Insets {
+        left: RICH_PAD_X
+        top: RICH_PAD_TOP
+        right: RICH_PAD_X
+        bottom: pad_bottom
+    }
+    let amb_st = v.style(rr.shape.apply(rr.shadows.ambient.apply(ui.Style {
+        bg: .None
+        overlay: true
+        blocks_input: blocks
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: fade
+        fade_exit: fade
+        direction: dir
+        transition: .Inherit
+    })))
+    let face_st = v.style(rr.shape.apply(rr.shadows.key.apply(ui.Style {
+        bg: .Some(rr.bg)
+        color: .Some(rr.body_fg)
+        overlay: true
+        blocks_input: blocks
+        pad: ui.Insets.zero()
+        clip_children: false
+        transition: .Inherit
+    })))
+    let outer: ui.Group = v.open_stack(key, ui.Box {
+        w: .Fixed { pt: surf_w }
+        h: .Hug
+        min_w: MIN_WIDTH
+        min_h: MIN_HEIGHT
+        max_w
+        style: amb_st
+    })
+    let face: ui.Group = v.open_stack("face", ui.Box {
+        w: .Fixed { pt: surf_w }
+        h: .Hug
+        min_w: MIN_WIDTH
+        min_h: MIN_HEIGHT
+        max_w
+        style: face_st
+    })
+    let body: ui.Group = v.open_col("body_col", ui.Box {
+        w: .Fixed { pt: surf_w }
+        h: .Hug
+        max_w
+        pad: body_pad
+        gap: 4.0
+        align: .Start
+    })
+    RichSurfaceGuard { outer, face, body }
+}
+
+priv fn close_rich_surface<Msg>(mut v: ui.View<Msg>, move g: RichSurfaceGuard) {
+    let RichSurfaceGuard { outer, face, body } = move g
+    v.end(move body)
+    v.end(move face)
+    v.end(move outer)
+}
+
+priv fn emit_rich_stateless_body<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    content: RichTooltipContent,
+    rr: ResolvedRichTooltip,
+    surf_w: f32,
+    max_w: f32,
+    max_content_w: f32,
+    min_touch_target: bool,
+    fade: bool,
+    dir: ui.Direction,
+    move on_action: Option<Msg>,
+) {
+    let has_action = !content.action_label.is_empty() && on_action is .Some(_)
+    let g = open_rich_surface(mut v, key, rr, surf_w, max_w, has_action, fade, dir)
+    defer close_rich_surface(mut v, move g)
+    emit_rich_copy(mut v, content, rr)
+    if has_action {
+        let .Some(msg) = move on_action else { return }
+        v.spacer("action_gap", .Fixed { pt: 0.0 }, .Fixed { pt: 4.0 })
+        emit_stateless_rich_action(
+            mut v, content.action_label, rr, max_content_w, min_touch_target, move msg,
+        )
+    } else {
+        let _ = move on_action
+    }
+}
+
+priv fn emit_rich_press_body<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    content: RichTooltipContent,
+    rr: ResolvedRichTooltip,
+    surf_w: f32,
+    max_w: f32,
+    max_content_w: f32,
+    min_touch_target: bool,
+    fade: bool,
+    dir: ui.Direction,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: Option<A>,
+) needs { material.Theme } {
+    let has_action = !content.action_label.is_empty() && action is .Some(_)
+    let g = open_rich_surface(mut v, key, rr, surf_w, max_w, has_action, fade, dir)
+    defer close_rich_surface(mut v, move g)
+    emit_rich_copy(mut v, content, rr)
+    if has_action {
+        let .Some(act) = move action else { return }
+        v.spacer("action_gap", .Fixed { pt: 0.0 }, .Fixed { pt: 4.0 })
+        emit_press_rich_action(
+            mut v, content.action_label, rr, max_content_w, min_touch_target,
+            press, on_action, move act,
+        )
+    } else {
+        let _ = move action
+    }
+}
+
+/// Emits a Material 3 Rich Tooltip (`surface_container`, `CornerMedium` `12.0 pt`, two-layer
+/// `Level2` Key + Ambient overlay shadows, optional `TitleSmall` subhead, `BodyMedium`
+/// supporting copy, optional `LabelLarge` `primary` action button, optional `16 × 8 pt` caret).
+///
+/// Sets `blocks_input: true` when an interactive action button is present and `false` otherwise.
+/// Returns immediately with 0 emitted nodes when `!visible` or `content.is_empty()`.
+pub fn rich_tooltip<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    content: RichTooltipContent,
+    style: RichTooltipStyle = RichTooltipStyle {},
+    move on_action: Option<Msg> = .None,
+) needs { material.Theme } {
+    if !visible || content.is_empty() {
+        let _ = move on_action
+        return
+    }
+    let rr = resolve_rich_tooltip(
+        material.Theme.colors(),
+        material.Theme.shapes(),
+        material.Theme.typography(),
+    )
+    let has_action = !content.action_label.is_empty() && on_action is .Some(_)
+    let max_w = clamp_tooltip_max_w(style.max_w, RICH_MAX_WIDTH, v.vp().w)
+    let surf_w = measure_rich_w(mut v, content, rr, has_action, max_w)
+    let max_content_w = std.num.max<f32>(surf_w - 2.0 * RICH_PAD_X, RICH_ACTION_MIN_W)
+    let is_rtl = v.rtl()
+    let restore_dir: ui.Direction = if is_rtl { .RightToLeft } else { .LeftToRight }
+
+    if !style.caret {
+        emit_rich_stateless_body(
+            mut v, key, content, rr, surf_w, max_w, max_content_w,
+            style.min_touch_target, style.fade, .Inherit, move on_action,
+        )
+        return
+    }
+
+    let side = style.placement.resolve(is_rtl)
+    let wrap_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        fade_enter: style.fade
+        fade_exit: style.fade
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    match side {
+        .Top => {
+            let g: ui.Group = v.open_col(key, ui.Box { w: .Fixed { pt: surf_w }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st })
+            defer v.end(move g)
+            emit_rich_stateless_body(
+                mut v, "surface", content, rr, surf_w, max_w, max_content_w,
+                style.min_touch_target, false, restore_dir, move on_action,
+            )
+            emit_aligned_caret(mut v, side, style.align, is_rtl, surf_w, rr.bg)
+        }
+        .Bottom => {
+            let g: ui.Group = v.open_col(key, ui.Box { w: .Fixed { pt: surf_w }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st })
+            defer v.end(move g)
+            emit_aligned_caret(mut v, side, style.align, is_rtl, surf_w, rr.bg)
+            emit_rich_stateless_body(
+                mut v, "surface", content, rr, surf_w, max_w, max_content_w,
+                style.min_touch_target, false, restore_dir, move on_action,
+            )
+        }
+        .Left => {
+            let g: ui.Group = v.open_row(key, ui.Box { w: .Fixed { pt: surf_w + CARET_HEIGHT }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st })
+            defer v.end(move g)
+            emit_rich_stateless_body(
+                mut v, "surface", content, rr, surf_w, max_w, max_content_w,
+                style.min_touch_target, false, restore_dir, move on_action,
+            )
+            emit_caret(mut v, side, rr.bg)
+        }
+        .Right => {
+            let g: ui.Group = v.open_row(key, ui.Box { w: .Fixed { pt: surf_w + CARET_HEIGHT }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st })
+            defer v.end(move g)
+            emit_caret(mut v, side, rr.bg)
+            emit_rich_stateless_body(
+                mut v, "surface", content, rr, surf_w, max_w, max_content_w,
+                style.min_touch_target, false, restore_dir, move on_action,
+            )
+        }
+    }
+}
+
+/// Emits an interactive Material 3 Rich Tooltip whose optional action button drives a
+/// portable clipped circular press ripple via `material.surface.Press` / `PressAction<A>`
+/// (route `PressAction<A>` through `s.press.route(move act)` in `on`).
+///
+/// Sets `blocks_input: true` when an interactive action button is present and `false` otherwise.
+/// Returns immediately with 0 emitted nodes when `!visible` or `content.is_empty()`.
+pub fn press_rich_tooltip<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    content: RichTooltipContent,
+    style: RichTooltipStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: Option<A>,
+) needs { material.Theme } {
+    if !visible || content.is_empty() {
+        let _ = move action
+        return
+    }
+    let rr = resolve_rich_tooltip(
+        material.Theme.colors(),
+        material.Theme.shapes(),
+        material.Theme.typography(),
+    )
+    let has_action = !content.action_label.is_empty() && action is .Some(_)
+    let max_w = clamp_tooltip_max_w(style.max_w, RICH_MAX_WIDTH, v.vp().w)
+    let surf_w = measure_rich_w(mut v, content, rr, has_action, max_w)
+    let max_content_w = std.num.max<f32>(surf_w - 2.0 * RICH_PAD_X, RICH_ACTION_MIN_W)
+    let is_rtl = v.rtl()
+    let restore_dir: ui.Direction = if is_rtl { .RightToLeft } else { .LeftToRight }
+
+    if !style.caret {
+        emit_rich_press_body(
+            mut v, key, content, rr, surf_w, max_w, max_content_w,
+            style.min_touch_target, style.fade, .Inherit, press, on_action, move action,
+        )
+        return
+    }
+
+    let side = style.placement.resolve(is_rtl)
+    let wrap_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        fade_enter: style.fade
+        fade_exit: style.fade
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    match side {
+        .Top => {
+            let g: ui.Group = v.open_col(key, ui.Box { w: .Fixed { pt: surf_w }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st })
+            defer v.end(move g)
+            emit_rich_press_body(
+                mut v, "surface", content, rr, surf_w, max_w, max_content_w,
+                style.min_touch_target, false, restore_dir, press, on_action, move action,
+            )
+            emit_aligned_caret(mut v, side, style.align, is_rtl, surf_w, rr.bg)
+        }
+        .Bottom => {
+            let g: ui.Group = v.open_col(key, ui.Box { w: .Fixed { pt: surf_w }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st })
+            defer v.end(move g)
+            emit_aligned_caret(mut v, side, style.align, is_rtl, surf_w, rr.bg)
+            emit_rich_press_body(
+                mut v, "surface", content, rr, surf_w, max_w, max_content_w,
+                style.min_touch_target, false, restore_dir, press, on_action, move action,
+            )
+        }
+        .Left => {
+            let g: ui.Group = v.open_row(key, ui.Box { w: .Fixed { pt: surf_w + CARET_HEIGHT }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st })
+            defer v.end(move g)
+            emit_rich_press_body(
+                mut v, "surface", content, rr, surf_w, max_w, max_content_w,
+                style.min_touch_target, false, restore_dir, press, on_action, move action,
+            )
+            emit_caret(mut v, side, rr.bg)
+        }
+        .Right => {
+            let g: ui.Group = v.open_row(key, ui.Box { w: .Fixed { pt: surf_w + CARET_HEIGHT }, h: .Hug, align: .Center, gap: 0.0, style: wrap_st })
+            defer v.end(move g)
+            emit_caret(mut v, side, rr.bg)
+            emit_rich_press_body(
+                mut v, "surface", content, rr, surf_w, max_w, max_content_w,
+                style.min_touch_target, false, restore_dir, press, on_action, move action,
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Anchor Wrappers (`tooltip_box`, `plain_tooltip_box`, `rich_tooltip_box`)
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn layer_align(side: PhysicalPlacement, align: TooltipAlign, rtl: bool) -> (ui.Align, ui.Justify) {
+    match side {
+        .Top => (.Start, horizontal_justify(align, rtl))
+        .Bottom => (.End, horizontal_justify(align, rtl))
+        .Left => (vertical_align(align), .Start)
+        .Right => (vertical_align(align), .End)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pin_align(side: PhysicalPlacement, align: TooltipAlign, rtl: bool) -> (ui.Align, ui.Justify) {
+    match side {
+        .Top => (horizontal_align(align, rtl), .End)
+        .Bottom => (horizontal_align(align, rtl), .Start)
+        .Left => (.End, vertical_justify(align))
+        .Right => (.Start, vertical_justify(align))
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gap_insets(side: PhysicalPlacement, gap: f32) -> ui.Insets {
+    match side {
+        .Top => ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: gap }
+        .Bottom => ui.Insets { left: 0.0, top: gap, right: 0.0, bottom: 0.0 }
+        .Left => ui.Insets { left: 0.0, top: 0.0, right: gap, bottom: 0.0 }
+        .Right => ui.Insets { left: gap, top: 0.0, right: 0.0, bottom: 0.0 }
+    }
+}
+
+priv linear struct TipLayerGuard {
+    layer: ui.Group
+    pin: ui.Group
+    offset: ui.Group
+    content: ui.Group
+}
+
+priv fn open_tip_layer<Msg>(
+    mut v: ui.View<Msg>,
+    is_rtl: bool,
+    placement: TooltipPlacement,
+    align: TooltipAlign,
+    anchor_gap: f32,
+) -> TipLayerGuard {
+    let side = placement.resolve(is_rtl)
+    let gap = sanitize_gap(anchor_gap)
+    let (la, lj) = layer_align(side, align, is_rtl)
+    let (pa, pj) = pin_align(side, align, is_rtl)
+    let ltr_st = v.style(ui.Style {
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    let fade_ltr_st = v.style(ui.Style {
+        direction: .LeftToRight
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })
+    let restore_dir_st = v.style(ui.Style {
+        direction: if is_rtl { .RightToLeft } else { .LeftToRight }
+        transition: .Inherit
+    })
+    let layer: ui.Group = v.open_row("tip_layer", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: la
+        justify: lj
+        style: fade_ltr_st
+    })
+    let pin: ui.Group = v.open_col("pin", ui.Box {
+        w: .Fixed { pt: 0.0 }
+        h: .Fixed { pt: 0.0 }
+        align: pa
+        justify: pj
+        style: ltr_st
+    })
+    let offset: ui.Group = v.open_col("offset", ui.Box {
+        w: .Fixed { pt: TIP_STAGE_W }
+        h: .Hug
+        align: pa
+        pad: gap_insets(side, gap)
+        style: ltr_st
+    })
+    let content: ui.Group = v.open_col("content", ui.Box {
+        w: .Hug
+        h: .Hug
+        style: restore_dir_st
+    })
+    TipLayerGuard { layer, pin, offset, content }
+}
+
+priv fn close_tip_layer<Msg>(mut v: ui.View<Msg>, move g: TipLayerGuard) {
+    let TipLayerGuard { layer, pin, offset, content } = move g
+    v.end(move content)
+    v.end(move offset)
+    v.end(move pin)
+    v.end(move layer)
+}
+
+/// Anchors a tooltip relative to `anchor` with explicit `align` (`Start`, `Center`, `End`,
+/// RTL-aware for `Above`/`Below`), `anchor_gap` (`ANCHOR_GAP = 4.0 pt` default), zero
+/// sibling layout shift, `fade_enter: true, fade_exit: true`, and `Style.transition: .Inherit`.
+///
+/// Emits 0 tooltip/layer nodes when `!visible`.
+pub fn tooltip_box_aligned<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    placement: TooltipPlacement,
+    align: TooltipAlign,
+    anchor_gap: f32,
+    tooltip: |mut ui.View<Msg>| -> (),
+    anchor: |mut ui.View<Msg>| -> (),
+) {
+    let is_rtl = v.rtl()
+    let plain_st = v.style(ui.Style { transition: .Inherit })
+    let og: ui.Group = v.open_stack(key, ui.Box { w: .Hug, h: .Hug, style: plain_st })
+    defer v.end(move og)
+    {
+        let ag: ui.Group = v.open_col("anchor", ui.Box { w: .Hug, h: .Hug, style: plain_st })
+        defer v.end(move ag)
+        anchor(mut v)
+    }
+    if !visible { return }
+    let lg = open_tip_layer(mut v, is_rtl, placement, align, anchor_gap)
+    defer close_tip_layer(mut v, move lg)
+    tooltip(mut v)
+}
+
+/// Anchors a centered tooltip relative to `anchor` with `anchor_gap` (`ANCHOR_GAP = 4.0 pt`
+/// default), zero sibling layout shift (outer `tooltip_box` hugs `anchor` alone), automatic
+/// RTL mirroring for `Start`/`End` placements, `fade_enter: true, fade_exit: true`, and
+/// `Style.transition: .Inherit`.
+///
+/// Emits 0 tooltip/layer nodes when `!visible`.
+pub fn tooltip_box<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    placement: TooltipPlacement,
+    anchor_gap: f32,
+    tooltip: |mut ui.View<Msg>| -> (),
+    anchor: |mut ui.View<Msg>| -> (),
+) {
+    tooltip_box_aligned(mut v, key, visible, placement, .Center, anchor_gap, tooltip, anchor)
+}
+
+/// Anchors a Material 3 Plain Tooltip around `anchor` using `cfg` (`placement`, `align`,
+/// `caret`, `anchor_gap`). Emits 0 tooltip nodes when `!visible` or `text.is_empty()`.
+pub fn plain_tooltip_box<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    text: str,
+    cfg: TooltipConfig = TooltipConfig {},
+    anchor: |mut ui.View<Msg>| -> (),
+) needs { material.Theme } {
+    let is_rtl = v.rtl()
+    let plain_st = v.style(ui.Style { transition: .Inherit })
+    let og: ui.Group = v.open_stack(key, ui.Box { w: .Hug, h: .Hug, style: plain_st })
+    defer v.end(move og)
+    {
+        let ag: ui.Group = v.open_col("anchor", ui.Box { w: .Hug, h: .Hug, style: plain_st })
+        defer v.end(move ag)
+        anchor(mut v)
+    }
+    if !visible || text.is_empty() { return }
+    let lg = open_tip_layer(mut v, is_rtl, cfg.placement, cfg.align, cfg.anchor_gap)
+    defer close_tip_layer(mut v, move lg)
+    plain_tooltip(
+        mut v, "tip", true, text,
+        PlainTooltipStyle { placement: cfg.placement, align: cfg.align, caret: cfg.caret, fade: false },
+    )
+}
+
+/// Anchors a Material 3 Rich Tooltip around `anchor`. Emits 0 tooltip nodes when `!visible`
+/// or `content.is_empty()`.
+pub fn rich_tooltip_box<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    content: RichTooltipContent,
+    style: RichTooltipStyle = RichTooltipStyle {},
+    anchor_gap: f32 = ANCHOR_GAP,
+    move on_action: Option<Msg> = .None,
+    anchor: |mut ui.View<Msg>| -> (),
+) needs { material.Theme } {
+    let is_rtl = v.rtl()
+    let plain_st = v.style(ui.Style { transition: .Inherit })
+    let og: ui.Group = v.open_stack(key, ui.Box { w: .Hug, h: .Hug, style: plain_st })
+    defer v.end(move og)
+    {
+        let ag: ui.Group = v.open_col("anchor", ui.Box { w: .Hug, h: .Hug, style: plain_st })
+        defer v.end(move ag)
+        anchor(mut v)
+    }
+    if !visible || content.is_empty() {
+        let _ = move on_action
+        return
+    }
+    let lg = open_tip_layer(mut v, is_rtl, style.placement, style.align, anchor_gap)
+    defer close_tip_layer(mut v, move lg)
+    rich_tooltip(mut v, "tip", true, content, RichTooltipStyle { fade: false, ..style }, move on_action)
+}
+
+/// Anchors a press-ripple-enabled Material 3 Rich Tooltip around `anchor`. Emits 0 tooltip
+/// nodes when `!visible` or `content.is_empty()`.
+pub fn press_rich_tooltip_box<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    content: RichTooltipContent,
+    style: RichTooltipStyle,
+    anchor_gap: f32,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: Option<A>,
+    anchor: |mut ui.View<Msg>| -> (),
+) needs { material.Theme } {
+    let is_rtl = v.rtl()
+    let plain_st = v.style(ui.Style { transition: .Inherit })
+    let og: ui.Group = v.open_stack(key, ui.Box { w: .Hug, h: .Hug, style: plain_st })
+    defer v.end(move og)
+    {
+        let ag: ui.Group = v.open_col("anchor", ui.Box { w: .Hug, h: .Hug, style: plain_st })
+        defer v.end(move ag)
+        anchor(mut v)
+    }
+    if !visible || content.is_empty() {
+        let _ = move action
+        return
+    }
+    let lg = open_tip_layer(mut v, is_rtl, style.placement, style.align, anchor_gap)
+    defer close_tip_layer(mut v, move lg)
+    press_rich_tooltip(
+        mut v, "tip", true, content, RichTooltipStyle { fade: false, ..style },
+        press, on_action, move action,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 8. Collision-Aware Viewport-Clamped Root Overlays
+// ---------------------------------------------------------------------------
+
+/// Viewport-space trigger geometry and safe-area insets for root-level tooltip overlays.
+@derive(Copy, Eq, Hash, Show)
+pub struct TooltipAnchor {
+    /// Physical X center of the trigger in viewport points.
+    pub x: f32 = -1.0
+    /// Physical Y center of the trigger in viewport points.
+    pub y: f32 = -1.0
+    /// Half height of the trigger control in points (default `20.0` for a `40 pt` Small button).
+    pub half_h: f32 = 20.0
+    /// Viewport safe-area insets (e.g. top bar height, nav rail width, bottom nav bar height).
+    pub safe: ui.Insets = ui.Insets.all(8.0)
+    /// `true` when `(x, y)` comes from a real trigger rect or pointer (even when scrolled offscreen
+    /// to negative coordinates); `false` for unanchored keyboard activation (centers in safe box).
+    pub has_anchor: bool = false
+}
+
+/// Constructs a `TooltipAnchor` bound to a real trigger coordinate `(x, y)` (`has_anchor: true`).
+@budget(max_heap_allocs: 0)
+pub fn TooltipAnchor.at(
+    x: f32,
+    y: f32,
+    half_h: f32 = 20.0,
+    safe: ui.Insets = ui.Insets.all(8.0),
+) -> TooltipAnchor {
+    TooltipAnchor { x, y, half_h, safe, has_anchor: true }
+}
+
+/// Resolved viewport-clamped placement for `plain_tooltip_overlay`, `rich_tooltip_overlay`,
+/// and `press_rich_tooltip_overlay`.
+@derive(Copy, Eq, Hash, Show)
+pub struct TooltipOverlayBounds {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub max_w: f32 = 0.0
+    pub side: PhysicalPlacement = .Top
+    pub show_caret: bool = false
+    pub caret_offset_x: f32 = 0.0
+    pub visible: bool = true
+}
+
+/// Canonical `ui.Id` of the tooltip assembly node inside a root overlay `overlay_id`.
+@budget(max_heap_allocs: 0)
+pub fn overlay_tip_id(overlay_id: ui.Id) -> ui.Id {
+    overlay_id.child("tip")
+}
+
+/// Canonical `ui.Id` of the tooltip surface container inside a root overlay `overlay_id`.
+@budget(max_heap_allocs: 0)
+pub fn overlay_surface_id(overlay_id: ui.Id) -> ui.Id {
+    overlay_id.child("tip").child("surface")
+}
+
+/// Canonical `ui.Id` of the Rich Tooltip inner key-shadow face inside a root overlay `overlay_id`.
+@budget(max_heap_allocs: 0)
+pub fn overlay_rich_face_id(overlay_id: ui.Id) -> ui.Id {
+    overlay_surface_id(overlay_id).child("face")
+}
+
+/// Canonical `ui.Id` of the Rich Tooltip action button inside a root overlay `overlay_id`.
+@budget(max_heap_allocs: 0)
+pub fn overlay_rich_action_id(overlay_id: ui.Id) -> ui.Id {
+    overlay_rich_face_id(overlay_id).child("body_col").child("action")
+}
+
+/// Computes collision-aware, viewport-clamped placement for a root-level tooltip overlay with
+/// zero heap allocations.
+///
+/// - When `has_anchor` is `true`: if the trigger itself has scrolled outside the visible safe
+///   region (`anchor_y + anchor_half_h <= safe.top || anchor_y - anchor_half_h >= vp_h - safe.bottom
+///   || anchor_x + 40.0 <= safe.left || anchor_x - 40.0 >= vp_w - safe.right`), returns
+///   `visible: false` so overlay renderers emit 0 nodes instead of floating over unrelated controls.
+///   Otherwise tries `preferred` (`Above`/`Below`), auto-flips on safe-box collision, and clamps
+///   strictly inside `[safe.left..vp_w - safe.right] × [safe.top..vp_h - safe.bottom]` with
+///   `show_caret: false` only when neither vertical side fits.
+/// - When `has_anchor` is `false` (keyboard activation without pointer/rect coordinates): centers
+///   cleanly inside the safe box with `show_caret: false, visible: true`.
+@budget(max_heap_allocs: 0)
+pub fn resolve_tooltip_overlay_bounds(
+    anchor_x: f32,
+    anchor_y: f32,
+    anchor_half_h: f32,
+    tip_w: f32,
+    tip_h: f32,
+    safe: ui.Insets,
+    vp_w: f32,
+    vp_h: f32,
+    preferred: TooltipPlacement,
+    has_anchor: bool = true,
+) -> TooltipOverlayBounds {
+    let vw = ui.nonneg_f32(vp_w)
+    let vh = ui.nonneg_f32(vp_h)
+    let s_left = ui.nonneg_f32(safe.left)
+    let s_right = ui.nonneg_f32(safe.right)
+    let s_top = ui.nonneg_f32(safe.top)
+    let s_bottom = ui.nonneg_f32(safe.bottom)
+    let x_max_edge = if vw > 0.0 { std.num.max<f32>(vw - s_right, s_left) } else { s_left }
+    let y_max_edge = if vh > 0.0 { std.num.max<f32>(vh - s_bottom, s_top) } else { s_top }
+    let safe_w = x_max_edge - s_left
+    let safe_h = y_max_edge - s_top
+
+    let base_w = if std.f32.is_finite(tip_w) && tip_w > 0.0 { tip_w } else { MIN_WIDTH }
+    let eff_w = if vw > 0.0 {
+        std.num.min<f32>(base_w, std.num.max<f32>(safe_w, 120.0))
+    } else {
+        base_w
+    }
+    let eff_h = if std.f32.is_finite(tip_h) && tip_h > 0.0 { tip_h } else { MIN_HEIGHT }
+    let hh = ui.nonneg_f32(anchor_half_h)
+
+    let x_hi = if vw > 0.0 { std.num.max<f32>(s_left, x_max_edge - eff_w) } else { s_left }
+    let y_hi = if vh > 0.0 { std.num.max<f32>(s_top, y_max_edge - eff_h) } else { s_top }
+
+    if !has_anchor {
+        let cx = if vw > 0.0 {
+            std.num.clamp<f32>(s_left + (safe_w - eff_w) * 0.5, s_left, x_hi)
+        } else {
+            s_left
+        }
+        let cy = if vh > 0.0 {
+            std.num.clamp<f32>(s_top + (safe_h - eff_h) * 0.5, s_top, y_hi)
+        } else {
+            s_top
+        }
+        let side: PhysicalPlacement = if preferred is .Below { .Bottom } else { .Top }
+        return TooltipOverlayBounds {
+            x: cx
+            y: cy
+            max_w: eff_w
+            side
+            show_caret: false
+            caret_offset_x: 0.0
+            visible: true
+        }
+    }
+
+    if !std.f32.is_finite(anchor_x) || !std.f32.is_finite(anchor_y) {
+        return TooltipOverlayBounds {
+            x: s_left
+            y: s_top
+            max_w: eff_w
+            side: if preferred is .Below { .Bottom } else { .Top }
+            show_caret: false
+            caret_offset_x: 0.0
+            visible: false
+        }
+    }
+
+    let off_top = anchor_y + hh <= s_top
+    let off_bottom = vh > 0.0 && (anchor_y - hh >= y_max_edge)
+    let off_left = anchor_x + 40.0 <= s_left
+    let off_right = vw > 0.0 && (anchor_x - 40.0 >= x_max_edge)
+    if off_top || off_bottom || off_left || off_right {
+        return TooltipOverlayBounds {
+            x: s_left
+            y: s_top
+            max_w: eff_w
+            side: if preferred is .Below { .Bottom } else { .Top }
+            show_caret: false
+            caret_offset_x: 0.0
+            visible: false
+        }
+    }
+
+    let raw_x = anchor_x - eff_w * 0.5
+    let x = if vw > 0.0 { std.num.clamp<f32>(raw_x, s_left, x_hi) } else { ui.nonneg_f32(raw_x) }
+
+    let above_y = anchor_y - hh - ANCHOR_GAP - eff_h
+    let below_y = anchor_y + hh + ANCHOR_GAP
+    let above_ok = above_y >= s_top && (vh <= 0.0 || (above_y + eff_h) <= y_max_edge)
+    let below_ok = below_y >= s_top && (vh <= 0.0 || (below_y + eff_h) <= y_max_edge)
+
+    let y: f32 = s_top
+    let side: PhysicalPlacement = .Top
+    let show_caret: bool = false
+    if preferred is .Below {
+        if below_ok {
+            y = below_y
+            side = .Bottom
+            show_caret = true
+        } else if above_ok {
+            y = above_y
+            side = .Top
+            show_caret = true
+        } else {
+            y = if vh > 0.0 { std.num.clamp<f32>(below_y, s_top, y_hi) } else { ui.nonneg_f32(below_y) }
+            side = .Bottom
+            show_caret = false
+        }
+    } else {
+        if above_ok {
+            y = above_y
+            side = .Top
+            show_caret = true
+        } else if below_ok {
+            y = below_y
+            side = .Bottom
+            show_caret = true
+        } else {
+            y = if vh > 0.0 { std.num.clamp<f32>(above_y, s_top, y_hi) } else { ui.nonneg_f32(above_y) }
+            side = .Top
+            show_caret = false
+        }
+    }
+
+    let caret_offset_x: f32 = if show_caret {
+        let min_inset = std.num.min<f32>(12.0, std.num.max<f32>((eff_w - CARET_WIDTH) * 0.5, 0.0))
+        let max_off = std.num.max<f32>(min_inset, eff_w - CARET_WIDTH - min_inset)
+        std.num.clamp<f32>((anchor_x - x) - CARET_WIDTH * 0.5, min_inset, max_off)
+    } else {
+        0.0
+    }
+
+    TooltipOverlayBounds {
+        x
+        y
+        max_w: eff_w
+        side
+        show_caret
+        caret_offset_x
+        visible: true
+    }
+}
+
+priv fn estimate_wrapped_lines(raw_w: f32, inner_w: f32) -> f32 {
+    if !(raw_w > 0.0) || !(inner_w > 0.0) { return 1.0 }
+    std.num.max<f32>(std.f32.ceil((raw_w * 1.08) / inner_w), 1.0)
+}
+
+priv fn estimate_plain_h<Msg>(
+    mut v: ui.View<Msg>,
+    text: str,
+    rp: ResolvedPlainTooltip,
+    surf_w: f32,
+) -> f32 {
+    let raw_w = v.measure_text(text, rp.text_style.font_aligned(.Center))
+    let inner_w = std.num.max<f32>(surf_w - 2.0 * PLAIN_PAD_X, 1.0)
+    let lines = estimate_wrapped_lines(raw_w, inner_w)
+    let lh = if rp.text_style.line_height > 0.0 { rp.text_style.line_height } else { 16.0 }
+    std.num.max<f32>(lines * lh + 2.0 * PLAIN_PAD_Y, MIN_HEIGHT)
+}
+
+priv fn estimate_rich_h<Msg>(
+    mut v: ui.View<Msg>,
+    content: RichTooltipContent,
+    rr: ResolvedRichTooltip,
+    surf_w: f32,
+    has_action: bool,
+    min_touch_target: bool,
+) -> f32 {
+    let inner_w = std.num.max<f32>(surf_w - 2.0 * RICH_PAD_X, 1.0)
+    let h: f32 = RICH_PAD_TOP
+    let items: u64 = 0u64
+    if !content.subhead.is_empty() {
+        let raw_w = v.measure_text(content.subhead, rr.subhead_style.font())
+        let lines = estimate_wrapped_lines(raw_w, inner_w)
+        let lh = if rr.subhead_style.line_height > 0.0 { rr.subhead_style.line_height } else { 20.0 }
+        h = h + lines * lh
+        items += 1u64
+    }
+    if !content.body.is_empty() {
+        let raw_w = v.measure_text(content.body, rr.body_style.font())
+        let lines = estimate_wrapped_lines(raw_w, inner_w)
+        let lh = if rr.body_style.line_height > 0.0 { rr.body_style.line_height } else { 20.0 }
+        if items > 0u64 { h = h + 4.0 }
+        h = h + lines * lh
+        items += 1u64
+    }
+    if !content.body_line2.is_empty() {
+        let raw_w = v.measure_text(content.body_line2, rr.body_style.font())
+        let lines = estimate_wrapped_lines(raw_w, inner_w)
+        let lh = if rr.body_style.line_height > 0.0 { rr.body_style.line_height } else { 20.0 }
+        if items > 0u64 { h = h + 4.0 }
+        h = h + lines * lh
+        items += 1u64
+    }
+    if has_action {
+        let act_h = if min_touch_target { material.MIN_TOUCH_TARGET } else { RICH_ACTION_MIN_HEIGHT }
+        h = h + 12.0 + act_h + RICH_PAD_BOTTOM_ACTION
+    } else {
+        h = h + RICH_PAD_BOTTOM
+    }
+    // Small 4 pt buffer absorbs host font-ascent rounding so clamped overlays stay strictly in safe box.
+    std.num.max<f32>(h + 4.0, MIN_HEIGHT)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn overlay_safe_max_w(requested: f32, fallback: f32, vp_w: f32, safe: ui.Insets) -> f32 {
+    let base = clamp_tooltip_max_w(requested, fallback, vp_w)
+    if std.f32.is_finite(vp_w) && vp_w > 0.0 {
+        let safe_w = ui.nonneg_f32(vp_w - ui.nonneg_f32(safe.left) - ui.nonneg_f32(safe.right))
+        if safe_w > 0.0 {
+            return std.num.min<f32>(base, std.num.max<f32>(safe_w, 120.0))
+        }
+    }
+    base
+}
+
+priv fn emit_offset_caret<Msg>(
+    mut v: ui.View<Msg>,
+    side: PhysicalPlacement,
+    surf_w: f32,
+    offset_x: f32,
+    fill: ui.Color,
+) {
+    let row_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    v.row("caret_pos", ui.Box {
+        w: .Fixed { pt: surf_w }
+        h: .Fixed { pt: CARET_HEIGHT }
+        justify: .Start
+        pad: ui.Insets { left: ui.nonneg_f32(offset_x), top: 0.0, right: 0.0, bottom: 0.0 }
+        style: row_st
+    }) { mut v =>
+        emit_caret(mut v, side, fill)
+    }
+}
+
+/// Renders a collision-aware, viewport-clamped Material 3 Plain Tooltip inside a root-level
+/// non-blocking overlay layer (`overlay: true, blocks_input: false`, optional `Escape` dismissal
+/// via `on_dismiss`).
+///
+/// Automatically flips between `Above` and `Below` when colliding with `anchor.safe`, suppresses
+/// rendering (0 nodes) when an anchored trigger has scrolled completely outside the safe box,
+/// clamps strictly inside the safe box if neither vertical side fits, and emits 0 nodes when
+/// `!visible` or `text.is_empty()`.
+pub fn plain_tooltip_overlay<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    text: str,
+    anchor: TooltipAnchor,
+    style: PlainTooltipStyle = PlainTooltipStyle {},
+    move on_dismiss: Option<Msg> = .None,
+) needs { material.Theme } {
+    if !visible || text.is_empty() {
+        let _ = move on_dismiss
+        return
+    }
+    let rp = resolve_plain_tooltip(
+        material.Theme.colors(),
+        material.Theme.shapes(),
+        material.Theme.typography(),
+    )
+    let vp = v.vp()
+    let max_w = overlay_safe_max_w(style.max_w, PLAIN_MAX_WIDTH, vp.w, anchor.safe)
+    let surf_w = measure_plain_w(mut v, text, rp.text_style.font_aligned(.Center), max_w)
+    let body_h = estimate_plain_h(mut v, text, rp, surf_w)
+    let total_h = if style.caret { body_h + CARET_HEIGHT } else { body_h }
+    let bounds = resolve_tooltip_overlay_bounds(
+        anchor.x, anchor.y, anchor.half_h,
+        surf_w, total_h, anchor.safe, vp.w, vp.h, style.placement, anchor.has_anchor,
+    )
+    if !bounds.visible {
+        let _ = move on_dismiss
+        return
+    }
+    let show_caret = style.caret && bounds.show_caret
+    let eff_y = if !show_caret && vp.h > 0.0 {
+        let s_top = ui.nonneg_f32(anchor.safe.top)
+        let y_hi = std.num.max<f32>(s_top, vp.h - ui.nonneg_f32(anchor.safe.bottom) - body_h)
+        std.num.clamp<f32>(bounds.y, s_top, y_hi)
+    } else {
+        bounds.y
+    }
+    let is_rtl = v.rtl()
+    let restore_dir: ui.Direction = if is_rtl { .RightToLeft } else { .LeftToRight }
+
+    let layer_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        direction: .LeftToRight
+        pad: ui.Insets { left: bounds.x, top: eff_y, right: 0.0, bottom: 0.0 }
+        fade_enter: style.fade
+        fade_exit: style.fade
+        transition: .Inherit
+    })
+    let wrap_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    let og: ui.Group = v.open_col(key, ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Start
+        justify: .Start
+        style: layer_st
+    })
+    defer v.end(move og)
+    if move on_dismiss is .Some(dmsg) {
+        v.key(.Escape, ui.Mods {}, move dmsg)
+    }
+    let tg: ui.Group = v.open_col("tip", ui.Box {
+        w: .Fixed { pt: surf_w }
+        h: .Hug
+        align: .Start
+        gap: 0.0
+        style: wrap_st
+    })
+    defer v.end(move tg)
+    if show_caret && bounds.side is .Bottom {
+        emit_offset_caret(mut v, .Bottom, surf_w, bounds.caret_offset_x, rp.bg)
+    }
+    emit_plain_surface(mut v, "surface", text, rp, surf_w, max_w, false, restore_dir)
+    if show_caret && bounds.side is .Top {
+        emit_offset_caret(mut v, .Top, surf_w, bounds.caret_offset_x, rp.bg)
+    }
+}
+
+/// Renders a collision-aware, viewport-clamped Material 3 Rich Tooltip inside a root-level
+/// overlay layer (`blocks_input: false` outside the tooltip card so background scrolling &
+/// clicks continue to work, `blocks_input: true` on the card when an action button is present,
+/// optional `Escape` dismissal via `on_dismiss`).
+///
+/// Emits 0 nodes when `!visible`, `content.is_empty()`, or an anchored trigger scrolled offscreen.
+pub fn rich_tooltip_overlay<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    content: RichTooltipContent,
+    anchor: TooltipAnchor,
+    style: RichTooltipStyle = RichTooltipStyle {},
+    move on_action: Option<Msg> = .None,
+    move on_dismiss: Option<Msg> = .None,
+) needs { material.Theme } {
+    if !visible || content.is_empty() {
+        let _ = move on_action
+        let _ = move on_dismiss
+        return
+    }
+    let rr = resolve_rich_tooltip(
+        material.Theme.colors(),
+        material.Theme.shapes(),
+        material.Theme.typography(),
+    )
+    let has_action = !content.action_label.is_empty() && on_action is .Some(_)
+    let vp = v.vp()
+    let max_w = overlay_safe_max_w(style.max_w, RICH_MAX_WIDTH, vp.w, anchor.safe)
+    let surf_w = measure_rich_w(mut v, content, rr, has_action, max_w)
+    let max_content_w = std.num.max<f32>(surf_w - 2.0 * RICH_PAD_X, RICH_ACTION_MIN_W)
+    let body_h = estimate_rich_h(mut v, content, rr, surf_w, has_action, style.min_touch_target)
+    let total_h = if style.caret { body_h + CARET_HEIGHT } else { body_h }
+    let bounds = resolve_tooltip_overlay_bounds(
+        anchor.x, anchor.y, anchor.half_h,
+        surf_w, total_h, anchor.safe, vp.w, vp.h, style.placement, anchor.has_anchor,
+    )
+    if !bounds.visible {
+        let _ = move on_action
+        let _ = move on_dismiss
+        return
+    }
+    let show_caret = style.caret && bounds.show_caret
+    let eff_y = if !show_caret && vp.h > 0.0 {
+        let s_top = ui.nonneg_f32(anchor.safe.top)
+        let y_hi = std.num.max<f32>(s_top, vp.h - ui.nonneg_f32(anchor.safe.bottom) - body_h)
+        std.num.clamp<f32>(bounds.y, s_top, y_hi)
+    } else {
+        bounds.y
+    }
+    let is_rtl = v.rtl()
+    let restore_dir: ui.Direction = if is_rtl { .RightToLeft } else { .LeftToRight }
+
+    let layer_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        direction: .LeftToRight
+        pad: ui.Insets { left: bounds.x, top: eff_y, right: 0.0, bottom: 0.0 }
+        fade_enter: style.fade
+        fade_exit: style.fade
+        transition: .Inherit
+    })
+    let wrap_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    let og: ui.Group = v.open_col(key, ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Start
+        justify: .Start
+        style: layer_st
+    })
+    defer v.end(move og)
+    if move on_dismiss is .Some(dmsg) {
+        v.key(.Escape, ui.Mods {}, move dmsg)
+    }
+    let tg: ui.Group = v.open_col("tip", ui.Box {
+        w: .Fixed { pt: surf_w }
+        h: .Hug
+        align: .Start
+        gap: 0.0
+        style: wrap_st
+    })
+    defer v.end(move tg)
+    if show_caret && bounds.side is .Bottom {
+        emit_offset_caret(mut v, .Bottom, surf_w, bounds.caret_offset_x, rr.bg)
+    }
+    emit_rich_stateless_body(
+        mut v, "surface", content, rr, surf_w, max_w, max_content_w,
+        style.min_touch_target, false, restore_dir, move on_action,
+    )
+    if show_caret && bounds.side is .Top {
+        emit_offset_caret(mut v, .Top, surf_w, bounds.caret_offset_x, rr.bg)
+    }
+}
+
+/// Renders a collision-aware, viewport-clamped press-ripple-enabled Material 3 Rich Tooltip
+/// inside a root-level overlay layer (`blocks_input: false` outside the tooltip card, optional
+/// `Escape` dismissal via `dismiss_action`).
+///
+/// Emits 0 nodes when `!visible`, `content.is_empty()`, or an anchored trigger scrolled offscreen.
+pub fn press_rich_tooltip_overlay<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    content: RichTooltipContent,
+    anchor: TooltipAnchor,
+    style: RichTooltipStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: Option<A>,
+    move dismiss_action: Option<A> = .None,
+) needs { material.Theme } {
+    if !visible || content.is_empty() {
+        let _ = move action
+        let _ = move dismiss_action
+        return
+    }
+    let rr = resolve_rich_tooltip(
+        material.Theme.colors(),
+        material.Theme.shapes(),
+        material.Theme.typography(),
+    )
+    let has_action = !content.action_label.is_empty() && action is .Some(_)
+    let vp = v.vp()
+    let max_w = overlay_safe_max_w(style.max_w, RICH_MAX_WIDTH, vp.w, anchor.safe)
+    let surf_w = measure_rich_w(mut v, content, rr, has_action, max_w)
+    let max_content_w = std.num.max<f32>(surf_w - 2.0 * RICH_PAD_X, RICH_ACTION_MIN_W)
+    let body_h = estimate_rich_h(mut v, content, rr, surf_w, has_action, style.min_touch_target)
+    let total_h = if style.caret { body_h + CARET_HEIGHT } else { body_h }
+    let bounds = resolve_tooltip_overlay_bounds(
+        anchor.x, anchor.y, anchor.half_h,
+        surf_w, total_h, anchor.safe, vp.w, vp.h, style.placement, anchor.has_anchor,
+    )
+    if !bounds.visible {
+        let _ = move action
+        let _ = move dismiss_action
+        return
+    }
+    let show_caret = style.caret && bounds.show_caret
+    let eff_y = if !show_caret && vp.h > 0.0 {
+        let s_top = ui.nonneg_f32(anchor.safe.top)
+        let y_hi = std.num.max<f32>(s_top, vp.h - ui.nonneg_f32(anchor.safe.bottom) - body_h)
+        std.num.clamp<f32>(bounds.y, s_top, y_hi)
+    } else {
+        bounds.y
+    }
+    let is_rtl = v.rtl()
+    let restore_dir: ui.Direction = if is_rtl { .RightToLeft } else { .LeftToRight }
+
+    let layer_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        direction: .LeftToRight
+        pad: ui.Insets { left: bounds.x, top: eff_y, right: 0.0, bottom: 0.0 }
+        fade_enter: style.fade
+        fade_exit: style.fade
+        transition: .Inherit
+    })
+    let wrap_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        direction: .LeftToRight
+        transition: .Inherit
+    })
+    let og: ui.Group = v.open_col(key, ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Start
+        justify: .Start
+        style: layer_st
+    })
+    defer v.end(move og)
+    if move dismiss_action is .Some(dact) {
+        v.key(.Escape, ui.Mods {}, on_action(.Activate(move dact)))
+    }
+    let tg: ui.Group = v.open_col("tip", ui.Box {
+        w: .Fixed { pt: surf_w }
+        h: .Hug
+        align: .Start
+        gap: 0.0
+        style: wrap_st
+    })
+    defer v.end(move tg)
+    if show_caret && bounds.side is .Bottom {
+        emit_offset_caret(mut v, .Bottom, surf_w, bounds.caret_offset_x, rr.bg)
+    }
+    emit_rich_press_body(
+        mut v, "surface", content, rr, surf_w, max_w, max_content_w,
+        style.min_touch_target, false, restore_dir, press, on_action, move action,
+    )
+    if show_caret && bounds.side is .Top {
+        emit_offset_caret(mut v, .Top, surf_w, bounds.caret_offset_x, rr.bg)
+    }
+}

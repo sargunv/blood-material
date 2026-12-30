@@ -55,18 +55,18 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 - [x] **Loading Indicator (Morphing Polygon & Contained)** — [Overview](https://m3.material.io/components/loading-indicator/overview) · [Specs](https://m3.material.io/components/loading-indicator/specs) · [Guidelines](https://m3.material.io/components/loading-indicator/guidelines)
 - [x] **Progress Indicators (Linear, Circular, Wavy Expressive)** — [Overview](https://m3.material.io/components/progress-indicators/overview) · [Specs](https://m3.material.io/components/progress-indicators/specs) · [Guidelines](https://m3.material.io/components/progress-indicators/guidelines)
 - [x] **Badges** — [Overview](https://m3.material.io/components/badges/overview) · [Specs](https://m3.material.io/components/badges/specs) · [Guidelines](https://m3.material.io/components/badges/guidelines)
-- [ ] **Snackbar** — [Overview](https://m3.material.io/components/snackbar/overview) · [Specs](https://m3.material.io/components/snackbar/specs) · [Guidelines](https://m3.material.io/components/snackbar/guidelines)
-- [ ] **Tooltips (Plain & Rich)** — [Overview](https://m3.material.io/components/tooltips/overview) · [Specs](https://m3.material.io/components/tooltips/specs) · [Guidelines](https://m3.material.io/components/tooltips/guidelines)
+- [x] **Snackbar** — [Overview](https://m3.material.io/components/snackbar/overview) · [Specs](https://m3.material.io/components/snackbar/specs) · [Guidelines](https://m3.material.io/components/snackbar/guidelines)
+- [x] **Tooltips (Plain & Rich)** — [Overview](https://m3.material.io/components/tooltips/overview) · [Specs](https://m3.material.io/components/tooltips/specs) · [Guidelines](https://m3.material.io/components/tooltips/guidelines)
 
 ### Containment
 
 - [x] **Cards (Elevated, Filled, Outlined)** — [Overview](https://m3.material.io/components/cards/overview) · [Specs](https://m3.material.io/components/cards/specs) · [Guidelines](https://m3.material.io/components/cards/guidelines)
 - [ ] **Carousel (Multi-browse, Uncontained, Hero)** — [Overview](https://m3.material.io/components/carousel/overview) · [Specs](https://m3.material.io/components/carousel/specs) · [Guidelines](https://m3.material.io/components/carousel/guidelines)
-- [ ] **Dialogs (Basic & Full-screen)** — [Overview](https://m3.material.io/components/dialogs/overview) · [Specs](https://m3.material.io/components/dialogs/specs) · [Guidelines](https://m3.material.io/components/dialogs/guidelines)
+- [x] **Dialogs (Basic & Full-screen)** — [Overview](https://m3.material.io/components/dialogs/overview) · [Specs](https://m3.material.io/components/dialogs/specs) · [Guidelines](https://m3.material.io/components/dialogs/guidelines)
 - [x] **Divider (Horizontal, Vertical, Inset)** — [Overview](https://m3.material.io/components/divider/overview) · [Specs](https://m3.material.io/components/divider/specs) · [Guidelines](https://m3.material.io/components/divider/guidelines)
 - [x] **Lists** — [Overview](https://m3.material.io/components/lists/overview) · [Specs](https://m3.material.io/components/lists/specs) · [Guidelines](https://m3.material.io/components/lists/guidelines)
-- [ ] **Bottom Sheets (Standard & Modal)** — [Overview](https://m3.material.io/components/bottom-sheets/overview) · [Specs](https://m3.material.io/components/bottom-sheets/specs) · [Guidelines](https://m3.material.io/components/bottom-sheets/guidelines)
-- [ ] **Side Sheets (Standard & Modal)** — [Overview](https://m3.material.io/components/side-sheets/overview) · [Specs](https://m3.material.io/components/side-sheets/specs) · [Guidelines](https://m3.material.io/components/side-sheets/guidelines)
+- [x] **Bottom Sheets (Standard & Modal)** — [Overview](https://m3.material.io/components/bottom-sheets/overview) · [Specs](https://m3.material.io/components/bottom-sheets/specs) · [Guidelines](https://m3.material.io/components/bottom-sheets/guidelines)
+- [x] **Side Sheets (Standard & Modal)** — [Overview](https://m3.material.io/components/side-sheets/overview) · [Specs](https://m3.material.io/components/side-sheets/specs) · [Guidelines](https://m3.material.io/components/side-sheets/guidelines)
 
 ### Navigation
 
@@ -83,7 +83,7 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 - [x] **Checkbox (Checked, Unchecked, Indeterminate)** — [Overview](https://m3.material.io/components/checkbox/overview) · [Specs](https://m3.material.io/components/checkbox/specs) · [Guidelines](https://m3.material.io/components/checkbox/guidelines)
 - [x] **Chips (Assist, Filter, Input, Suggestion)** — [Overview](https://m3.material.io/components/chips/overview) · [Specs](https://m3.material.io/components/chips/specs) · [Guidelines](https://m3.material.io/components/chips/guidelines)
 - [ ] **Date Pickers (Docked, Modal, Input)** — [Overview](https://m3.material.io/components/date-pickers/overview) · [Specs](https://m3.material.io/components/date-pickers/specs) · [Guidelines](https://m3.material.io/components/date-pickers/guidelines)
-- [ ] **Menus (Standard & Vibrant/Expressive)** — [Overview](https://m3.material.io/components/menus/overview) · [Specs](https://m3.material.io/components/menus/specs) · [Guidelines](https://m3.material.io/components/menus/guidelines)
+- [x] **Menus (Standard & Vibrant/Expressive)** — [Overview](https://m3.material.io/components/menus/overview) · [Specs](https://m3.material.io/components/menus/specs) · [Guidelines](https://m3.material.io/components/menus/guidelines)
 - [x] **Radio Button** — [Overview](https://m3.material.io/components/radio-button/overview) · [Specs](https://m3.material.io/components/radio-button/specs) · [Guidelines](https://m3.material.io/components/radio-button/guidelines)
 - [ ] **Sliders (Continuous, Centered, Range, Discrete & Expressive Stop Indicators)** — [Overview](https://m3.material.io/components/sliders/overview) · [Specs](https://m3.material.io/components/sliders/specs) · [Guidelines](https://m3.material.io/components/sliders/guidelines)
 - [x] **Switch** — [Overview](https://m3.material.io/components/switch/overview) · [Specs](https://m3.material.io/components/switch/specs) · [Guidelines](https://m3.material.io/components/switch/guidelines)

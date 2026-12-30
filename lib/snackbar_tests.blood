@@ -1,0 +1,732 @@
+namespace material.snackbar_tests
+
+@derive(Copy, Eq)
+enum Action {
+    Undo
+    Close
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    BgClick
+    HostEvent(material.snackbar.SnackbarEvent)
+    HostPress(material.surface.PressAction<material.snackbar.SnackbarEvent>)
+    StandaloneAction
+    StandaloneDismiss
+    StandalonePress(material.surface.PressAction<Action>)
+}
+
+fn wrap_host_event(ev: material.snackbar.SnackbarEvent) -> Msg {
+    .HostEvent(ev)
+}
+
+fn wrap_host_press(move act: material.surface.PressAction<material.snackbar.SnackbarEvent>) -> Msg {
+    .HostPress(move act)
+}
+
+fn wrap_standalone_press(move act: material.surface.PressAction<Action>) -> Msg {
+    .StandalonePress(move act)
+}
+
+struct HostApp {
+    dark: bool = true
+    rtl: bool = false
+    pressable: bool = true
+    style: material.snackbar.SnackbarStyle = material.snackbar.SnackbarStyle {}
+    host: material.snackbar.SnackbarHostState = material.snackbar.SnackbarHostState.new()
+    press: material.surface.Press = material.surface.Press {}
+    bg_clicks: u64 = 0u64
+    actions: u64 = 0u64
+    dismisses: u64 = 0u64
+    last_id: u64 = 0u64
+    last_tag: u64 = 0u64
+}
+
+struct StandaloneApp {
+    dark: bool = true
+    visible: bool = true
+    pressable: bool = false
+    two_line: bool = false
+    with_action: bool = true
+    with_close: bool = true
+    press: material.surface.Press = material.surface.Press {}
+    actions: u64 = 0u64
+    dismisses: u64 = 0u64
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn has_live_polite_mark(decl: ui.engine.Decl, id: ui.Id) -> bool {
+    let .Some(node) = decl.find(id) else { return false }
+    for mk in decl.marks {
+        if mk.node == node && mk.extra == ui.engine.MARK_LIVE_POLITE {
+            return true
+        }
+    }
+    false
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, f32, f32, f32, f32) {
+    let n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if n == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if n == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            n += 1u64
+        }
+    }
+    (n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+priv fn assert_focus_ring_emitted(quads: [ui.engine.QuadInst], target_r: ui.Rect, vw: f32, vh: f32) {
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            assert r[0u64] <= target_r.x + 1.0 && r[1u64] <= target_r.y + 1.0
+            assert r[0u64] + r[2u64] >= target_r.x + target_r.w - 1.0
+            assert r[1u64] + r[3u64] >= target_r.y + target_r.h - 1.0
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+priv fn draw_host_themed(s: HostApp, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), direction: dir })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.col("main", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+            material.button(
+                mut v, "bg_btn", "Background",
+                material.ButtonStyle { variant: .Filled },
+                .BgClick,
+            )
+            v.spacer("push", .Fixed { pt: 0.0 }, .Fill)
+            v.row("bottom_bg_row", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                material.button(
+                    mut v, "side_btn", "Side",
+                    material.ButtonStyle { variant: .Tonal },
+                    .BgClick,
+                )
+            }
+        }
+        if s.pressable {
+            material.snackbar.press_snackbar_host(
+                mut v, "snack_host", s.host, s.style, s.press, wrap_host_press,
+            )
+        } else {
+            material.snackbar.snackbar_host(
+                mut v, "snack_host", s.host, s.style, wrap_host_event,
+            )
+        }
+    }
+}
+
+priv fn draw_host(s: HostApp, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_host_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_host_themed(s, mut v) }
+    }
+}
+
+priv fn on_host(mut s: HostApp, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .BgClick => { s.bg_clicks += 1u64 }
+        .HostEvent(ev) => match ev {
+            .Action { id, tag } => {
+                s.actions += 1u64
+                s.last_id = id
+                s.last_tag = tag
+                let _ = s.host.dismiss(id)
+            }
+            .Dismiss { id, tag } => {
+                s.dismisses += 1u64
+                s.last_id = id
+                s.last_tag = tag
+                let _ = s.host.dismiss(id)
+            }
+        }
+        .HostPress(act) => {
+            let .Some(ev) = s.press.route(move act) else { return move cmds }
+            match ev {
+                .Action { id, tag } => {
+                    s.actions += 1u64
+                    s.last_id = id
+                    s.last_tag = tag
+                    let _ = s.host.dismiss(id)
+                }
+                .Dismiss { id, tag } => {
+                    s.dismisses += 1u64
+                    s.last_id = id
+                    s.last_tag = tag
+                    let _ = s.host.dismiss(id)
+                }
+            }
+        }
+        _ => ()
+    }
+    move cmds
+}
+
+priv fn draw_standalone_themed(s: StandaloneApp, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(24.0) })
+    let spec = material.snackbar.SnackbarSpec {
+        message: "Connection restored"
+        supporting_line: if s.two_line { "Queued changes are syncing now" } else { "" }
+        action_label: if s.with_action { "Undo" } else { "" }
+        with_dismiss_action: s.with_close
+    }
+    v.col("sroot", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        if s.pressable {
+            let act: Option<Action> = if s.with_action { .Some(.Undo) } else { .None }
+            let dis: Option<Action> = if s.with_close { .Some(.Close) } else { .None }
+            material.snackbar.press_snackbar(
+                mut v, "bar", s.visible, spec, s.press, wrap_standalone_press, move act, move dis,
+            )
+        } else {
+            let act: Option<Msg> = if s.with_action { .Some(.StandaloneAction) } else { .None }
+            let dis: Option<Msg> = if s.with_close { .Some(.StandaloneDismiss) } else { .None }
+            material.snackbar.snackbar(mut v, "bar", s.visible, spec, move act, move dis)
+        }
+    }
+}
+
+priv fn draw_standalone(s: StandaloneApp, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_standalone_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_standalone_themed(s, mut v) }
+    }
+}
+
+priv fn on_standalone(mut s: StandaloneApp, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .StandaloneAction => { s.actions += 1u64 }
+        .StandaloneDismiss => { s.dismisses += 1u64 }
+        .StandalonePress(act) => {
+            let .Some(ev) = s.press.route(move act) else { return move cmds }
+            match ev {
+                .Undo => { s.actions += 1u64 }
+                .Close => { s.dismisses += 1u64 }
+            }
+        }
+        _ => ()
+    }
+    move cmds
+}
+
+test "Copy snackbar types fit within 64 bytes and SnackbarStyle.resolve matches M3 1.4.0 tokens" {
+    assert std.mem.size_of<material.snackbar.SnackbarDuration>() <= 64u64
+    assert std.mem.size_of<material.snackbar.SnackbarAlignment>() <= 64u64
+    assert std.mem.size_of<material.snackbar.SnackbarStyle>() <= 64u64
+    assert std.mem.size_of<material.snackbar.SnackbarEvent>() <= 64u64
+
+    assert material.snackbar.SnackbarDuration.Short.ms() == 4000u32
+    assert material.snackbar.SnackbarDuration.Long.ms() == 10000u32
+    assert material.snackbar.SnackbarDuration.Indefinite.ms() == 0u32
+    assert !material.snackbar.SnackbarDuration.Short.is_indefinite()
+    assert !material.snackbar.SnackbarDuration.Long.is_indefinite()
+    assert material.snackbar.SnackbarDuration.Indefinite.is_indefinite()
+
+    let shapes = material.shape.Shapes.baseline()
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let before = std.perf.heap_allocs()
+        let r = material.snackbar.SnackbarStyle {}.resolve(sc, shapes)
+        assert r.bg == sc.inverse_surface
+        assert r.text_color == sc.inverse_on_surface
+        assert r.action_color == sc.inverse_primary
+        assert r.icon_color == sc.inverse_on_surface
+        assert r.shape == shapes.extra_small
+        assert r.shape.resolve(300.0, 48.0).tl == material.shape.RADIUS_EXTRA_SMALL
+        assert r.elevation == .Level3
+        assert r.shadows == material.surface.Shadow.pair_for_level(.Level3, dark)
+
+        let custom = material.snackbar.SnackbarStyle { shape: .Some(.Medium) }.resolve(sc, shapes)
+        assert custom.shape == shapes.medium
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}
+
+test "SnackbarHostState handles FIFO show, expire, indefinite, dismiss, clear, and eviction" {
+    let q = material.snackbar.SnackbarHostState.new()
+    assert q.is_empty() && q.len() == 0u64 && q.max_queued() == 8u64
+    assert q.current() is .None
+    assert q.current_view() is .None
+    assert !q.has_active_timer()
+    assert q.remaining_ms() is .None
+    assert !q.dismiss_current()
+    assert !q.dismiss(1u64)
+    assert !q.tick_ms(1000u32)
+
+    // Enqueue Short, Indefinite, Long with monotonic IDs.
+    let id1 = q.show_request(material.snackbar.SnackbarRequest {
+        message: "First message"
+        action_label: "Undo"
+        duration: .Short
+        tag: 10u64
+    })
+    let id2 = q.show_request(material.snackbar.SnackbarRequest {
+        message: "Sticky notice"
+        with_dismiss_action: true
+        duration: .Indefinite
+        tag: 20u64
+    })
+    let id3 = q.show_request(material.snackbar.SnackbarRequest {
+        message: "Long message"
+        supporting_line: "Second line"
+        duration: .Long
+        tag: 30u64
+    })
+    assert id1 == 1u64 && id2 == 2u64 && id3 == 3u64
+    assert !q.is_empty() && q.len() == 3u64
+    assert q.has_active_timer() && q.remaining_ms() == .Some(4000u32)
+
+    let .Some(c1) = q.current() else { assert false; return }
+    assert c1.id == id1 && c1.message == "First message" && c1.action_label == "Undo" && c1.tag == 10u64
+    assert !c1.is_two_line() && c1.min_height() == 48.0
+
+    // Partial ticks advance elapsed_ms without expiring; queued entries do not age early.
+    assert !q.tick_ms(1500u32)
+    assert q.remaining_ms() == .Some(2500u32)
+    assert !q.tick_ms(2499u32)
+    assert q.remaining_ms() == .Some(1u32)
+    // Exact boundary expires id1 and promotes id2 (Indefinite).
+    assert q.tick_ms(1u32)
+    assert q.len() == 2u64
+    let .Some(c2) = q.current() else { assert false; return }
+    assert c2.id == id2 && c2.elapsed_ms == 0u32 && c2.duration == .Indefinite
+    assert !q.has_active_timer() && q.remaining_ms() is .None
+
+    // Indefinite skips tick_ms even at u32.MAX.
+    assert !q.tick_ms(std.u32.MAX)
+    assert q.len() == 2u64
+
+    // Dismissing id2 promotes id3 (Long, fresh 10000 ms timer, two-line).
+    assert q.dismiss_current()
+    assert q.len() == 1u64
+    let .Some(c3) = q.current() else { assert false; return }
+    assert c3.id == id3 && c3.elapsed_ms == 0u32 && c3.is_two_line() && c3.min_height() == 68.0
+    assert q.remaining_ms() == .Some(10000u32)
+
+    // Saturating tick overflow expires Long safely without wrapping.
+    assert !q.tick_ms(5000u32)
+    assert q.remaining_ms() == .Some(5000u32)
+    assert q.tick_ms(std.u32.MAX)
+    assert q.is_empty()
+
+    // Bounded FIFO eviction at MAX_QUEUED = 8: pushing 10 items keeps IDs 6..13.
+    let ids: Vec<u64> = []
+    for _ in 0u64..10u64 {
+        ids.push(q.show("Queued item"))
+    }
+    assert q.len() == 8u64
+    assert ids[0u64] == 4u64 && ids[9u64] == 13u64
+    let .Some(front) = q.current() else { assert false; return }
+    assert front.id == 6u64
+
+    // Dismiss by ID in the middle preserves FIFO order.
+    assert q.dismiss(8u64)
+    assert !q.dismiss(8u64)
+    assert q.len() == 7u64
+    let .Some(still_front) = q.current() else { assert false; return }
+    assert still_front.id == 6u64
+
+    // Clear empties queue without resetting monotonic ID sequence.
+    q.clear()
+    assert q.is_empty()
+    let after_clear = q.show("Fresh")
+    assert after_clear == 14u64
+
+    // Zero-capacity host rejects cleanly returning 0.
+    let zero_q = material.snackbar.SnackbarHostState.with_max(0u64)
+    assert zero_q.show("Ignored") == 0u64
+    assert zero_q.is_empty()
+}
+
+test "Empty host and invisible snackbar emit 0 nodes; active bars emit 2 Level3 shadow quads in Dark & Light" {
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let p3 = material.surface.Shadow.pair_for_level(.Level3, dark)
+
+        // 1. Empty snackbar_host emits 0 nodes.
+        let app = HostApp { dark, pressable: true }
+        let w = ui.Scene.open<Msg>(512, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+        let base_nodes = w.slab.v.decl.len()
+        assert w.slab.v.decl.find(ui.key("root").child("snack_host")) is .None
+
+        // 2. Show single-line snackbar -> emits bar with 2 exact Level3 shadow quads, exact tokens, live polite, motion flags.
+        let id = app.host.show("Message archived", "Undo", true)
+        w.invalidate()
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+
+        let (nq, ab, aa, kb, ka) = count_shadow_quads(sh.core.fb.quads.view_of())
+        assert nq == 2u64
+        assert std.f32.abs(ab - p3.ambient.blur) < 0.05
+        assert std.f32.abs(aa - p3.ambient.alpha) < 0.01
+        assert std.f32.abs(kb - p3.key.blur) < 0.05
+        assert std.f32.abs(ka - p3.key.alpha) < 0.01
+
+        let host_id = ui.key("root").child("snack_host")
+        let bar_id = host_id.child("slot").index(id)
+        let face_id = bar_id.child("face")
+        let .Some(bar_ix) = w.slab.shown.find(bar_id) else { assert false; return }
+        let .Some(face_ix) = w.slab.shown.find(face_id) else { assert false; return }
+        assert w.slab.shown.style[bar_ix].overlay && !w.slab.shown.style[bar_ix].blocks_input
+        assert w.slab.shown.style[bar_ix].fade_enter && w.slab.shown.style[bar_ix].fade_exit
+        assert w.slab.shown.style[bar_ix].enter_dy == 12.0
+        assert w.slab.shown.style[bar_ix].transition is .Inherit
+        assert w.slab.shown.style[bar_ix].radius == material.shape.RADIUS_EXTRA_SMALL
+        assert w.slab.shown.style[face_ix].overlay && !w.slab.shown.style[face_ix].blocks_input
+        assert w.slab.shown.style[face_ix].bg == .Some(sc.inverse_surface)
+        assert w.slab.shown.style[face_ix].color == .Some(sc.inverse_on_surface)
+        assert w.slab.shown.style[face_ix].radius == material.shape.RADIUS_EXTRA_SMALL
+        assert w.slab.shown.style[face_ix].clip_children
+        assert w.slab.shown.style[face_ix].transition is .Inherit
+        assert has_live_polite_mark(w.slab.v.decl, bar_id)
+
+        // Strict layout lint passes with 0 findings.
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 1280.0, 800.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        // Clear host -> returns to exact baseline node count.
+        app.host.clear()
+        w.invalidate()
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+        assert w.slab.v.decl.len() == base_nodes
+
+        // 3. Standalone snackbar & press_snackbar emit 0 nodes when !visible and 2 Level3 shadows when visible.
+        for pressable in [false, true] {
+            let sa = StandaloneApp { dark, visible: false, pressable }
+            let sw = ui.Scene.open<Msg>(256, 720.0, 200.0)
+            sw.prefer(.Instant)
+            let ssh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = sw.step_with(sa, mut ssh, ui.OutlineText {}, draw_standalone)
+            assert sw.slab.v.decl.len() == 1u64
+
+            sa.visible = true
+            sw.invalidate()
+            let _ = sw.step_with(sa, mut ssh, ui.OutlineText {}, draw_standalone)
+            let (snq, sab, saa, skb, ska) = count_shadow_quads(ssh.core.fb.quads.view_of())
+            assert snq == 2u64
+            assert std.f32.abs(sab - p3.ambient.blur) < 0.05
+            assert std.f32.abs(saa - p3.ambient.alpha) < 0.01
+            assert std.f32.abs(skb - p3.key.blur) < 0.05
+            assert std.f32.abs(ska - p3.key.alpha) < 0.01
+            assert has_live_polite_mark(sw.slab.v.decl, ui.key("sroot").child("bar"))
+        }
+    }
+}
+
+test "Single-line (48 pt) vs Two-line (68 pt) heights, MAX_WIDTH (600 pt), and narrow 320 px viewport fit" {
+    // Wide 1280x800 viewport: single-line == 48 pt, two-line == 68 pt, width clamped to 600 pt.
+    let app = HostApp { dark: true, pressable: false }
+    let id1 = app.host.show("Single line saved", "Undo", true)
+    let w = ui.Scene.open<Msg>(512, 1280.0, 800.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+
+    let bar1 = ui.key("root").child("snack_host").child("slot").index(id1)
+    let .Some(r1) = rect_of(w.slab.shown, bar1) else { assert false; return }
+    assert std.f32.abs(r1.w - 600.0) < 0.5
+    assert std.f32.abs(r1.h - 48.0) < 0.5
+    // Centered horizontally: x = 16 + (1248 - 600) / 2 = 340.
+    assert std.f32.abs(r1.x - 340.0) < 1.0
+    // Text starts at +16 pt; Close button is 48x48 ending 8 pt from right edge.
+    let body1 = bar1.child("face").child("body")
+    let .Some(msg1_r) = rect_of(w.slab.shown, body1.child("text").child("message")) else { assert false; return }
+    let .Some(act1_r) = rect_of(w.slab.shown, body1.child("action")) else { assert false; return }
+    let .Some(cls1_r) = rect_of(w.slab.shown, body1.child("close")) else { assert false; return }
+    assert std.f32.abs((msg1_r.x - r1.x) - 16.0) < 0.5
+    assert act1_r.h >= 48.0 - 0.1
+    assert std.f32.abs(cls1_r.w - 48.0) < 0.1 && std.f32.abs(cls1_r.h - 48.0) < 0.1
+    assert std.f32.abs((r1.x + r1.w - (cls1_r.x + cls1_r.w)) - 8.0) < 0.5
+
+    // Text-only single-line bar has 16 pt horizontal padding on both sides and 48 pt height.
+    app.host.clear()
+    let id_plain = app.host.show("Plain notification")
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+    let bar_plain = ui.key("root").child("snack_host").child("slot").index(id_plain)
+    let .Some(rp) = rect_of(w.slab.shown, bar_plain) else { assert false; return }
+    let .Some(mp) = rect_of(w.slab.shown, bar_plain.child("face").child("body").child("text")) else { assert false; return }
+    assert std.f32.abs(rp.h - 48.0) < 0.5
+    assert std.f32.abs((mp.x - rp.x) - 16.0) < 0.5
+    assert std.f32.abs(((rp.x + rp.w) - (mp.x + mp.w)) - 16.0) < 0.5
+
+    // Two-line bar measures exact 68 pt height.
+    app.host.clear()
+    let id2 = app.host.show_request(material.snackbar.SnackbarRequest {
+        message: "Unable to reach sync server"
+        supporting_line: "Retrying automatically when online"
+        action_label: "Retry"
+        with_dismiss_action: true
+    })
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+    let bar2 = ui.key("root").child("snack_host").child("slot").index(id2)
+    let .Some(r2) = rect_of(w.slab.shown, bar2) else { assert false; return }
+    assert std.f32.abs(r2.w - 600.0) < 0.5
+    assert std.f32.abs(r2.h - 68.0) < 0.5
+
+    // Narrow 320x728 viewport clamps bar to 288 pt (320 - 2*16) with 0 lint findings.
+    let nw = ui.Scene.open<Msg>(512, 320.0, 728.0)
+    nw.prefer(.Instant)
+    let nsh = ui.Window.headless(.Dark)
+    app.host.clear()
+    let idn = app.host.show_request(material.snackbar.SnackbarRequest {
+        message: "Saved draft"
+        supporting_line: "Offline backup ready"
+        action_label: "Undo"
+    })
+    let _ = nw.step_with(app, mut nsh, ui.OutlineText {}, draw_host)
+    let .Some(rn) = rect_of(nw.slab.shown, ui.key("root").child("snack_host").child("slot").index(idn)) else { assert false; return }
+    assert std.f32.abs(rn.w - 288.0) < 0.5
+    assert rn.x >= 15.5 && rn.x + rn.w <= 304.5
+    assert std.f32.abs(rn.h - 68.0) < 0.5
+    let nfindings = ui.lint_layout(nw, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 320.0, 728.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert nfindings.len() == 0u64
+}
+
+test "Snackbar overlay is click-through outside bar while Action & Close activate, ripple, and emit unclipped focus rings" {
+    for dark in [true, false] {
+        let app = HostApp { dark, pressable: true }
+        let id = app.host.show_request(material.snackbar.SnackbarRequest {
+            message: "Photo moved to Trash"
+            action_label: "Undo"
+            with_dismiss_action: true
+            tag: 77u64
+        })
+        let w = ui.Scene.open<Msg>(512, 960.0, 520.0)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+
+        let bg_btn = ui.key("root").child("main").child("bg_btn")
+        let side_btn = ui.key("root").child("main").child("bottom_bg_row").child("side_btn")
+        let .Some(bg_r) = rect_of(w.slab.shown, bg_btn) else { assert false; return }
+        let .Some(side_r) = rect_of(w.slab.shown, side_btn) else { assert false; return }
+
+        // Click-through: w.pick(.Control, ...) hits BOTH top background button AND bottom-left side button outside snackbar!
+        let bg_cx = bg_r.x + bg_r.w * 0.5
+        let bg_cy = bg_r.y + bg_r.h * 0.5
+        assert w.pick(.Control, bg_cx, bg_cy) == w.control(bg_btn)
+        let side_cx = side_r.x + side_r.w * 0.5
+        let side_cy = side_r.y + side_r.h * 0.5
+        assert w.pick(.Control, side_cx, side_cy) == w.control(side_btn)
+
+        // Clicking background control actually delivers BgClick while snackbar remains visible.
+        w.input_with(mut app, .Down { x: bg_cx, y: bg_cy }, draw_host, on_host)
+        w.input_with(mut app, .Up { x: bg_cx, y: bg_cy }, draw_host, on_host)
+        assert app.bg_clicks == 1u64 && !app.host.is_empty()
+
+        let bar_id = ui.key("root").child("snack_host").child("slot").index(id)
+        let body_id = bar_id.child("face").child("body")
+        let act_id = body_id.child("action")
+        let act_pill = act_id.child("pill")
+        let cls_id = body_id.child("close")
+        let cls_pill = cls_id.child("pill")
+
+        // Fringe-free transparent RGB: Action & Close pills carry ink RGB at alpha 0.0 (never black clear()).
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let .Some(act_pix) = w.slab.shown.find(act_pill) else { assert false; return }
+        let .Some(cls_pix) = w.slab.shown.find(cls_pill) else { assert false; return }
+        assert w.slab.shown.style[act_pix].bg == .Some(sc.inverse_primary.with_alpha(0.0))
+        assert w.slab.shown.style[cls_pix].bg == .Some(sc.inverse_on_surface.with_alpha(0.0))
+
+        // Accessibility: Action label & Close "Dismiss" label both Role.Button.
+        let .Some(act_sem) = w.a11y.node(act_id) else { assert false; return }
+        let .Some(cls_sem) = w.a11y.node(cls_id) else { assert false; return }
+        assert act_sem.role is .Button && w.a11y.speak(act_id) == "Undo, button"
+        assert cls_sem.role is .Button && w.a11y.speak(cls_id) == "Dismiss, button"
+
+        // Focus ring checks: BOTH Action and Close emit unclipped focus rings around their visual pills!
+        w.input_with(mut app, .Focus { id: act_id }, draw_host, on_host)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+        let .Some(act_pr) = rect_of(w.slab.shown, act_pill) else { assert false; return }
+        assert_focus_ring_emitted(sh.core.fb.quads.view_of(), act_pr, 960.0, 520.0)
+
+        w.input_with(mut app, .Focus { id: cls_id }, draw_host, on_host)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+        let .Some(cls_pr) = rect_of(w.slab.shown, cls_pill) else { assert false; return }
+        assert_focus_ring_emitted(sh.core.fb.quads.view_of(), cls_pr, 960.0, 520.0)
+
+        // Pointer Down on Action triggers clipped circular press ripple; Up activates Action and dismisses.
+        let .Some(act_r) = rect_of(w.slab.shown, act_id) else { assert false; return }
+        let acx = act_r.x + act_r.w * 0.5
+        let acy = act_r.y + act_r.h * 0.5
+        assert w.pick(.Control, acx, acy) == w.control(act_id)
+        w.input_with(mut app, .Down { x: acx, y: acy }, draw_host, on_host)
+        assert app.press.is_pressed(act_id)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+        w.input_with(mut app, .Tick { now_ns: 32_000_000u64 }, draw_host, on_host)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+        assert w.slab.shown.find(act_pill.child("ripple_wrap").child("ripple")) is .Some(_)
+        let .Some(act_down_pix) = w.slab.shown.find(act_pill) else { assert false; return }
+        assert w.slab.shown.style[act_down_pix].hover_bg == .Some(sc.inverse_primary.with_alpha(0.0))
+        assert w.slab.shown.style[act_down_pix].pressed_bg == .Some(sc.inverse_primary.with_alpha(0.0))
+
+        w.input_with(mut app, .Up { x: acx, y: acy }, draw_host, on_host)
+        assert !app.press.is_pressed(act_id)
+        assert app.actions == 1u64 && app.last_id == id && app.last_tag == 77u64
+        assert app.host.is_empty()
+
+        // Second snackbar: freshly mounts with fade_enter + enter_dy: 12.0, settles, then Close click activates Dismiss!
+        let id2 = app.host.show_request(material.snackbar.SnackbarRequest {
+            message: "Sync complete"
+            with_dismiss_action: true
+            tag: 88u64
+        })
+        w.invalidate()
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+        w.input_with(mut app, .Tick { now_ns: 800_000_000u64 }, draw_host, on_host)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+        let cls2_id = ui.key("root").child("snack_host").child("slot").index(id2).child("face").child("body").child("close")
+        let .Some(cls2_r) = rect_of(w.slab.shown, cls2_id) else { assert false; return }
+        let ccx = cls2_r.x + cls2_r.w * 0.5
+        let ccy = cls2_r.y + cls2_r.h * 0.5
+        w.input_with(mut app, .Down { x: ccx, y: ccy }, draw_host, on_host)
+        assert app.press.is_pressed(cls2_id)
+        w.input_with(mut app, .Up { x: ccx, y: ccy }, draw_host, on_host)
+        assert !app.press.is_pressed(cls2_id)
+        assert app.dismisses == 1u64 && app.last_id == id2 && app.last_tag == 88u64
+        assert app.host.is_empty()
+
+        // Also verify standalone snackbar & press_snackbar activation + keyboard Activate.
+        for pressable in [false, true] {
+            let sa = StandaloneApp { dark, visible: true, pressable, two_line: true }
+            let sw = ui.Scene.open<Msg>(256, 720.0, 240.0)
+            sw.prefer(.Instant)
+            let ssh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = sw.step_with(sa, mut ssh, ui.OutlineText {}, draw_standalone)
+            let sbody = ui.key("sroot").child("bar").child("face").child("body")
+            let sact = sbody.child("action")
+            let scls = sbody.child("close")
+            sw.input_with(mut sa, .Activate { id: sact }, draw_standalone, on_standalone)
+            sw.input_with(mut sa, .Activate { id: scls }, draw_standalone, on_standalone)
+            assert sa.actions == 1u64 && sa.dismisses == 1u64
+        }
+    }
+}
+
+test "Snackbar mirrors layout and host alignment under RTL" {
+    let app = HostApp {
+        dark: true
+        rtl: true
+        pressable: false
+        style: material.snackbar.SnackbarStyle { alignment: .Start }
+    }
+    let id = app.host.show("RTL notice", "Undo", true)
+    let w = ui.Scene.open<Msg>(512, 1000.0, 400.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+
+    let bar_id = ui.key("root").child("snack_host").child("slot").index(id)
+    let .Some(br) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+    // Under RTL, SnackbarAlignment.Start places the 600 pt bar on the RIGHT side (1000 - 16 - 600 = 384).
+    assert std.f32.abs(br.x - 384.0) < 1.0
+
+    let body = bar_id.child("face").child("body")
+    let .Some(msg_r) = rect_of(w.slab.shown, body.child("text").child("message")) else { assert false; return }
+    let .Some(act_r) = rect_of(w.slab.shown, body.child("action")) else { assert false; return }
+    let .Some(cls_r) = rect_of(w.slab.shown, body.child("close")) else { assert false; return }
+    // Under RTL: Close is leftmost (end), Action is middle, Text is rightmost (start).
+    assert cls_r.x < act_r.x && act_r.x < msg_r.x
+    assert std.f32.abs((cls_r.x - br.x) - 8.0) < 0.5
+    let .Some(msg_ix) = w.slab.shown.find(body.child("text").child("message")) else { assert false; return }
+    assert w.slab.shown.style[msg_ix].text_align == .Some(.Right)
+
+    // SnackbarAlignment.End under RTL places bar on the LEFT side (x = 16).
+    app.style.alignment = .End
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+    let .Some(br_end) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+    assert std.f32.abs(br_end.x - 16.0) < 1.0
+}
+
+test "Warm-frame snackbar_host and press_snackbar_host allocate zero heap memory with heap-backed copy and active ripple" {
+    let app = HostApp { dark: true, pressable: true }
+    let id = app.host.show_request(material.snackbar.SnackbarRequest {
+        message: "This is a heap-backed primary snackbar message longer than 23 bytes"
+        supporting_line: "This is also a heap-backed second supporting line longer than 23 bytes"
+        action_label: "Restore item"
+        with_dismiss_action: true
+        duration: .Long
+    })
+    let w = ui.Scene.open<Msg>(512, 960.0, 520.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+
+    // Press the Action button to warm up and exercise active ripple frames too.
+    let act_id = ui.key("root").child("snack_host").child("slot").index(id).child("face").child("body").child("action")
+    let .Some(act_r) = rect_of(w.slab.shown, act_id) else { assert false; return }
+    w.input_with(mut app, .Down { x: act_r.x + act_r.w * 0.5, y: act_r.y + act_r.h * 0.5 }, draw_host, on_host)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        w.input_with(mut app, .Tick { now_ns: i * 16_000_000u64 }, draw_host, on_host)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_host)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}

@@ -1,0 +1,994 @@
+/// Material 3 Expressive Dialogs (Basic Alert Dialog & Full-Screen Dialog) matching
+/// `androidx.compose.material3:material3:1.4.0` (`DialogTokens.kt`, `AlertDialog.kt`,
+/// `ScrimTokens.kt`) and the Material 3 Full-Screen Dialog specification.
+///
+/// Built directly on `material.Theme`, `material.surface`, `material.shape`,
+/// `material.typography`, `material.icon`, `material.button`, and `material.horizontal_divider`
+/// with two-layer `Level3` Key + Ambient shadows (`overlay: true, blocks_input: true` on both
+/// shadow and face layers), `Scrim @ 0.32`, responsive `280..560` pt width clamping with
+/// `24` pt horizontal viewport margins, `Role.Dialog` + `describe_pane_title` + heading
+/// accessibility semantics, Escape & scrim dismissal, `Style.transition: .Inherit`, and zero
+/// warm-frame heap allocations.
+namespace material.dialog
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Material 3 Dialog Tokens (`DialogTokens.kt`, `AlertDialog.kt`, `ScrimTokens.kt`)
+// ---------------------------------------------------------------------------
+
+/// Modal backdrop scrim opacity (`ScrimTokens.ContainerOpacity = 0.32f`).
+pub const SCRIM_ALPHA: f32 = 0.32
+/// Minimum basic dialog width in logical points (`AlertDialog.kt: DialogMinWidth = 280.dp`).
+pub const MIN_WIDTH: f32 = 280.0
+/// Maximum basic dialog width in logical points (`AlertDialog.kt: DialogMaxWidth = 560.dp`).
+pub const MAX_WIDTH: f32 = 560.0
+/// Inner container padding of basic/alert dialogs (`AlertDialog.kt: DialogPadding = 24.dp`).
+pub const PAD: f32 = 24.0
+/// Minimum outer viewport margin (pt) kept around basic dialogs so narrow `320` px screens never overflow.
+pub const VIEWPORT_MARGIN: f32 = 24.0
+/// Optional alert dialog icon optical size (`DialogTokens.IconSize = 24.0.dp`).
+pub const ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+/// Spacing below the optional centered icon (`AlertDialog.kt: IconPadding.bottom = 16.dp`).
+pub const ICON_BOTTOM_PAD: f32 = 16.0
+/// Spacing below the alert dialog title (`AlertDialog.kt: TitlePadding.bottom = 16.dp`).
+pub const TITLE_BOTTOM_PAD: f32 = 16.0
+/// Spacing below the alert dialog supporting body (`AlertDialog.kt: TextPadding.bottom = 24.dp`).
+pub const TEXT_BOTTOM_PAD: f32 = 24.0
+/// Horizontal spacing between action buttons (`AlertDialog.kt: ButtonsMainAxisSpacing = 8.dp`).
+pub const ACTIONS_GAP: f32 = 8.0
+
+/// Full-screen dialog top header height in logical points (`56.0` pt).
+pub const FULL_SCREEN_HEADER_HEIGHT: f32 = 56.0
+/// Full-screen dialog horizontal header padding in logical points (`8.0` pt).
+pub const FULL_SCREEN_HEADER_PAD_X: f32 = 8.0
+/// Full-screen dialog horizontal gap between header items in logical points (`8.0` pt).
+pub const FULL_SCREEN_HEADER_GAP: f32 = 8.0
+/// Full-screen dialog default scrollable body padding in logical points (`24.0` pt).
+pub const FULL_SCREEN_BODY_PAD: f32 = 24.0
+/// Full-screen dialog vertical entrance lift in logical points (`24.0` pt).
+pub const FULL_SCREEN_ENTER_DY: f32 = 24.0
+/// Full-screen dialog leading close button touch target size (`48.0 × 48.0` pt).
+pub const CLOSE_BUTTON_HIT_SIZE: f32 = material.MIN_TOUCH_TARGET
+/// Full-screen dialog leading close button visual circular container size (`40.0 × 40.0` pt).
+pub const CLOSE_BUTTON_VIS_SIZE: f32 = 40.0
+
+priv const CLOSE_BUTTON_RADIUS: f32 = 20.0
+priv const DEFAULT_PANE_TITLE: str = "Dialog"
+
+// ---------------------------------------------------------------------------
+// 2. Public Types & Pure Token / Geometry Resolution
+// ---------------------------------------------------------------------------
+
+/// Responsive width bounds (`min_w`, `max_w`) for a basic/alert dialog in a given viewport.
+@derive(Copy, Eq, Hash, Show)
+pub struct DialogBounds {
+    pub min_w: f32
+    pub max_w: f32
+}
+
+/// Dismissal properties shared by basic and alert dialogs (`Escape` key and scrim click).
+@derive(Copy, Eq, Hash, Show)
+pub struct DialogProperties {
+    /// Emit `on_dismiss` when the user presses `Escape` while the dialog is open (`true` default).
+    pub dismiss_on_escape: bool = true
+    /// Emit `on_dismiss` when the user clicks the scrim outside the dialog (`true` default).
+    pub dismiss_on_scrim: bool = true
+}
+
+/// Resolved Material 3 1.4.0 Basic/Alert Dialog color, shape, and two-layer shadow tokens.
+@derive(Eq)
+pub struct ResolvedAlertDialog {
+    pub scrim: ui.Color
+    pub container: ui.Color
+    pub icon: ui.Color
+    pub headline: ui.Color
+    pub supporting_text: ui.Color
+    pub action: ui.Color
+    pub shape: material.shape.Shape
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+}
+
+/// Resolved Material 3 Full-Screen Dialog color, divider, and shape tokens.
+@derive(Eq)
+pub struct ResolvedFullScreenDialog {
+    pub container: ui.Color
+    pub headline: ui.Color
+    pub close_icon: ui.Color
+    pub action: ui.Color
+    pub divider: ui.Color
+    pub shape: material.shape.Shape
+}
+
+/// Configuration for `basic_dialog`.
+@derive(Eq)
+pub struct BasicDialogSpec {
+    /// Accessibility pane title announced on open/close (empty falls back to `"Dialog"`).
+    pub pane_title: str = DEFAULT_PANE_TITLE
+    /// Inner padding of the dialog container (`PAD = 24.0` pt default).
+    pub pad: ui.Insets = ui.Insets.all(PAD)
+    /// Optional shape token override; `.None` resolves `ShapeToken.ExtraLarge` (`28.0` pt).
+    pub shape: Option<material.shape.ShapeToken> = .None
+    /// Escape-key and scrim-click dismissal settings.
+    pub properties: DialogProperties = DialogProperties {}
+}
+
+/// Configuration for `alert_dialog`, `alert_dialog_with`, `press_alert_dialog`,
+/// and `press_alert_dialog_with`.
+@derive(Eq)
+pub struct AlertDialogSpec {
+    /// Optional 24 pt Material Symbol centered horizontally above `title` in `scheme.secondary`.
+    /// When present, `title` also centers horizontally per the M3 AlertDialog spec.
+    pub icon: Option<material.icon.Icon> = .None
+    /// Headline text rendered in `HeadlineSmall` (`scheme.on_surface`, `v.describe_heading()`).
+    pub title: str = ""
+    /// Supporting prose rendered in `BodyMedium` (`scheme.on_surface_variant`).
+    pub supporting_text: str = ""
+    /// Confirm button label (`LabelLarge`, `scheme.primary`, `.Text` variant); empty hides it.
+    pub confirm_label: str = "OK"
+    /// Optional dismiss button label (`LabelLarge`, `scheme.primary`, `.Text` variant); empty hides it.
+    pub dismiss_label: str = ""
+    /// Disables the confirm action button when `true`.
+    pub confirm_disabled: bool = false
+    /// Disables the dismiss action button when `true`.
+    pub dismiss_disabled: bool = false
+    /// Optional accessibility pane title override; empty falls back to `title` (or `"Dialog"`).
+    pub pane_title: str = ""
+    /// Escape-key and scrim-click dismissal settings.
+    pub properties: DialogProperties = DialogProperties {}
+}
+
+/// Configuration for `full_screen_dialog` and `press_full_screen_dialog`.
+@derive(Eq)
+pub struct FullScreenDialogSpec {
+    /// Header title rendered in `TitleLarge` (`scheme.on_surface`, `v.describe_heading()`).
+    pub title: str = ""
+    /// Trailing confirm/save text button label (`LabelLarge`, `scheme.primary`); empty hides it.
+    pub action_label: str = "Save"
+    /// Accessible screen-reader label for the leading `48 × 48` Close icon button (`"Close"` default).
+    pub close_label: str = "Close"
+    /// Disables the trailing action button when `true`.
+    pub action_disabled: bool = false
+    /// Padding applied inside the scrollable body (`24.0` pt default).
+    pub body_pad: ui.Insets = ui.Insets.all(FULL_SCREEN_BODY_PAD)
+    /// Vertical gap between children inside the scrollable body (`16.0` pt default).
+    pub body_gap: f32 = 16.0
+    /// Whether pressing `Escape` emits `on_dismiss` (`true` default).
+    pub dismiss_on_escape: bool = true
+    /// Optional accessibility pane title override; empty falls back to `title` (or `"Dialog"`).
+    pub pane_title: str = ""
+}
+
+/// Resolves the M3 modal scrim fill (`scheme.scrim.with_alpha(SCRIM_ALPHA)` = `0.32`).
+@budget(max_heap_allocs: 0)
+pub fn resolve_scrim(scheme: material.color.ColorScheme) -> ui.Color {
+    scheme.scrim.with_alpha(SCRIM_ALPHA)
+}
+
+/// Computes responsive `[min_w, max_w]` width bounds for a basic/alert dialog in a viewport
+/// of width `vp_w`, keeping `VIEWPORT_MARGIN` (`24.0` pt) on both horizontal sides so narrow
+/// `320` px screens clamp cleanly (`272.0` pt) while wider screens respect `280.0..560.0` pt.
+@budget(max_heap_allocs: 0)
+pub fn resolve_width_bounds(vp_w: f32) -> DialogBounds {
+    let vw = ui.nonneg_f32(vp_w)
+    let margin2 = 2.0 * VIEWPORT_MARGIN
+    let max_w = if !(vw > 0.0) {
+        MAX_WIDTH
+    } else if vw > margin2 {
+        std.num.min<f32>(vw - margin2, MAX_WIDTH)
+    } else {
+        vw
+    }
+    let min_w = std.num.min<f32>(MIN_WIDTH, max_w)
+    DialogBounds { min_w, max_w }
+}
+
+/// Resolves all verbatim Compose `material3:1.4.0` `DialogTokens` and `ScrimTokens` for
+/// `scheme` and `shapes` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_alert_tokens(
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+    shape_override: Option<material.shape.ShapeToken> = .None,
+) -> ResolvedAlertDialog {
+    let tok = shape_override ?? .ExtraLarge
+    ResolvedAlertDialog {
+        scrim: resolve_scrim(scheme)
+        container: scheme.surface_container_high
+        icon: scheme.secondary
+        headline: scheme.on_surface
+        supporting_text: scheme.on_surface_variant
+        action: scheme.primary
+        shape: shapes.get(tok)
+        elevation: .Level3
+        shadows: material.surface.Shadow.pair_for_level(.Level3, scheme.is_dark())
+    }
+}
+
+/// Resolves all Material 3 Full-Screen Dialog surface, header, action, divider, and
+/// `CornerNone` (`0.0` pt) shape tokens for `scheme` and `shapes` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_full_screen_tokens(
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+) -> ResolvedFullScreenDialog {
+    ResolvedFullScreenDialog {
+        container: scheme.surface
+        headline: scheme.on_surface
+        close_icon: scheme.on_surface
+        action: scheme.primary
+        divider: scheme.outline_variant
+        shape: shapes.get(.None)
+    }
+}
+
+priv fn describe_dialog_pane_title<Msg>(mut v: ui.View<Msg>, explicit: str, fallback: str) {
+    if !explicit.is_empty() {
+        v.describe_pane_title(explicit)
+    } else if !fallback.is_empty() {
+        v.describe_pane_title(fallback)
+    } else {
+        v.describe_pane_title(DEFAULT_PANE_TITLE)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Basic Dialog Container Core
+// ---------------------------------------------------------------------------
+
+priv linear struct DialogShell {
+    sg: ui.Group
+    cg: ui.Group
+    ag: ui.Group
+    fg: ui.Group
+}
+
+priv fn open_dialog_shell<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    pane_title: str,
+    fallback_title: str,
+    pad: ui.Insets,
+    properties: DialogProperties,
+    tok: ResolvedAlertDialog,
+    move on_dismiss: Msg,
+) -> DialogShell {
+    let bounds = resolve_width_bounds(v.vp().w)
+
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(tok.scrim)
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })
+    let amb_st = v.style(tok.shape.apply(tok.shadows.ambient.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .None
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })))
+    let face_st = v.style(tok.shape.apply(tok.shadows.key.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(tok.container)
+        color: .Some(tok.headline)
+        pad: ui.Insets.zero()
+        clip_children: true
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })))
+
+    let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(tok.scrim.with_alpha(0.0))
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    if properties.dismiss_on_scrim {
+        v.on_click(on_dismiss.clone())
+    }
+    v.decorative()
+
+    let cg: ui.Group = v.open_col("center", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: ui.Insets.all(VIEWPORT_MARGIN)
+        align: .Center
+        justify: .Center
+    })
+    let ag: ui.Group = v.open_stack("surface", ui.Box {
+        w: .Hug
+        h: .Hug
+        min_w: bounds.min_w
+        max_w: bounds.max_w
+        style: amb_st
+    })
+    let fg: ui.Group = v.open_col("face", ui.Box {
+        w: .Hug
+        h: .Hug
+        min_w: bounds.min_w
+        max_w: bounds.max_w
+        pad
+        style: face_st
+    })
+
+    v.describe_dialog()
+    describe_dialog_pane_title(mut v, pane_title, fallback_title)
+    if properties.dismiss_on_escape {
+        v.key(.Escape, ui.Mods {}, move on_dismiss)
+    }
+    DialogShell { sg: move sg, cg: move cg, ag: move ag, fg: move fg }
+}
+
+priv fn close_dialog_shell<Msg>(mut v: ui.View<Msg>, move sh: DialogShell) {
+    let DialogShell { sg, cg, ag, fg } = move sh
+    v.end(move fg)
+    v.end(move ag)
+    v.end(move cg)
+    v.end(move sg)
+}
+
+/// Emits a Material 3 Basic Dialog (`surface_container_high`, `CornerExtraLarge` 28 pt,
+/// two-layer `Level3` Key + Ambient shadows with `overlay: true, blocks_input: true`,
+/// full-viewport `Scrim @ 0.32`, responsive `280..560` pt width clamping, `Role.Dialog` +
+/// pane title, Escape & scrim dismissal).
+///
+/// Emits 0 nodes when `open` is `false`. Passes `scheme.on_surface` to `body`.
+pub fn basic_dialog<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    spec: BasicDialogSpec,
+    move on_dismiss: Msg,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    if !open { return }
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let tok = resolve_alert_tokens(c, sh, spec.shape)
+    let shell: DialogShell = open_dialog_shell(
+        mut v, key, spec.pane_title, "", spec.pad, spec.properties, tok, move on_dismiss,
+    )
+    defer close_dialog_shell(mut v, move shell)
+    let fg = tok.headline
+    body(mut v, move fg)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Material 3 Alert Dialog (Stateless & Pressable)
+// ---------------------------------------------------------------------------
+
+priv fn draw_alert_header<Msg>(
+    mut v: ui.View<Msg>,
+    spec: AlertDialogSpec,
+    tok: ResolvedAlertDialog,
+    ty: material.typography.Typography,
+) {
+    let has_icon = spec.icon is .Some(_)
+    match spec.icon {
+        .Some(ic) => {
+            v.row("icon_row", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: ICON_BOTTOM_PAD, specified: true }
+                justify: .Center
+            }) { mut v =>
+                material.icon.draw(mut v, "icon", ic, ICON_SIZE, tok.icon)
+            }
+        }
+        .None => {}
+    }
+
+    if !spec.title.is_empty() {
+        let title_align: ui.TextAlign = if has_icon {
+            .Center
+        } else if v.rtl() {
+            .Right
+        } else {
+            .Left
+        }
+        let title_st = v.style(ty.get(.HeadlineSmall).apply_aligned(
+            ui.Style {
+                color: .Some(tok.headline)
+                transition: .Inherit
+            },
+            title_align,
+        ))
+        v.col("title_wrap", ui.Box {
+            w: .Fill
+            h: .Hug
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: TITLE_BOTTOM_PAD, specified: true }
+        }) { mut v =>
+            v.text_box("title", spec.title, .Fill, .Hug, title_st)
+            v.describe_heading()
+        }
+    }
+}
+
+priv fn draw_alert_supporting_text<Msg>(
+    mut v: ui.View<Msg>,
+    text: str,
+    tok: ResolvedAlertDialog,
+    ty: material.typography.Typography,
+) {
+    if text.is_empty() { return }
+    let start_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let body_st = v.style(ty.get(.BodyMedium).apply_aligned(
+        ui.Style {
+            color: .Some(tok.supporting_text)
+            transition: .Inherit
+        },
+        start_align,
+    ))
+    v.text_box("supporting", text, .Fill, .Hug, body_st)
+}
+
+priv fn emit_alert_custom_body<Msg>(
+    mut v: ui.View<Msg>,
+    supporting_text: str,
+    tok: ResolvedAlertDialog,
+    ty: material.typography.Typography,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) {
+    let bg: ui.Group = v.open_col("body", ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: 12.0
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: TEXT_BOTTOM_PAD, specified: true }
+    })
+    defer v.end(move bg)
+    draw_alert_supporting_text(mut v, supporting_text, tok, ty)
+    let body_fg = tok.supporting_text
+    body(mut v, move body_fg)
+}
+
+priv fn emit_full_screen_scroll_body<Msg>(
+    mut v: ui.View<Msg>,
+    body_pad: ui.Insets,
+    body_gap: f32,
+    fg: ui.Color,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) {
+    let bg: ui.Group = v.open_scroll("body", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: body_pad
+        gap: ui.nonneg_f32(body_gap)
+    })
+    defer v.end(move bg)
+    body(mut v, move fg)
+}
+
+priv fn draw_alert_actions<Msg>(
+    mut v: ui.View<Msg>,
+    spec: AlertDialogSpec,
+    move on_confirm: Msg,
+    move on_dismiss: Msg,
+) needs { material.Theme } {
+    let has_dismiss = !spec.dismiss_label.is_empty()
+    let has_confirm = !spec.confirm_label.is_empty()
+    if !has_dismiss && !has_confirm { return }
+    let ag: ui.Group = v.open_row("actions", ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: ACTIONS_GAP
+        justify: .End
+        align: .Center
+    })
+    defer v.end(move ag)
+    if has_dismiss {
+        material.button(
+            mut v, "dismiss", spec.dismiss_label,
+            material.ButtonStyle {
+                variant: .Text
+                size: .Small
+                disabled: spec.dismiss_disabled
+                min_touch_target: true
+            },
+            move on_dismiss,
+        )
+    }
+    if has_confirm {
+        material.button(
+            mut v, "confirm", spec.confirm_label,
+            material.ButtonStyle {
+                variant: .Text
+                size: .Small
+                disabled: spec.confirm_disabled
+                min_touch_target: true
+            },
+            move on_confirm,
+        )
+    }
+}
+
+priv fn draw_press_alert_actions<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    spec: AlertDialogSpec,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move confirm_action: A,
+    move dismiss_action: A,
+) needs { material.Theme } {
+    let has_dismiss = !spec.dismiss_label.is_empty()
+    let has_confirm = !spec.confirm_label.is_empty()
+    if !has_dismiss && !has_confirm { return }
+    let ag: ui.Group = v.open_row("actions", ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: ACTIONS_GAP
+        justify: .End
+        align: .Center
+    })
+    defer v.end(move ag)
+    if has_dismiss {
+        material.press_button(
+            mut v, "dismiss", spec.dismiss_label,
+            material.ButtonStyle {
+                variant: .Text
+                size: .Small
+                disabled: spec.dismiss_disabled
+                min_touch_target: true
+            },
+            press, on_action, move dismiss_action,
+        )
+    }
+    if has_confirm {
+        material.press_button(
+            mut v, "confirm", spec.confirm_label,
+            material.ButtonStyle {
+                variant: .Text
+                size: .Small
+                disabled: spec.confirm_disabled
+                min_touch_target: true
+            },
+            press, on_action, move confirm_action,
+        )
+    }
+}
+
+/// Emits a Material 3 Alert Dialog with optional centered `24` pt `secondary` icon,
+/// `HeadlineSmall` title (`v.describe_heading()`), `BodyMedium` `on_surface_variant`
+/// supporting prose, and end-aligned `LabelLarge` `primary` Text action buttons
+/// (`min_touch_target: true`).
+///
+/// Emits 0 nodes when `open` is `false`.
+pub fn alert_dialog<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    spec: AlertDialogSpec,
+    move on_confirm: Msg,
+    move on_dismiss: Msg,
+) needs { material.Theme } {
+    if !open { return }
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let tok = resolve_alert_tokens(c, sh)
+    let dismiss_btn_msg = on_dismiss.clone()
+    let shell: DialogShell = open_dialog_shell(
+        mut v, key, spec.pane_title, spec.title, ui.Insets.all(PAD), spec.properties, tok, move on_dismiss,
+    )
+    defer close_dialog_shell(mut v, move shell)
+
+    draw_alert_header(mut v, spec, tok, ty)
+    if !spec.supporting_text.is_empty() {
+        let bg: ui.Group = v.open_col("body", ui.Box {
+            w: .Fill
+            h: .Hug
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: TEXT_BOTTOM_PAD, specified: true }
+        })
+        defer v.end(move bg)
+        draw_alert_supporting_text(mut v, spec.supporting_text, tok, ty)
+    }
+    draw_alert_actions(mut v, spec, move on_confirm, move dismiss_btn_msg)
+}
+
+/// Emits a Material 3 Alert Dialog with a custom supporting `body` closure (receiving
+/// `scheme.on_surface_variant` as the default body ink) in addition to optional
+/// `spec.supporting_text`.
+///
+/// Emits 0 nodes when `open` is `false`.
+pub fn alert_dialog_with<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    spec: AlertDialogSpec,
+    move on_confirm: Msg,
+    move on_dismiss: Msg,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    if !open { return }
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let tok = resolve_alert_tokens(c, sh)
+    let dismiss_btn_msg = on_dismiss.clone()
+    let shell: DialogShell = open_dialog_shell(
+        mut v, key, spec.pane_title, spec.title, ui.Insets.all(PAD), spec.properties, tok, move on_dismiss,
+    )
+    defer close_dialog_shell(mut v, move shell)
+
+    draw_alert_header(mut v, spec, tok, ty)
+    emit_alert_custom_body(mut v, spec.supporting_text, tok, ty, body)
+    draw_alert_actions(mut v, spec, move on_confirm, move dismiss_btn_msg)
+}
+
+/// Emits an expressive Material 3 Alert Dialog whose action buttons use `material.press_button`
+/// (clipped circular press ripples + springy corner morphing via `PressAction<A>`).
+///
+/// Scrim click and `Escape` emit `on_action(.Activate(dismiss_action))`, which routes cleanly
+/// through `s.press.route(move act)` to clear any active press while dismissing.
+/// Emits 0 nodes when `open` is `false`.
+pub fn press_alert_dialog<Msg: std.Clone, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    spec: AlertDialogSpec,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move confirm_action: A,
+    move dismiss_action: A,
+) needs { material.Theme } {
+    if !open { return }
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let tok = resolve_alert_tokens(c, sh)
+    let dismiss_msg = on_action(.Activate(dismiss_action.clone()))
+    let shell: DialogShell = open_dialog_shell(
+        mut v, key, spec.pane_title, spec.title, ui.Insets.all(PAD), spec.properties, tok, move dismiss_msg,
+    )
+    defer close_dialog_shell(mut v, move shell)
+
+    draw_alert_header(mut v, spec, tok, ty)
+    if !spec.supporting_text.is_empty() {
+        let bg: ui.Group = v.open_col("body", ui.Box {
+            w: .Fill
+            h: .Hug
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: TEXT_BOTTOM_PAD, specified: true }
+        })
+        defer v.end(move bg)
+        draw_alert_supporting_text(mut v, spec.supporting_text, tok, ty)
+    }
+    draw_press_alert_actions(mut v, spec, press, on_action, move confirm_action, move dismiss_action)
+}
+
+/// Like `press_alert_dialog`, additionally rendering a custom supporting `body` closure
+/// (receiving `scheme.on_surface_variant` as the default body ink).
+///
+/// Emits 0 nodes when `open` is `false`.
+pub fn press_alert_dialog_with<Msg: std.Clone + std.Storable, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    spec: AlertDialogSpec,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move confirm_action: A,
+    move dismiss_action: A,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    if !open { return }
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let tok = resolve_alert_tokens(c, sh)
+    let dismiss_msg = on_action(.Activate(dismiss_action.clone()))
+    let shell: DialogShell = open_dialog_shell(
+        mut v, key, spec.pane_title, spec.title, ui.Insets.all(PAD), spec.properties, tok, move dismiss_msg,
+    )
+    defer close_dialog_shell(mut v, move shell)
+
+    draw_alert_header(mut v, spec, tok, ty)
+    emit_alert_custom_body(mut v, spec.supporting_text, tok, ty, body)
+    draw_press_alert_actions(mut v, spec, press, on_action, move confirm_action, move dismiss_action)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Full-Screen Dialog (Stateless & Pressable)
+// ---------------------------------------------------------------------------
+
+priv fn draw_close_icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    fg: ui.Color,
+    move on_close: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let clear_fg = fg.with_alpha(0.0)
+    let hover_bg = material.surface.state_layer(clear_fg, fg, material.surface.HOVER_ALPHA)
+    let pressed_bg = material.surface.state_layer(clear_fg, fg, material.surface.PRESSED_ALPHA)
+    let pill_st = v.style(ui.Style {
+        bg: .Some(clear_fg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        color: .Some(fg)
+        radius: CLOSE_BUTTON_RADIUS
+        corners: .Rounded
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: .Fixed { pt: CLOSE_BUTTON_HIT_SIZE }
+            h: .Fixed { pt: CLOSE_BUTTON_HIT_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: CLOSE_BUTTON_VIS_SIZE }
+            h: .Fixed { pt: CLOSE_BUTTON_VIS_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            material.icon.draw(mut v, "icon", .Close, ICON_SIZE, fg)
+        }
+    }
+    v.on_click(move on_close)
+    if label.is_empty() { v.describe_label("Close") } else { v.describe_label(label) }
+}
+
+priv fn draw_press_close_icon_button<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    fg: ui.Color,
+    press: material.surface.Press,
+    on_event: fn(move material.surface.PressAction<A>) -> Msg,
+    move dismiss_action: A,
+) needs { material.Theme } {
+    let id = v.scope_id().child(key)
+    let clear_fg = fg.with_alpha(0.0)
+    let ripple = material.surface.sample_ripple(mut v, key, press)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(clear_fg), .Some(clear_fg))
+    } else {
+        (
+            .Some(material.surface.state_layer(clear_fg, fg, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(clear_fg, fg, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let pill_st = v.style(ui.Style {
+        bg: .Some(clear_fg)
+        hover_bg
+        pressed_bg
+        color: .Some(fg)
+        radius: CLOSE_BUTTON_RADIUS
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    let dx = std.num.max<f32>((press.w - CLOSE_BUTTON_VIS_SIZE) * 0.5, 0.0)
+    let dy = std.num.max<f32>((press.h - CLOSE_BUTTON_VIS_SIZE) * 0.5, 0.0)
+    let local_press = material.surface.Press {
+        x: std.num.clamp<f32>(press.x - dx, 0.0, CLOSE_BUTTON_VIS_SIZE)
+        y: std.num.clamp<f32>(press.y - dy, 0.0, CLOSE_BUTTON_VIS_SIZE)
+        w: CLOSE_BUTTON_VIS_SIZE
+        h: CLOSE_BUTTON_VIS_SIZE
+        ..press
+    }
+    {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: .Fixed { pt: CLOSE_BUTTON_HIT_SIZE }
+            h: .Fixed { pt: CLOSE_BUTTON_HIT_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: CLOSE_BUTTON_VIS_SIZE }
+            h: .Fixed { pt: CLOSE_BUTTON_VIS_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        material.surface.paint_ripple(mut v, id, local_press, ripple, fg)
+        v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            material.icon.draw(mut v, "icon", .Close, ICON_SIZE, fg)
+        }
+    }
+    v.on_click(on_event(.Activate(dismiss_action.clone())))
+    if label.is_empty() { v.describe_label("Close") } else { v.describe_label(label) }
+    material.surface.attach_press(mut v, id, on_event, move dismiss_action)
+}
+
+priv fn draw_full_screen_title<Msg>(
+    mut v: ui.View<Msg>,
+    title: str,
+    fg: ui.Color,
+    ty: material.typography.Typography,
+) {
+    if title.is_empty() {
+        v.spacer("title_spacer", .Fill, .Fixed { pt: 0.0 })
+        return
+    }
+    let start_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let title_st = v.style(ty.get(.TitleLarge).apply_aligned(
+        ui.Style {
+            color: .Some(fg)
+            transition: .Inherit
+        },
+        start_align,
+    ))
+    v.text_box("title", title, .Fill, .Hug, title_st)
+    v.describe_heading()
+}
+
+/// Emits a Material 3 Full-Screen Dialog (`scheme.surface`, `CornerNone` 0 pt, full-viewport
+/// `overlay: true, blocks_input: true`, `fade_enter`/`fade_exit`, `enter_dy: 24.0`, `56` pt
+/// header with leading `48 × 48` `on_surface` Close icon button, `TitleLarge` heading,
+/// trailing `LabelLarge` `primary` confirm/save text button, `1` pt `outline_variant` divider,
+/// scrollable `24` pt padded body, `Role.Dialog` + pane title, and `Escape` dismissal).
+///
+/// Emits 0 nodes when `open` is `false`. Passes `scheme.on_surface` to `body`.
+pub fn full_screen_dialog<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    spec: FullScreenDialogSpec,
+    move on_action: Msg,
+    move on_dismiss: Msg,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    if !open { return }
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let tok = resolve_full_screen_tokens(c, sh)
+
+    let root_st = v.style(tok.shape.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(tok.container)
+        color: .Some(tok.headline)
+        fade_enter: true
+        fade_exit: true
+        enter_dy: FULL_SCREEN_ENTER_DY
+        transition: .Inherit
+    }))
+
+    let rg: ui.Group = v.open_col(key, ui.Box { w: .Fill, h: .Fill, style: root_st })
+    defer v.end(move rg)
+
+    v.describe_dialog()
+    describe_dialog_pane_title(mut v, spec.pane_title, spec.title)
+    if spec.dismiss_on_escape {
+        v.key(.Escape, ui.Mods {}, on_dismiss.clone())
+    }
+
+    {
+        let hg: ui.Group = v.open_row("header", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: FULL_SCREEN_HEADER_HEIGHT }
+            pad: ui.Insets {
+                left: FULL_SCREEN_HEADER_PAD_X
+                top: 0.0
+                right: FULL_SCREEN_HEADER_PAD_X
+                bottom: 0.0
+                specified: true
+            }
+            gap: FULL_SCREEN_HEADER_GAP
+            align: .Center
+        })
+        defer v.end(move hg)
+
+        draw_close_icon_button(mut v, "close", spec.close_label, tok.close_icon, move on_dismiss)
+        draw_full_screen_title(mut v, spec.title, tok.headline, ty)
+        if !spec.action_label.is_empty() {
+            material.button(
+                mut v, "action", spec.action_label,
+                material.ButtonStyle {
+                    variant: .Text
+                    size: .Small
+                    disabled: spec.action_disabled
+                    min_touch_target: true
+                },
+                move on_action,
+            )
+        }
+    }
+
+    material.horizontal_divider(mut v, "header_divider", material.DividerStyle {})
+    emit_full_screen_scroll_body(mut v, spec.body_pad, spec.body_gap, tok.headline, body)
+}
+
+/// Emits an expressive Material 3 Full-Screen Dialog with clipped circular press ripples on
+/// both the leading `48 × 48` Close icon button and trailing confirm/save text button via
+/// `PressAction<A>`.
+///
+/// Emits 0 nodes when `open` is `false`. Passes `scheme.on_surface` to `body`.
+pub fn press_full_screen_dialog<Msg: std.Storable, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    spec: FullScreenDialogSpec,
+    press: material.surface.Press,
+    on_event: fn(move material.surface.PressAction<A>) -> Msg,
+    move confirm_action: A,
+    move dismiss_action: A,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    if !open { return }
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let tok = resolve_full_screen_tokens(c, sh)
+
+    let root_st = v.style(tok.shape.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(tok.container)
+        color: .Some(tok.headline)
+        fade_enter: true
+        fade_exit: true
+        enter_dy: FULL_SCREEN_ENTER_DY
+        transition: .Inherit
+    }))
+
+    let rg: ui.Group = v.open_col(key, ui.Box { w: .Fill, h: .Fill, style: root_st })
+    defer v.end(move rg)
+
+    v.describe_dialog()
+    describe_dialog_pane_title(mut v, spec.pane_title, spec.title)
+    if spec.dismiss_on_escape {
+        v.key(.Escape, ui.Mods {}, on_event(.Activate(dismiss_action.clone())))
+    }
+
+    {
+        let hg: ui.Group = v.open_row("header", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: FULL_SCREEN_HEADER_HEIGHT }
+            pad: ui.Insets {
+                left: FULL_SCREEN_HEADER_PAD_X
+                top: 0.0
+                right: FULL_SCREEN_HEADER_PAD_X
+                bottom: 0.0
+                specified: true
+            }
+            gap: FULL_SCREEN_HEADER_GAP
+            align: .Center
+        })
+        defer v.end(move hg)
+
+        draw_press_close_icon_button(
+            mut v, "close", spec.close_label, tok.close_icon,
+            press, on_event, move dismiss_action,
+        )
+        draw_full_screen_title(mut v, spec.title, tok.headline, ty)
+        if !spec.action_label.is_empty() {
+            material.press_button(
+                mut v, "action", spec.action_label,
+                material.ButtonStyle {
+                    variant: .Text
+                    size: .Small
+                    disabled: spec.action_disabled
+                    min_touch_target: true
+                },
+                press, on_event, move confirm_action,
+            )
+        }
+    }
+
+    material.horizontal_divider(mut v, "header_divider", material.DividerStyle {})
+    emit_full_screen_scroll_body(mut v, spec.body_pad, spec.body_gap, tok.headline, body)
+}

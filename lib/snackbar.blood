@@ -1,0 +1,1117 @@
+/// Material 3 Expressive Snackbar (`snackbar`, `press_snackbar`, `snackbar_host`,
+/// `press_snackbar_host`) and headless bounded FIFO queue (`SnackbarHostState`) matching
+/// `androidx.compose.material3:material3:1.4.0` (`SnackbarTokens.kt`, `Snackbar.kt`).
+///
+/// Built directly on `material.Theme`, `material.surface`, `material.typography`,
+/// `material.shape`, and `material.icon` with `inverse_surface` container, `CornerExtraSmall`
+/// (`4.0` pt) shape, two-layer `Level3` Key + Ambient shadows (`overlay: true, blocks_input:
+/// false` on both outer shadow and inner face so pointer input passes through outside the
+/// snackbar bar), `48.0` pt single-line / `68.0` pt two-line heights, `BodyMedium`
+/// `inverse_on_surface` supporting copy, optional `LabelLarge` `inverse_primary` action
+/// button (`>= 48` pt touch target), optional `24.0` pt `Icon.Close` dismiss button
+/// (`48 × 48` pt hit target, `"Dismiss"` label), `View.describe_live_polite()`,
+/// `fade_enter`/`fade_exit`/`enter_dy: 12.0`, `Style.transition: .Inherit`, RTL-aware
+/// layout, and zero warm-frame heap allocations.
+namespace material.snackbar
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Material 3 1.4.0 Snackbar Tokens & Constants
+// ---------------------------------------------------------------------------
+
+/// Maximum container width in logical points (`ContainerMaxWidth = 600.dp`).
+pub const MAX_WIDTH: f32 = 600.0
+/// Minimum container height for single-line snackbars (`SingleLineContainerHeight = 48.0.dp`).
+pub const SINGLE_LINE_HEIGHT: f32 = 48.0
+/// Minimum container height for two-line snackbars (`TwoLinesContainerHeight = 68.0.dp`).
+pub const TWO_LINE_HEIGHT: f32 = 68.0
+/// Logical start (and end when no trailing button is present) horizontal padding (`16.0` pt).
+pub const HORIZONTAL_PAD: f32 = 16.0
+/// Logical end horizontal padding when an action or close button is present (`8.0` pt).
+pub const BUTTON_SIDE_PAD: f32 = 8.0
+/// Text vertical padding for single-line snackbars (`SnackbarVerticalPadding = 6.0.dp`).
+pub const VERTICAL_PAD: f32 = 6.0
+/// Text vertical padding for two-line snackbars (`12.0` pt, keeping two `BodyMedium` lines inside `68.0` pt).
+pub const TWO_LINE_VERTICAL_PAD: f32 = 12.0
+/// Close icon optical size (`SnackbarTokens.IconSize = 24.0.dp`).
+pub const ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+/// Minimum accessible touch target height for the action button (`48.0` pt).
+pub const ACTION_MIN_HEIGHT: f32 = material.MIN_TOUCH_TARGET
+/// Accessible hit target square size for the close icon button (`48.0 × 48.0` pt).
+pub const CLOSE_TARGET_SIZE: f32 = material.MIN_TOUCH_TARGET
+/// Upward entrance slide offset in logical points (`12.0` pt).
+pub const ENTER_DY: f32 = 12.0
+/// Default viewport inset margin for `snackbar_host` (`16.0` pt).
+pub const HOST_MARGIN: f32 = 16.0
+/// Default maximum number of queued snackbars in `SnackbarHostState`.
+pub const MAX_QUEUED: u64 = 8u64
+/// Auto-dismiss duration for `SnackbarDuration.Short` (`4000` ms).
+pub const DURATION_SHORT_MS: u32 = 4000u32
+/// Auto-dismiss duration for `SnackbarDuration.Long` (`10000` ms).
+pub const DURATION_LONG_MS: u32 = 10000u32
+/// Sentinel duration for `SnackbarDuration.Indefinite` (`0` ms — never auto-expires).
+pub const DURATION_INDEFINITE_MS: u32 = 0u32
+
+priv const ACTION_PILL_HEIGHT: f32 = 40.0
+priv const ACTION_PILL_PAD_X: f32 = 12.0
+priv const ACTION_MIN_WIDTH: f32 = 48.0
+priv const CLOSE_PILL_SIZE: f32 = 40.0
+priv const TEXT_LINE_GAP: f32 = 2.0
+priv const ACTION_ROW_GAP: f32 = 4.0
+
+// ---------------------------------------------------------------------------
+// 2. Public Types, Token Resolution & Headless FIFO Queue
+// ---------------------------------------------------------------------------
+
+/// Auto-dismiss lifetime for a queued Material 3 Snackbar.
+@derive(Copy, Eq, Hash, Show)
+pub enum SnackbarDuration {
+    /// Short display window (`4000` ms).
+    Short
+    /// Extended display window (`10000` ms).
+    Long
+    /// Stays visible until explicitly dismissed (`0` ms).
+    Indefinite
+}
+
+/// Returns the auto-dismiss duration in milliseconds (`4000`, `10000`, or `0` for `Indefinite`).
+@budget(max_heap_allocs: 0)
+pub fn SnackbarDuration.ms(d: SnackbarDuration) -> u32 {
+    match d {
+        .Short => DURATION_SHORT_MS
+        .Long => DURATION_LONG_MS
+        .Indefinite => DURATION_INDEFINITE_MS
+    }
+}
+
+/// True when `d` is `SnackbarDuration.Indefinite` (`0` ms, skipped by `tick_ms`).
+@budget(max_heap_allocs: 0)
+pub fn SnackbarDuration.is_indefinite(d: SnackbarDuration) -> bool {
+    d is .Indefinite
+}
+
+/// Horizontal placement of the snackbar inside `snackbar_host` / `press_snackbar_host`
+/// (`Start` and `End` automatically mirror under RTL).
+@derive(Copy, Eq, Hash, Show)
+pub enum SnackbarAlignment {
+    Start
+    Center
+    End
+}
+
+/// Maps `a` to `ui.Justify` on a direction-inheriting host `Row`.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarAlignment.to_justify(a: SnackbarAlignment) -> ui.Justify {
+    match a {
+        .Start => .Start
+        .Center => .Center
+        .End => .End
+    }
+}
+
+/// Compact `Copy` (`<= 64 B`) layout and shape styling for `snackbar`, `press_snackbar`,
+/// `snackbar_host`, and `press_snackbar_host`.
+@derive(Copy, Eq)
+pub struct SnackbarStyle {
+    /// Optional shape token override; `.None` resolves `ShapeToken.ExtraSmall` (`4.0` pt)
+    /// via `Theme.shapes()`.
+    pub shape: Option<material.shape.ShapeToken> = .None
+    /// Maximum container width in logical points (defaults to `MAX_WIDTH = 600.0`).
+    pub max_width: f32 = MAX_WIDTH
+    /// Horizontal placement inside `snackbar_host` / `press_snackbar_host` (`Center` default).
+    pub alignment: SnackbarAlignment = .Center
+    /// Horizontal viewport margin in points for `snackbar_host` (`16.0` pt default).
+    pub margin_x: f32 = HOST_MARGIN
+    /// Bottom viewport margin in points for `snackbar_host` (`16.0` pt default; raise above
+    /// bottom navigation bars or docked toolbars as needed).
+    pub margin_bottom: f32 = HOST_MARGIN
+}
+
+/// Resolved Material 3 1.4.0 container, text, action, icon, shape, and two-layer `Level3`
+/// shadow tokens for a `SnackbarStyle` under a concrete `ColorScheme` and `Shapes` scale.
+@derive(Eq)
+pub struct ResolvedSnackbar {
+    pub bg: ui.Color
+    pub text_color: ui.Color
+    pub action_color: ui.Color
+    pub icon_color: ui.Color
+    pub shape: material.shape.Shape
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+}
+
+/// Resolves `spec` against `scheme` and `shapes` into exact Compose M3 1.4.0
+/// `SnackbarTokens` values with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarStyle.resolve(
+    spec: SnackbarStyle,
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+) -> ResolvedSnackbar {
+    let shape = shapes.get(spec.shape ?? .ExtraSmall)
+    let dark = scheme.is_dark()
+    ResolvedSnackbar {
+        bg: scheme.inverse_surface
+        text_color: scheme.inverse_on_surface
+        action_color: scheme.inverse_primary
+        icon_color: scheme.inverse_on_surface
+        shape
+        elevation: .Level3
+        shadows: material.surface.Shadow.pair_for_level(.Level3, dark)
+    }
+}
+
+/// Visual content descriptor for standalone `snackbar` and `press_snackbar`.
+@derive(Eq)
+pub struct SnackbarSpec {
+    /// Primary supporting message (`BodyMedium`, `inverse_on_surface`).
+    pub message: str
+    /// Optional second supporting text line so two-line snackbars (`68.0` pt height) render
+    /// cleanly with Blood's single-line `OutlineText`.
+    pub supporting_line: str = ""
+    /// Optional action button label (`LabelLarge`, `inverse_primary`); empty omits the button.
+    pub action_label: str = ""
+    /// When `true` and a dismiss handler is provided, shows the trailing `24.0` pt `Icon.Close`
+    /// button (`48 × 48` pt hit target, `"Dismiss"` label).
+    pub with_dismiss_action: bool = false
+    /// Shape, width, and host alignment styling.
+    pub style: SnackbarStyle = SnackbarStyle {}
+}
+
+/// True when `spec` carries a non-empty `supporting_line` (`TWO_LINE_HEIGHT` = `68.0` pt).
+@budget(max_heap_allocs: 0)
+pub fn SnackbarSpec.is_two_line(spec: SnackbarSpec) -> bool {
+    !spec.supporting_line.is_empty()
+}
+
+/// Target minimum container height (`48.0` pt single-line, `68.0` pt two-line).
+@budget(max_heap_allocs: 0)
+pub fn SnackbarSpec.min_height(spec: SnackbarSpec) -> f32 {
+    if spec.is_two_line() { TWO_LINE_HEIGHT } else { SINGLE_LINE_HEIGHT }
+}
+
+/// One queued notification entry stored inside `SnackbarHostState`.
+@derive(Eq, Show)
+pub struct SnackbarEntry {
+    pub id: u64
+    pub message: str
+    pub supporting_line: str = ""
+    pub action_label: str = ""
+    pub with_dismiss_action: bool = false
+    pub duration: SnackbarDuration = .Short
+    pub elapsed_ms: u32 = 0u32
+    /// Caller-defined metadata tag echoed back in `SnackbarEvent`.
+    pub tag: u64 = 0u64
+}
+
+/// True when `e` carries a non-empty `supporting_line`.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarEntry.is_two_line(e: SnackbarEntry) -> bool {
+    !e.supporting_line.is_empty()
+}
+
+/// Target minimum container height for `e` (`48.0` pt single-line, `68.0` pt two-line).
+@budget(max_heap_allocs: 0)
+pub fn SnackbarEntry.min_height(e: SnackbarEntry) -> f32 {
+    if e.is_two_line() { TWO_LINE_HEIGHT } else { SINGLE_LINE_HEIGHT }
+}
+
+/// Remaining auto-dismiss time in milliseconds for `e`, or `.None` when `Indefinite`.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarEntry.remaining_ms(e: SnackbarEntry) -> Option<u32> {
+    let dur = e.duration.ms()
+    if dur == 0u32 { return .None }
+    .Some(dur.saturating_sub(e.elapsed_ms))
+}
+
+/// Semantic interaction event emitted by `snackbar_host` and `press_snackbar_host`.
+@derive(Copy, Eq, Hash, Show)
+pub enum SnackbarEvent {
+    /// User activated the snackbar's Action button for entry `id`.
+    Action { id: u64, tag: u64 = 0u64 }
+    /// User activated the snackbar's Close (`"Dismiss"`) icon button for entry `id`.
+    Dismiss { id: u64, tag: u64 = 0u64 }
+}
+
+/// Full descriptor for enqueuing a snackbar with optional `supporting_line`, `action_label`,
+/// `with_dismiss_action`, `duration`, and `tag` via `SnackbarHostState.show_request`.
+@derive(Eq)
+pub struct SnackbarRequest {
+    pub message: str
+    pub supporting_line: str = ""
+    pub action_label: str = ""
+    pub with_dismiss_action: bool = false
+    pub duration: SnackbarDuration = .Short
+    pub tag: u64 = 0u64
+}
+
+/// Pure headless bounded FIFO snackbar queue (`MAX_QUEUED = 8` default) with monotonic `u64`
+/// IDs and saturating elapsed-ms expiration on the active (front) entry.
+///
+/// Only the currently visible front entry counts down in `tick_ms`, so queued snackbars
+/// never expire while waiting behind an earlier notification.
+pub struct SnackbarHostState {
+    priv entries: Vec<SnackbarEntry> = []
+    priv next_id: u64 = 1u64
+    priv max_queued: u64 = MAX_QUEUED
+}
+
+/// Creates an empty `SnackbarHostState` bounded at `MAX_QUEUED` (`8`).
+pub fn SnackbarHostState.new() -> SnackbarHostState {
+    SnackbarHostState.with_max(MAX_QUEUED)
+}
+
+/// Creates an empty `SnackbarHostState` bounded at `max_queued`.
+///
+/// When `max_queued == 0`, `show` rejects new entries and returns `0`.
+pub fn SnackbarHostState.with_max(max_queued: u64) -> SnackbarHostState {
+    SnackbarHostState { entries: [], next_id: 1u64, max_queued }
+}
+
+/// True when no snackbars are queued.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarHostState.is_empty(s: SnackbarHostState) -> bool {
+    s.entries.len() == 0u64
+}
+
+/// Number of snackbars currently queued (including the visible front entry).
+@budget(max_heap_allocs: 0)
+pub fn SnackbarHostState.len(s: SnackbarHostState) -> u64 {
+    s.entries.len()
+}
+
+/// Configured maximum queue capacity.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarHostState.max_queued(s: SnackbarHostState) -> u64 {
+    s.max_queued
+}
+
+/// Enqueues a snackbar described by `req`, evicting the oldest entry if the queue is at
+/// `max_queued`. Returns the assigned monotonic ID (`>= 1`), or `0` if `max_queued == 0`.
+pub fn SnackbarHostState.show_request(
+    mut s: SnackbarHostState,
+    move req: SnackbarRequest,
+) -> u64 {
+    if s.max_queued == 0u64 {
+        let _ = move req
+        return 0u64
+    }
+    loop {
+        if s.entries.len() < s.max_queued { break }
+        s.entries.drop_front(1u64)
+    }
+    let id = s.next_id
+    s.next_id = std.u64.saturating_add(s.next_id, 1u64)
+    s.entries.push(SnackbarEntry {
+        id
+        message: move req.message
+        supporting_line: move req.supporting_line
+        action_label: move req.action_label
+        with_dismiss_action: req.with_dismiss_action
+        duration: req.duration
+        elapsed_ms: 0u32
+        tag: req.tag
+    })
+    id
+}
+
+/// Convenience shorthand for `show_request` enqueuing a single-line snackbar with optional
+/// `action_label`, `with_dismiss_action`, and `duration`.
+pub fn SnackbarHostState.show(
+    mut s: SnackbarHostState,
+    move message: str,
+    move action_label: str = "",
+    with_dismiss_action: bool = false,
+    duration: SnackbarDuration = .Short,
+) -> u64 {
+    s.show_request(SnackbarRequest {
+        message: move message
+        action_label: move action_label
+        with_dismiss_action
+        duration
+    })
+}
+
+/// Returns a clone of the currently active (front) snackbar entry, or `.None` when empty.
+pub fn SnackbarHostState.current(s: SnackbarHostState) -> Option<SnackbarEntry> {
+    if s.entries.len() == 0u64 { return .None }
+    .Some(s.entries[0u64].clone())
+}
+
+/// Borrows the currently active (front) snackbar entry without allocating.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarHostState.current_view(s: SnackbarHostState) -> Option<view SnackbarEntry> {
+    s.entries.get_view(0u64)
+}
+
+/// Dismisses the currently visible front snackbar, returning `true` if one was removed.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarHostState.dismiss_current(mut s: SnackbarHostState) -> bool {
+    if s.entries.len() == 0u64 { return false }
+    s.entries.drop_front(1u64)
+    true
+}
+
+/// Dismisses the queued snackbar matching `id`, preserving FIFO order of remaining entries.
+/// Returns `true` if a matching entry was removed.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarHostState.dismiss(mut s: SnackbarHostState, id: u64) -> bool {
+    for i in 0u64..s.entries.len() {
+        if s.entries[i].id == id {
+            let _ = s.entries.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+/// Removes all queued snackbars without resetting the monotonic ID counter.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarHostState.clear(mut s: SnackbarHostState) {
+    s.entries.clear()
+}
+
+/// Advances elapsed time on the currently active (front) snackbar by `dt_ms` using
+/// saturating addition, skipping `SnackbarDuration.Indefinite` entries.
+///
+/// Removes the front entry and returns `true` when it expires; returns `false` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarHostState.tick_ms(mut s: SnackbarHostState, dt_ms: u32) -> bool {
+    if s.entries.len() == 0u64 { return false }
+    let dur = s.entries[0u64].duration.ms()
+    if dur == 0u32 { return false }
+    let next = std.u32.saturating_add(s.entries[0u64].elapsed_ms, dt_ms)
+    if next >= dur {
+        s.entries.drop_front(1u64)
+        return true
+    }
+    s.entries[0u64].elapsed_ms = next
+    false
+}
+
+/// True when the active front snackbar has a finite auto-dismiss timer (`Short` or `Long`).
+@budget(max_heap_allocs: 0)
+pub fn SnackbarHostState.has_active_timer(s: SnackbarHostState) -> bool {
+    if s.entries.len() == 0u64 { return false }
+    !s.entries[0u64].duration.is_indefinite()
+}
+
+/// Remaining auto-dismiss milliseconds on the active front snackbar, or `.None` when empty
+/// or `Indefinite`.
+@budget(max_heap_allocs: 0)
+pub fn SnackbarHostState.remaining_ms(s: SnackbarHostState) -> Option<u32> {
+    if s.entries.len() == 0u64 { return .None }
+    s.entries[0u64].remaining_ms()
+}
+
+// ---------------------------------------------------------------------------
+// 3. Internal Layout & Rendering Helpers
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_max_width(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { MAX_WIDTH } else { v }
+}
+
+priv fn measure_action_width<Msg>(mut v: ui.View<Msg>, label: str, font: ui.Font) -> f32 {
+    let raw_w = v.measure_text(label, font)
+    std.f32.ceil(std.num.max<f32>(raw_w * 1.16 + 2.0 * ACTION_PILL_PAD_X, ACTION_MIN_WIDTH))
+}
+
+priv fn draw_text_block<Msg>(
+    mut v: ui.View<Msg>,
+    message: str,
+    supporting_line: str,
+    text_color: ui.Color,
+) needs { material.Theme } {
+    let align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let body_font = material.Theme.typography().get(.BodyMedium).font_aligned(align)
+    let msg_st = v.style(ui.Style {
+        font: body_font
+        color: .Some(text_color)
+        text_align: .Some(align)
+        transition: .Inherit
+    })
+    let is_two = !supporting_line.is_empty()
+    let pad_y = if is_two { TWO_LINE_VERTICAL_PAD } else { VERTICAL_PAD }
+    let col_pad = ui.Insets { left: 0.0, top: pad_y, right: 0.0, bottom: pad_y, specified: true }
+    let cg: ui.Group = v.open_col("text", ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: if is_two { TEXT_LINE_GAP } else { 0.0 }
+        pad: col_pad
+    })
+    defer v.end(move cg)
+    if !message.is_empty() {
+        v.text_box("message", message, .Fill, .Hug, msg_st)
+    }
+    if is_two {
+        v.text_box("supporting", supporting_line, .Fill, .Hug, msg_st)
+    }
+}
+
+priv fn draw_stateless_action_button<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    action_color: ui.Color,
+    move msg: Msg,
+) needs { material.Theme } {
+    let font = material.Theme.typography().get(.LabelLarge).font_aligned(.Center)
+    let pill_w = measure_action_width(mut v, label, font)
+    let id = v.scope_id().child("action")
+    let base_bg = action_color.with_alpha(0.0)
+    let hover_bg = material.surface.state_layer(base_bg, action_color, material.surface.HOVER_ALPHA)
+    let pressed_bg = material.surface.state_layer(base_bg, action_color, material.surface.PRESSED_ALPHA)
+    let pill_st = v.style(ui.Style {
+        bg: .Some(base_bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        color: .Some(action_color)
+        corners: .Capsule
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    let lbl_st = v.style(ui.Style {
+        font
+        color: .Some(action_color)
+        text_align: .Some(.Center)
+        transition: .Inherit
+    })
+    {
+        let g: ui.Group = v.open_row("action", ui.Box {
+            w: .Fixed { pt: pill_w }
+            h: .Fixed { pt: ACTION_MIN_HEIGHT }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: pill_w }
+            h: .Fixed { pt: ACTION_PILL_HEIGHT }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        v.text_box("label", label, .Fill, .Fill, lbl_st)
+        v.decorative()
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+}
+
+priv fn draw_pressable_action_button<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    label: str,
+    action_color: ui.Color,
+    press: material.surface.Press,
+    on_press: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { material.Theme } {
+    let font = material.Theme.typography().get(.LabelLarge).font_aligned(.Center)
+    let pill_w = measure_action_width(mut v, label, font)
+    let id = v.scope_id().child("action")
+    let base_bg = action_color.with_alpha(0.0)
+    let ripple = material.surface.sample_ripple(mut v, "action", press)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(base_bg), .Some(base_bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(base_bg, action_color, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(base_bg, action_color, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let pill_st = v.style(ui.Style {
+        bg: .Some(base_bg)
+        hover_bg
+        pressed_bg
+        color: .Some(action_color)
+        corners: .Capsule
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    let lbl_st = v.style(ui.Style {
+        font
+        color: .Some(action_color)
+        text_align: .Some(.Center)
+        transition: .Inherit
+    })
+    let dy = std.num.max<f32>((press.h - ACTION_PILL_HEIGHT) * 0.5, 0.0)
+    let local_press = material.surface.Press {
+        x: std.num.clamp<f32>(press.x, 0.0, pill_w)
+        y: std.num.clamp<f32>(press.y - dy, 0.0, ACTION_PILL_HEIGHT)
+        w: pill_w
+        h: ACTION_PILL_HEIGHT
+        ..press
+    }
+    {
+        let g: ui.Group = v.open_row("action", ui.Box {
+            w: .Fixed { pt: pill_w }
+            h: .Fixed { pt: ACTION_MIN_HEIGHT }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: pill_w }
+            h: .Fixed { pt: ACTION_PILL_HEIGHT }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        material.surface.paint_ripple(mut v, id, local_press, ripple, action_color)
+        v.text_box("label", label, .Fill, .Fill, lbl_st)
+        v.decorative()
+    }
+    v.on_click(on_press(.Activate(action.clone())))
+    v.describe_label(label)
+    material.surface.attach_press(mut v, id, on_press, move action)
+}
+
+priv fn draw_stateless_close_button<Msg>(
+    mut v: ui.View<Msg>,
+    icon_color: ui.Color,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child("close")
+    let base_bg = icon_color.with_alpha(0.0)
+    let hover_bg = material.surface.state_layer(base_bg, icon_color, material.surface.HOVER_ALPHA)
+    let pressed_bg = material.surface.state_layer(base_bg, icon_color, material.surface.PRESSED_ALPHA)
+    let pill_st = v.style(ui.Style {
+        bg: .Some(base_bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        color: .Some(icon_color)
+        corners: .Circle
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    {
+        let g: ui.Group = v.open_row("close", ui.Box {
+            w: .Fixed { pt: CLOSE_TARGET_SIZE }
+            h: .Fixed { pt: CLOSE_TARGET_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: CLOSE_PILL_SIZE }
+            h: .Fixed { pt: CLOSE_PILL_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        let cg: ui.Group = v.open_row("content", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move cg)
+        v.decorative()
+        material.icon.draw(mut v, "icon", .Close, ICON_SIZE, icon_color)
+    }
+    v.on_click(move msg)
+    v.describe_label("Dismiss")
+}
+
+priv fn draw_pressable_close_button<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    icon_color: ui.Color,
+    press: material.surface.Press,
+    on_press: fn(move material.surface.PressAction<A>) -> Msg,
+    move dismiss: A,
+) needs { material.Theme } {
+    let id = v.scope_id().child("close")
+    let base_bg = icon_color.with_alpha(0.0)
+    let ripple = material.surface.sample_ripple(mut v, "close", press)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(base_bg), .Some(base_bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(base_bg, icon_color, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(base_bg, icon_color, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let pill_st = v.style(ui.Style {
+        bg: .Some(base_bg)
+        hover_bg
+        pressed_bg
+        color: .Some(icon_color)
+        corners: .Circle
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    let dx = std.num.max<f32>((press.w - CLOSE_PILL_SIZE) * 0.5, 0.0)
+    let dy = std.num.max<f32>((press.h - CLOSE_PILL_SIZE) * 0.5, 0.0)
+    let local_press = material.surface.Press {
+        x: std.num.clamp<f32>(press.x - dx, 0.0, CLOSE_PILL_SIZE)
+        y: std.num.clamp<f32>(press.y - dy, 0.0, CLOSE_PILL_SIZE)
+        w: CLOSE_PILL_SIZE
+        h: CLOSE_PILL_SIZE
+        ..press
+    }
+    {
+        let g: ui.Group = v.open_row("close", ui.Box {
+            w: .Fixed { pt: CLOSE_TARGET_SIZE }
+            h: .Fixed { pt: CLOSE_TARGET_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: CLOSE_PILL_SIZE }
+            h: .Fixed { pt: CLOSE_PILL_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        material.surface.paint_ripple(mut v, id, local_press, ripple, icon_color)
+        let cg: ui.Group = v.open_row("content", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move cg)
+        v.decorative()
+        material.icon.draw(mut v, "icon", .Close, ICON_SIZE, icon_color)
+    }
+    v.on_click(on_press(.Activate(dismiss.clone())))
+    v.describe_label("Dismiss")
+    material.surface.attach_press(mut v, id, on_press, move dismiss)
+}
+
+priv fn build_snackbar_styles<Msg>(
+    mut v: ui.View<Msg>,
+    rc: ResolvedSnackbar,
+) -> (ui.StyleId, ui.StyleId) {
+    let amb_st = rc.shape.apply(rc.shadows.ambient.apply(ui.Style {
+        overlay: true
+        blocks_input: false
+        bg: .None
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: true
+        fade_exit: true
+        enter_dy: ENTER_DY
+        transition: .Inherit
+    }))
+    let face_st = rc.shape.apply(rc.shadows.key.apply(ui.Style {
+        overlay: true
+        blocks_input: false
+        bg: .Some(rc.bg)
+        color: .Some(rc.text_color)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    }))
+    (v.style(amb_st), v.style(face_st))
+}
+
+priv fn emit_stateless_bar_inner<Msg>(
+    mut v: ui.View<Msg>,
+    message: str,
+    supporting_line: str,
+    action_label: str,
+    with_dismiss_action: bool,
+    min_h: f32,
+    face_id: ui.StyleId,
+    rc: ResolvedSnackbar,
+    move on_action: Option<Msg>,
+    move on_dismiss: Option<Msg>,
+) needs { material.Theme } {
+    let has_action = !action_label.is_empty() && on_action is .Some(_)
+    let has_close = with_dismiss_action && on_dismiss is .Some(_)
+    let has_btn = has_action || has_close
+    let end_pad = if has_btn { BUTTON_SIDE_PAD } else { HORIZONTAL_PAD }
+    let row_pad = ui.Insets {
+        left: HORIZONTAL_PAD
+        top: 0.0
+        right: end_pad
+        bottom: 0.0
+        specified: true
+    }
+    let ig: ui.Group = v.open_stack("face", ui.Box {
+        w: .Fill
+        h: .Hug
+        min_h
+        style: face_id
+    })
+    defer v.end(move ig)
+    let bg: ui.Group = v.open_row("body", ui.Box {
+        w: .Fill
+        h: .Hug
+        min_h
+        gap: if has_btn { ACTION_ROW_GAP } else { 0.0 }
+        align: .Center
+        pad: row_pad
+    })
+    defer v.end(move bg)
+    draw_text_block(mut v, message, supporting_line, rc.text_color)
+    if !action_label.is_empty() {
+        match move on_action {
+            .Some(msg) => draw_stateless_action_button(mut v, action_label, rc.action_color, move msg)
+            .None => ()
+        }
+    } else {
+        let _ = move on_action
+    }
+    if with_dismiss_action {
+        match move on_dismiss {
+            .Some(msg) => draw_stateless_close_button(mut v, rc.icon_color, move msg)
+            .None => ()
+        }
+    } else {
+        let _ = move on_dismiss
+    }
+}
+
+priv fn emit_pressable_bar_inner<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    message: str,
+    supporting_line: str,
+    action_label: str,
+    with_dismiss_action: bool,
+    min_h: f32,
+    face_id: ui.StyleId,
+    rc: ResolvedSnackbar,
+    press: material.surface.Press,
+    on_press: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: Option<A>,
+    move dismiss: Option<A>,
+) needs { material.Theme } {
+    let has_action = !action_label.is_empty() && action is .Some(_)
+    let has_close = with_dismiss_action && dismiss is .Some(_)
+    let has_btn = has_action || has_close
+    let end_pad = if has_btn { BUTTON_SIDE_PAD } else { HORIZONTAL_PAD }
+    let row_pad = ui.Insets {
+        left: HORIZONTAL_PAD
+        top: 0.0
+        right: end_pad
+        bottom: 0.0
+        specified: true
+    }
+    let ig: ui.Group = v.open_stack("face", ui.Box {
+        w: .Fill
+        h: .Hug
+        min_h
+        style: face_id
+    })
+    defer v.end(move ig)
+    let bg: ui.Group = v.open_row("body", ui.Box {
+        w: .Fill
+        h: .Hug
+        min_h
+        gap: if has_btn { ACTION_ROW_GAP } else { 0.0 }
+        align: .Center
+        pad: row_pad
+    })
+    defer v.end(move bg)
+    draw_text_block(mut v, message, supporting_line, rc.text_color)
+    if !action_label.is_empty() {
+        match move action {
+            .Some(act) => draw_pressable_action_button(mut v, action_label, rc.action_color, press, on_press, move act)
+            .None => ()
+        }
+    } else {
+        let _ = move action
+    }
+    if with_dismiss_action {
+        match move dismiss {
+            .Some(dis) => draw_pressable_close_button(mut v, rc.icon_color, press, on_press, move dis)
+            .None => ()
+        }
+    } else {
+        let _ = move dismiss
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Public Overlay Renderers (`snackbar`, `press_snackbar`, `snackbar_host`,
+//    `press_snackbar_host`)
+// ---------------------------------------------------------------------------
+
+/// Emits a standalone Material 3 Snackbar bar on the non-blocking overlay layer
+/// (`overlay: true, blocks_input: false`) with two-layer `Level3` shadows, `CornerExtraSmall`
+/// (`4.0` pt) radius, `v.describe_live_polite()`, `fade_enter`/`fade_exit`/`enter_dy: 12.0`,
+/// and `Style.transition: .Inherit`.
+///
+/// Emits **0 nodes** when `!visible` or when both `spec.message` and `spec.supporting_line`
+/// are empty.
+pub fn snackbar<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    spec: SnackbarSpec,
+    move on_action: Option<Msg> = .None,
+    move on_dismiss: Option<Msg> = .None,
+) needs { material.Theme } {
+    if !visible || (spec.message.is_empty() && spec.supporting_line.is_empty()) {
+        let _ = move on_action
+        let _ = move on_dismiss
+        return
+    }
+    let rc = spec.style.resolve(material.Theme.colors(), material.Theme.shapes())
+    let (amb_id, face_id) = build_snackbar_styles(mut v, rc)
+    let max_w = sanitize_max_width(spec.style.max_width)
+    let min_h = spec.min_height()
+    {
+        let og: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fill
+            h: .Hug
+            max_w
+            min_h
+            style: amb_id
+        })
+        defer v.end(move og)
+        emit_stateless_bar_inner(
+            mut v,
+            spec.message,
+            spec.supporting_line,
+            spec.action_label,
+            spec.with_dismiss_action,
+            min_h,
+            face_id,
+            rc,
+            move on_action,
+            move on_dismiss,
+        )
+    }
+    v.describe_live_polite()
+}
+
+/// Emits an interactive Material 3 Snackbar bar with clipped circular press ripples
+/// (`material.surface.Press` / `PressAction<A>`) on its Action and Close buttons,
+/// two-layer `Level3` shadows, `overlay: true, blocks_input: false`,
+/// `v.describe_live_polite()`, `fade_enter`/`fade_exit`/`enter_dy: 12.0`, and
+/// `Style.transition: .Inherit`.
+///
+/// Emits **0 nodes** when `!visible` or when both `spec.message` and `spec.supporting_line`
+/// are empty.
+pub fn press_snackbar<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    spec: SnackbarSpec,
+    press: material.surface.Press,
+    on_press: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: Option<A> = .None,
+    move dismiss: Option<A> = .None,
+) needs { material.Theme } {
+    if !visible || (spec.message.is_empty() && spec.supporting_line.is_empty()) {
+        let _ = move action
+        let _ = move dismiss
+        return
+    }
+    let rc = spec.style.resolve(material.Theme.colors(), material.Theme.shapes())
+    let (amb_id, face_id) = build_snackbar_styles(mut v, rc)
+    let max_w = sanitize_max_width(spec.style.max_width)
+    let min_h = spec.min_height()
+    {
+        let og: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fill
+            h: .Hug
+            max_w
+            min_h
+            style: amb_id
+        })
+        defer v.end(move og)
+        emit_pressable_bar_inner(
+            mut v,
+            spec.message,
+            spec.supporting_line,
+            spec.action_label,
+            spec.with_dismiss_action,
+            min_h,
+            face_id,
+            rc,
+            press,
+            on_press,
+            move action,
+            move dismiss,
+        )
+    }
+    v.describe_live_polite()
+}
+
+/// Renders the currently active entry of `state` positioned at the bottom of the enclosing
+/// viewport stack on a non-blocking overlay layer (`overlay: true, blocks_input: false`) so
+/// pointer clicks everywhere outside the snackbar bar pass straight through to underlying
+/// controls.
+///
+/// Keys the bar by `entry.id` so each queued snackbar plays a fresh entrance (`fade_enter`,
+/// `enter_dy: 12.0`) and exit (`fade_exit`) transition. Emits **0 nodes** when `state` is
+/// empty (or the active entry has empty text), and allocates **0 heap memory** on warm frames.
+pub fn snackbar_host<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: SnackbarHostState,
+    style: SnackbarStyle,
+    on_event: fn(SnackbarEvent) -> Msg,
+) needs { material.Theme } {
+    if state.entries.len() == 0u64 { return }
+    if state.entries[0u64].message.is_empty() && state.entries[0u64].supporting_line.is_empty() {
+        return
+    }
+    let id = state.entries[0u64].id
+    let tag = state.entries[0u64].tag
+    let with_dismiss = state.entries[0u64].with_dismiss_action
+    let min_h = state.entries[0u64].min_height()
+    let has_action = !state.entries[0u64].action_label.is_empty()
+    let rc = style.resolve(material.Theme.colors(), material.Theme.shapes())
+    let (amb_id, face_id) = build_snackbar_styles(mut v, rc)
+    let max_w = sanitize_max_width(style.max_width)
+    let mx = clean_nonneg(style.margin_x)
+    let mb = clean_nonneg(style.margin_bottom)
+
+    let host_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        pad: ui.Insets { left: mx, top: mx, right: mx, bottom: mb, specified: true }
+        transition: .Inherit
+    })
+    let slot_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        transition: .Inherit
+    })
+
+    let hg: ui.Group = v.open_col(key, ui.Box {
+        w: .Fill
+        h: .Fill
+        justify: .End
+        style: host_st
+    })
+    defer v.end(move hg)
+    let sg: ui.Group = v.open_row("slot", ui.Box {
+        w: .Fill
+        h: .Hug
+        justify: style.alignment.to_justify()
+        style: slot_st
+    })
+    defer v.end(move sg)
+    {
+        let og: ui.Group = v.open_stack_ix(id, ui.Box {
+            w: .Fill
+            h: .Hug
+            max_w
+            min_h
+            style: amb_id
+        })
+        defer v.end(move og)
+        let act_msg: Option<Msg> = if has_action { .Some(on_event(.Action { id, tag })) } else { .None }
+        let dis_msg: Option<Msg> = if with_dismiss { .Some(on_event(.Dismiss { id, tag })) } else { .None }
+        emit_stateless_bar_inner(
+            mut v,
+            state.entries[0u64].message,
+            state.entries[0u64].supporting_line,
+            state.entries[0u64].action_label,
+            with_dismiss,
+            min_h,
+            face_id,
+            rc,
+            move act_msg,
+            move dis_msg,
+        )
+    }
+    v.describe_live_polite()
+}
+
+/// Interactive press-ripple variant of `snackbar_host` routing Action and Close clicks
+/// through `material.surface.PressAction<SnackbarEvent>`.
+///
+/// Emits **0 nodes** when `state` is empty (or active text is empty) and allocates **0 heap
+/// memory** on warm frames.
+pub fn press_snackbar_host<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: SnackbarHostState,
+    style: SnackbarStyle,
+    press: material.surface.Press,
+    on_press: fn(move material.surface.PressAction<SnackbarEvent>) -> Msg,
+) needs { material.Theme } {
+    if state.entries.len() == 0u64 { return }
+    if state.entries[0u64].message.is_empty() && state.entries[0u64].supporting_line.is_empty() {
+        return
+    }
+    let id = state.entries[0u64].id
+    let tag = state.entries[0u64].tag
+    let with_dismiss = state.entries[0u64].with_dismiss_action
+    let min_h = state.entries[0u64].min_height()
+    let has_action = !state.entries[0u64].action_label.is_empty()
+    let rc = style.resolve(material.Theme.colors(), material.Theme.shapes())
+    let (amb_id, face_id) = build_snackbar_styles(mut v, rc)
+    let max_w = sanitize_max_width(style.max_width)
+    let mx = clean_nonneg(style.margin_x)
+    let mb = clean_nonneg(style.margin_bottom)
+
+    let host_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        pad: ui.Insets { left: mx, top: mx, right: mx, bottom: mb, specified: true }
+        transition: .Inherit
+    })
+    let slot_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        transition: .Inherit
+    })
+
+    let hg: ui.Group = v.open_col(key, ui.Box {
+        w: .Fill
+        h: .Fill
+        justify: .End
+        style: host_st
+    })
+    defer v.end(move hg)
+    let sg: ui.Group = v.open_row("slot", ui.Box {
+        w: .Fill
+        h: .Hug
+        justify: style.alignment.to_justify()
+        style: slot_st
+    })
+    defer v.end(move sg)
+    {
+        let og: ui.Group = v.open_stack_ix(id, ui.Box {
+            w: .Fill
+            h: .Hug
+            max_w
+            min_h
+            style: amb_id
+        })
+        defer v.end(move og)
+        let act_ev: Option<SnackbarEvent> = if has_action { .Some(.Action { id, tag }) } else { .None }
+        let dis_ev: Option<SnackbarEvent> = if with_dismiss { .Some(.Dismiss { id, tag }) } else { .None }
+        emit_pressable_bar_inner(
+            mut v,
+            state.entries[0u64].message,
+            state.entries[0u64].supporting_line,
+            state.entries[0u64].action_label,
+            with_dismiss,
+            min_h,
+            face_id,
+            rc,
+            press,
+            on_press,
+            move act_ev,
+            move dis_ev,
+        )
+    }
+    v.describe_live_polite()
+}

@@ -16,7 +16,7 @@ priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
     }
 }
 
-test "all 11 showcase pages pass strict layout lint and 320px bounding-box containment" {
+test "all 12 showcase pages pass strict layout lint and 320px bounding-box containment" {
     let pages = Page.all()
     let s = Model.new()
     let sh = ui.FakeShell {}
@@ -39,7 +39,7 @@ test "all 11 showcase pages pass strict layout lint and 320px bounding-box conta
         assert findings.len() == 0
     }
 
-    // Narrow 320x728 viewport: ALL 11 pages pass strict layout lint AND keep every interactive
+    // Narrow 320x728 viewport: ALL 12 pages pass strict layout lint AND keep every interactive
     // control strictly contained inside the 320 pt viewport width!
     for p in pages {
         let s_320 = Model.new()
@@ -60,7 +60,7 @@ test "all 11 showcase pages pass strict layout lint and 320px bounding-box conta
     sb.page = .Buttons
     let wb = ui.Scene.open<Msg>(2048, 320.0, 1400.0)
     let _ = wb.step_with(sb, mut sh, ui.OutlineText {}, draw)
-    let btn_card = ui.key("scaffold").child("shell").child("main").child("body_buttons").child("page_buttons").child("icons_btn_card")
+    let btn_card = ui.key("app").child("scaffold").child("shell").child("main").child("body_buttons").child("page_buttons").child("icons_btn_card")
     let .Some(bc_r) = rect_of(wb.slab.shown, btn_card) else { assert false; return }
     let .Some(tog_r) = rect_of(wb.slab.shown, btn_card.child("ibc").child("icon_only_col").child("icon_only_r2").child("ib_tog")) else { assert false; return }
     assert tog_r.x >= bc_r.x && tog_r.x + tog_r.w <= bc_r.x + bc_r.w + 0.5
@@ -71,7 +71,7 @@ test "all 11 showcase pages pass strict layout lint and 320px bounding-box conta
     sa.fab_menu_open = true
     let wa = ui.Scene.open<Msg>(2048, 320.0, 1800.0)
     let _ = wa.step_with(sa, mut sh, ui.OutlineText {}, draw)
-    let act_p320 = ui.key("scaffold").child("shell").child("main").child("body_actions").child("page_actions")
+    let act_p320 = ui.key("app").child("scaffold").child("shell").child("main").child("body_actions").child("page_actions")
     let .Some(grp_r) = rect_of(wa.slab.shown, act_p320.child("groups_card")) else { assert false; return }
     let .Some(sg_r) = rect_of(wa.slab.shown, act_p320.child("groups_card").child("bgc").child("sg_sec").child("std_group")) else { assert false; return }
     assert sg_r.x >= grp_r.x && sg_r.x + sg_r.w <= grp_r.x + grp_r.w + 0.5
@@ -87,7 +87,7 @@ test "navigation, real-time theme settings (docked and modal), and animations wo
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 
-    let sc = ui.key("scaffold")
+    let sc = ui.key("app").child("scaffold")
     let shell = sc.child("shell")
     let nav_items = shell.child("nav").child("rail_col").child("rail_items")
     let top_actions = shell.child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions")
@@ -204,7 +204,7 @@ test "compact bottom bar obeys M3 5-item 80pt spec, color swatches pass WCAG AA 
     let w_mob = ui.Scene.open<Msg>(2048, 390.0, 844.0)
     let _ = w_mob.step_with(s, mut sh, ui.OutlineText {}, draw)
 
-    let nav = ui.key("scaffold").child("shell").child("nav")
+    let nav = ui.key("app").child("scaffold").child("shell").child("nav")
     let .Some(nav_r) = rect_of(w_mob.slab.shown, nav) else { assert false; return }
     assert nav_r.h == material.layout.NAV_BAR_HEIGHT
     let bar_items = nav.child("bar_items")
@@ -251,19 +251,19 @@ test "compact bottom bar obeys M3 5-item 80pt spec, color swatches pass WCAG AA 
     let _ = w_rtl.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert lint_viewport(w_rtl, 1280.0, 860.0, true).len() == 0
     // Under RTL, rail moves to right edge of main pane.
-    let .Some(rtl_nav) = rect_of(w_rtl.slab.shown, ui.key("scaffold").child("shell").child("nav")) else { assert false; return }
-    let .Some(rtl_main) = rect_of(w_rtl.slab.shown, ui.key("scaffold").child("shell").child("main")) else { assert false; return }
+    let .Some(rtl_nav) = rect_of(w_rtl.slab.shown, ui.key("app").child("scaffold").child("shell").child("nav")) else { assert false; return }
+    let .Some(rtl_main) = rect_of(w_rtl.slab.shown, ui.key("app").child("scaffold").child("shell").child("main")) else { assert false; return }
     assert rtl_nav.x > rtl_main.x
 
     // Navigate via rail to Motion & Shapes and trigger springs via real UI activation.
-    let rtl_nav_items = ui.key("scaffold").child("shell").child("nav").child("rail_col").child("rail_items")
+    let rtl_nav_items = ui.key("app").child("scaffold").child("shell").child("nav").child("rail_col").child("rail_items")
     w_rtl.input_with(mut s, .Activate { id: rtl_nav_items.child("nav_shapes_wrap").child("nav_shapes") }, draw, on)
     assert s.page is .MotionShapes
     let _ = w_rtl.step_with(s, mut sh, ui.OutlineText {}, draw)
     w_rtl.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw, on)
     let _ = w_rtl.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert lint_viewport(w_rtl, 1280.0, 860.0, true).len() == 0
-    let ms = ui.key("scaffold").child("shell").child("main").child("body_motion_shapes").child("page_motion_shapes")
+    let ms = ui.key("app").child("scaffold").child("shell").child("main").child("body_motion_shapes").child("page_motion_shapes")
     // All 10 corner tokens (including Large Increased & Extra Large Increased) are declared.
     assert w_rtl.slab.v.decl.find(ms.child("corner_grid").child("cr_lgi")) is .Some(_)
     assert w_rtl.slab.v.decl.find(ms.child("corner_grid").child("cr_xli")) is .Some(_)
@@ -289,7 +289,7 @@ test "page switch resets scroll offset, 840x700 docked hides theme_pill, 680x320
     let s1 = Model.new()
     let w1 = ui.Scene.open<Msg>(2048, 1280.0, 640.0)
     let _ = w1.step_with(s1, mut sh, ui.OutlineText {}, draw)
-    let sc = ui.key("scaffold")
+    let sc = ui.key("app").child("scaffold")
     let main = sc.child("shell").child("main")
     let body_home = main.child("body_home")
     let .Some(bh_r) = rect_of(w1.slab.shown, body_home) else { assert false; return }
@@ -343,7 +343,7 @@ test "page switch resets scroll offset, 840x700 docked hides theme_pill, 680x320
     assert t1280.w >= 360.0
     assert lint_viewport(w_1280, 1280.0, 800.0, true).len() == 0
 
-    // 3. Short-height 680x320 viewport keeps all 11 rail destinations scrollable AND responds to '1'..'0'/'c' shortcuts!
+    // 3. Short-height 680x320 viewport keeps all 12 rail destinations scrollable AND responds to '1'..'0'/'c'/'o' shortcuts!
     let s3 = Model.new()
     let w3 = ui.Scene.open<Msg>(2048, 680.0, 320.0)
     let _ = w3.step_with(s3, mut sh, ui.OutlineText {}, draw)
@@ -386,7 +386,7 @@ test "Batch 3 showcase pages (Actions & FABs, Progress, Selection) interact clea
     let sh = ui.FakeShell {}
     let w = ui.Scene.open<Msg>(2048, 1280.0, 2000.0)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let main = ui.key("scaffold").child("shell").child("main")
+    let main = ui.key("app").child("scaffold").child("shell").child("main")
 
     // 1. Navigate to Actions & FABs via '8' shortcut
     w.input_with(mut s, .Key { key: .Char { ch: '8' } }, draw, on)
@@ -447,7 +447,7 @@ test "Batch 4 showcase (35 Shapes, Segmented Buttons, Cards, Badges, Dividers, L
     let w = ui.Scene.open<Msg>(4096, 1280.0, 2000.0)
     w.prefer(.Instant)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let shell = ui.key("scaffold").child("shell")
+    let shell = ui.key("app").child("scaffold").child("shell")
     let main = shell.child("main")
 
     // 1. Motion & Shapes exposes all 35 presets (0..34) and morphs to Heart (#34).
@@ -536,6 +536,471 @@ test "Batch 4 showcase (35 Shapes, Segmented Buttons, Cards, Badges, Dividers, L
     assert s.input_visible[0]
 }
 
+test "Batch 5 showcase (Snackbar, Tooltips, Menus, Dialogs, Bottom & Side Sheets) interacts, focuses, and dismisses cleanly" {
+    let s = Model.new()
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 2000.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let main = ui.key("app").child("scaffold").child("shell").child("main")
+    let ov_root = ui.key("app").child("overlays_root")
+
+    // 1. Navigate to Overlays & Menus via 'o' shortcut; zero overlays active -> overlays_root emits 0 nodes.
+    w.input_with(mut s, .Key { key: .Char { ch: 'o' } }, draw, on)
+    assert s.page is .Overlays
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert lint_viewport(w, 1280.0, 2000.0, true).len() == 0
+    assert w.slab.shown.find(ov_root) is .None
+    let op = main.child("body_overlays").child("page_overlays")
+
+    // 2. Snackbar: Action + Close, unclipped focus ring on Undo action, Undo dismissal, and 4s Short auto-dismiss.
+    let sn_act_btn = op.child("snack_sec").child("sc").child("snack_grid").child("sn_action")
+    w.input_with(mut s, .Activate { id: sn_act_btn }, draw, on)
+    assert s.snackbar_host.len() == 1u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.shown.find(ov_root.child("snackbar_host")) is .Some(_)
+    let .Some(cur_sn) = s.snackbar_host.current() else { assert false; return }
+    let sn_bar = ov_root.child("snackbar_host").child("slot").index(cur_sn.id).child("face").child("body")
+    let sn_undo = sn_bar.child("action")
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, sn_undo)
+    w.input_with(mut s, .Activate { id: sn_undo }, draw, on)
+    assert s.snackbar_host.is_empty() && s.snackbar_events == 1u64
+
+    // Short (4s) snackbar auto-dismisses after exact 4000ms wall-clock deadline (even across a 2s stall!).
+    w.input_with(mut s, .Tick { now_ns: 100_000_000u64 }, draw, on)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: op.child("snack_sec").child("sc").child("snack_grid").child("sn_short") }, draw, on)
+    assert s.snackbar_host.len() == 1u64
+    // 1s normal, then 2s main-thread stall (to +3.0s) -> still visible at +3.99s, auto-dismissed at +4.00s!
+    w.input_with(mut s, .Tick { now_ns: 1_100_000_000u64 }, draw, on)
+    assert !s.snackbar_host.is_empty()
+    w.input_with(mut s, .Tick { now_ns: 3_100_000_000u64 }, draw, on)
+    assert !s.snackbar_host.is_empty()
+    w.input_with(mut s, .Tick { now_ns: 4_099_000_000u64 }, draw, on)
+    assert !s.snackbar_host.is_empty()
+    w.input_with(mut s, .Tick { now_ns: 4_100_000_000u64 }, draw, on)
+    assert s.snackbar_host.is_empty()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 3. Tooltips: Root-overlay Plain Tooltip toggle + Rich Tooltip toggle, Escape dismiss, & Learn more action.
+    let plain_btn = op.child("tip_sec").child("tc").child("tip_ctrls").child("btn_plain_tip")
+    w.input_with(mut s, .Activate { id: plain_btn }, draw, on)
+    assert s.plain_tip_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = s.sync_tooltip_anchors(w.slab.shown)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let plain_ov_id = ov_root.child("plain_tip_overlay")
+    assert w.slab.shown.find(material.tooltip.overlay_surface_id(plain_ov_id)) is .Some(_)
+    // Escape dismisses Plain Tooltip cleanly (Astra Round 3 P2 #1)!
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert !s.plain_tip_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.shown.find(material.tooltip.overlay_surface_id(plain_ov_id)) is .None
+
+    let rich_btn = op.child("tip_sec").child("tc").child("tip_ctrls").child("btn_rich_tip")
+    w.input_with(mut s, .Activate { id: rich_btn }, draw, on)
+    assert s.rich_tip_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = s.sync_tooltip_anchors(w.slab.shown)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let rich_act = material.tooltip.overlay_rich_action_id(ov_root.child("rich_tip_overlay"))
+    w.input_with(mut s, .Activate { id: rich_act }, draw, on)
+    assert s.rich_tip_actions == 1u64 && !s.rich_tip_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // Reopen Rich Tooltip and verify Escape dismisses cleanly!
+    w.input_with(mut s, .Activate { id: rich_btn }, draw, on)
+    assert s.rich_tip_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert !s.rich_tip_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 4. Menus: Variant switch, zero-sibling-occlusion focus ring on adjacent inline rows, overlay open + Escape dismiss.
+    w.input_with(mut s, .Activate { id: op.child("menu_sec").child("mc").child("menu_var_grid").child("mv_std") }, draw, on)
+    assert s.menu_variant is .ExpressiveStandard
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let inline_list = op.child("menu_sec").child("mc").child("inline_menu_wrap").child("inline_menu").child("face").child("items")
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, inline_list.index(0u64).child("item"))
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, inline_list.index(1u64).child("item"))
+
+    w.input_with(mut s, .Activate { id: op.child("menu_sec").child("mc").child("menu_act_row").child("btn_open_menu") }, draw, on)
+    assert s.menu_state.open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.shown.find(ov_root.child("overlay_menu")) is .Some(_)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert !s.menu_state.open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 5. Dialogs: Basic Alert Dialog (focus ring on Apply, Escape dismiss, Confirm) + Full-Screen Dialog (focus ring on Close, Save).
+    let alert_trigger = op.child("dialog_sec").child("dc").child("dialog_grid").child("btn_alert_dlg")
+    w.input_with(mut s, .Activate { id: alert_trigger }, draw, on)
+    assert s.alert_dialog_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let alert_confirm = ov_root.child("alert_dialog").child("center").child("surface").child("face").child("actions").child("confirm")
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, alert_confirm)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert !s.alert_dialog_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: alert_trigger }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: alert_confirm }, draw, on)
+    assert !s.alert_dialog_open && s.dialog_confirms == 1u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    let full_trigger = op.child("dialog_sec").child("dc").child("dialog_grid").child("btn_full_dlg")
+    w.input_with(mut s, .Activate { id: full_trigger }, draw, on)
+    assert s.fullscreen_dialog_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let fs_hdr = ov_root.child("fullscreen_dialog").child("header")
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, fs_hdr.child("close"))
+    w.input_with(mut s, .Activate { id: fs_hdr.child("action") }, draw, on)
+    assert !s.fullscreen_dialog_open && s.dialog_confirms == 2u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 6. Sheets: Standard Bottom Sheet expand, Modal Bottom Sheet Escape & scrim dismiss, Modal Side Sheet Close focus ring & Escape.
+    w.input_with(mut s, .Activate { id: op.child("sheet_sec").child("shc").child("std_bs_wrap").child("std_bs_hdr").child("btn_std_bs_toggle") }, draw, on)
+    assert s.std_bottom_detent is .Expanded
+
+    let mbs_trigger = op.child("sheet_sec").child("shc").child("sheet_grid").child("btn_modal_bottom")
+    w.input_with(mut s, .Activate { id: mbs_trigger }, draw, on)
+    assert s.modal_bottom_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert !s.modal_bottom_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: mbs_trigger }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Down { x: 40.0, y: 40.0 }, draw, on)
+    w.input_with(mut s, .Up { x: 40.0, y: 40.0 }, draw, on)
+    assert !s.modal_bottom_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    let mss_trigger = op.child("sheet_sec").child("shc").child("sheet_grid").child("btn_modal_side")
+    w.input_with(mut s, .Activate { id: mss_trigger }, draw, on)
+    assert s.modal_side_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let mss_close = ov_root.child("modal_side_sheet").child("anchor").child("sheet").child("face").child("header").child("close")
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2000.0, mss_close)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert !s.modal_side_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 7. Astra Round 1 regressions:
+    //    (a) Two-line Snackbar + Modal Bottom Sheet simultaneously -> Snackbar suppressed & Done button hit-testable!
+    let s_mod = Model.new()
+    s_mod.page = .Overlays
+    let _ = s_mod.snackbar_host.show_request(material.snackbar.SnackbarRequest {
+        message: "Dynamic palette updated"
+        supporting_line: "Tap Close to dismiss."
+        with_dismiss_action: true
+        duration: .Long
+    })
+    s_mod.modal_bottom_open = true
+    let w_mod = ui.Scene.open<Msg>(4096, 717.0, 730.0)
+    w_mod.prefer(.Instant)
+    let _ = w_mod.step_with(s_mod, mut sh, ui.OutlineText {}, draw)
+    assert w_mod.slab.shown.find(ov_root.child("snackbar_host")) is .None
+    let mbs_done = ov_root.child("modal_bottom_sheet").child("anchor").child("sheet").child("face").child("body").child("mbs_body").child("mbs_acts").child("mbs_close")
+    let .Some(done_r) = rect_of(w_mod.slab.shown, mbs_done) else { assert false; return }
+    assert w_mod.pick(.Control, done_r.x + done_r.w * 0.5, done_r.y + done_r.h * 0.5) == w_mod.control(mbs_done)
+    w_mod.input_with(mut s_mod, .Activate { id: mbs_done }, draw, on)
+    assert !s_mod.modal_bottom_open
+    let _ = w_mod.step_with(s_mod, mut sh, ui.OutlineText {}, draw)
+    // Once modal closes, queued Snackbar reappears cleanly!
+    assert w_mod.slab.shown.find(ov_root.child("snackbar_host")) is .Some(_)
+
+    //    (b) Short 680x250 Dropdown Menu containment + Astra Round 2 Blocker #2:
+    //        wheel-to-bottom then Tab auto-reveals top row Edit 100% unclipped across ALL 3 variants!
+    for mv in [material.menu.MenuVariant.Baseline, .ExpressiveStandard, .ExpressiveVibrant] {
+        let s_menu = Model.new()
+        s_menu.page = .Overlays
+        s_menu.menu_variant = mv
+        s_menu.menu_state.set_open(true)
+        let w_menu = ui.Scene.open<Msg>(4096, 680.0, 250.0)
+        w_menu.prefer(.Instant)
+        let _ = w_menu.step_with(s_menu, mut sh, ui.OutlineText {}, draw)
+        let ov_panel = ov_root.child("overlay_menu").child("frame").child("middle").child("panel")
+        let .Some(pr) = rect_of(w_menu.slab.shown, ov_panel) else { assert false; return }
+        assert pr.x >= 0.0 && pr.y >= 0.0 && pr.x + pr.w <= 680.0 && pr.y + pr.h <= 250.0
+        // Wheel down to bottom of scrolled menu.
+        w_menu.input_with(mut s_menu, ui.Input.Wheel { x: pr.x + pr.w * 0.5, y: pr.y + pr.h * 0.5, dy: 240.0 }, draw, on)
+        let _ = w_menu.step_with(s_menu, mut sh, ui.OutlineText {}, draw)
+        assert s_menu.menu_state.scroll_y > 0.0
+        // Press Tab onto Edit (row 0, skipping modal backdrop if first Tab lands on scrim) ->
+        // auto-reveals scroll_y back to 0.0!
+        let edit_id = ov_panel.child("face").child("items").index(0u64).child("item")
+        w_menu.input_with(mut s_menu, .Key { key: .Tab }, draw, on)
+        let _ = w_menu.step_with(s_menu, mut sh, ui.OutlineText {}, draw)
+        if w_menu.eph.focus != edit_id {
+            w_menu.input_with(mut s_menu, .Key { key: .Tab }, draw, on)
+            let _ = w_menu.step_with(s_menu, mut sh, ui.OutlineText {}, draw)
+        }
+        assert w_menu.eph.focus == edit_id
+        assert s_menu.menu_state.scroll_y == 0.0
+        let .Some(er) = rect_of(w_menu.slab.shown, edit_id) else { assert false; return }
+        let want_h: f32 = if mv is .Baseline { 48.0 } else { 44.0 }
+        assert std.f32.abs(er.h - want_h) < 1.0
+        assert er.y >= pr.y && er.y + er.h <= pr.y + pr.h
+        assert_focus_ring_unclipped(mut w_menu, mut s_menu, mut sh, 680.0, 250.0, edit_id)
+    }
+
+    //    (b2) Astra Round 3 P2 #2: 680x250 Expressive Vibrant Dropdown Menu wheel directly over
+    //         divider (index 3) and over disabled Archive row (index 5) scrolls smoothly!
+    let s_mw = Model.new()
+    s_mw.page = .Overlays
+    s_mw.menu_variant = .ExpressiveVibrant
+    s_mw.menu_state.set_open(true)
+    let w_mw = ui.Scene.open<Msg>(4096, 680.0, 250.0)
+    w_mw.prefer(.Instant)
+    let _ = w_mw.step_with(s_mw, mut sh, ui.OutlineText {}, draw)
+    let mw_items = ov_root.child("overlay_menu").child("frame").child("middle").child("panel").child("face").child("items")
+    let .Some(div_r) = rect_of(w_mw.slab.shown, mw_items.index(3u64)) else { assert false; return }
+    w_mw.input_with(mut s_mw, ui.Input.Wheel { x: div_r.x + div_r.w * 0.5, y: div_r.y + div_r.h * 0.5, dy: 160.0 }, draw, on)
+    assert s_mw.menu_state.scroll_y > 0.0
+    let _ = w_mw.step_with(s_mw, mut sh, ui.OutlineText {}, draw)
+    let .Some(arch_r) = rect_of(w_mw.slab.shown, mw_items.index(5u64).child("item")) else { assert false; return }
+    let scrolled_y = s_mw.menu_state.scroll_y
+    w_mw.input_with(mut s_mw, ui.Input.Wheel { x: arch_r.x + arch_r.w * 0.5, y: arch_r.y + arch_r.h * 0.5, dy: -200.0 }, draw, on)
+    assert s_mw.menu_state.scroll_y < scrolled_y && s_mw.menu_state.scroll_y == 0.0
+
+    //    (b3) Astra Round 3/4: Compact 320x728 Alert Dialog supporting-text leaf containment & zero overflow!
+    let s_ad = Model.new()
+    s_ad.page = .Overlays
+    s_ad.alert_dialog_open = true
+    let w_ad = ui.Scene.open<Msg>(4096, 320.0, 728.0)
+    w_ad.prefer(.Instant)
+    let _ = w_ad.step_with(s_ad, mut sh, ui.OutlineText {}, draw)
+    let ad_surf = ov_root.child("alert_dialog").child("center").child("surface")
+    let .Some(adr) = rect_of(w_ad.slab.shown, ad_surf) else { assert false; return }
+    assert adr.x >= 0.0 && adr.x + adr.w <= 320.0 && adr.y >= 0.0 && adr.y + adr.h <= 728.0
+    let ad_body = ad_surf.child("face").child("body")
+    let .Some(adbr) = rect_of(w_ad.slab.shown, ad_body) else { assert false; return }
+    assert adbr.x >= adr.x && adbr.x + adbr.w <= adr.x + adr.w && adbr.h >= 18.0
+    let ad_supp = ad_body.child("supporting")
+    let .Some(supp_r) = rect_of(w_ad.slab.shown, ad_supp) else { assert false; return }
+    assert supp_r.w <= adbr.w + 0.5
+    assert supp_r.x >= adbr.x - 0.5 && supp_r.x + supp_r.w <= adbr.x + adbr.w + 0.5
+    assert supp_r.y >= adbr.y - 0.5 && supp_r.y + supp_r.h <= adbr.y + adbr.h + 0.5
+    assert supp_r.h >= 14.0 && supp_r.h <= 24.0
+    // Verify the single-line rendered width of Compact Alert Dialog supporting copy fits strictly inside supp_r & adbr!
+    let supp_str = "Applies M3E springs & HCT."
+    let supp_bytes = Vec.new<u8>()
+    for k in 0u64..supp_str.len() {
+        supp_bytes.push(supp_str.byte(k))
+    }
+    let supp_gm = ui.engine.TextSystem.line(
+        ui.OutlineText {},
+        material.typography.Typography.baseline().get(.BodyMedium).font(),
+        supp_bytes,
+        0u32,
+        supp_str.len().to_u32(),
+    )
+    assert supp_gm.w > 0.0 && supp_gm.w <= supp_r.w + 0.5 && supp_gm.w <= adbr.w + 0.5
+
+    //    (c) Rich Tooltip & Plain Tooltip viewport containment on 320x728, 717x730, AND
+    //        Astra Round 2 Blocker #1: 680x250 scrolled 547 px & 572 px (below top bar, right of rail,
+    //        Learn more full 48 pt height inside viewport & hit-testable!).
+    for pair in [(320.0f32, 728.0f32), (717.0f32, 730.0f32)] {
+        let vw = pair.0
+        let vh = pair.1
+        let s_tip = Model.new()
+        s_tip.page = .Overlays
+        s_tip.rich_tip_open = true
+        let w_tip = ui.Scene.open<Msg>(4096, vw, vh)
+        w_tip.prefer(.Instant)
+        let _ = w_tip.step_with(s_tip, mut sh, ui.OutlineText {}, draw)
+        if s_tip.sync_tooltip_anchors(w_tip.slab.shown) {
+            w_tip.invalidate()
+            let _ = w_tip.step_with(s_tip, mut sh, ui.OutlineText {}, draw)
+        }
+        let rich_ov = ov_root.child("rich_tip_overlay")
+        let tip_surf = material.tooltip.overlay_surface_id(rich_ov)
+        let tip_act = material.tooltip.overlay_rich_action_id(rich_ov)
+        let .Some(tr) = rect_of(w_tip.slab.shown, tip_surf) else { assert false; return }
+        let .Some(ar) = rect_of(w_tip.slab.shown, tip_act) else { assert false; return }
+        assert tr.x >= 0.0 && tr.x + tr.w <= vw && tr.y >= 0.0 && tr.y + tr.h <= vh
+        assert ar.x >= 0.0 && ar.x + ar.w <= vw && ar.y >= 0.0 && ar.y + ar.h <= vh
+    }
+
+    //    (c2) Astra Round 2 Blocker #1: 680x250 scrolled 547 px & 572 px -> both Rich & Plain
+    //         Tooltip overlays stay strictly below 64 pt top bar, right of 80 pt rail, inside 250 pt
+    //         viewport height, with full 48 pt clickable Learn more button!
+    for scroll_y in [547.0f32, 572.0f32] {
+        let s_rt = Model.new()
+        s_rt.page = .Overlays
+        let w_rt = ui.Scene.open<Msg>(4096, 680.0, 250.0)
+        w_rt.prefer(.Instant)
+        let _ = w_rt.step_with(s_rt, mut sh, ui.OutlineText {}, draw)
+        w_rt.input_with(mut s_rt, ui.Input.Wheel { x: 380.0, y: 150.0, dy: scroll_y }, draw, on)
+        let _ = w_rt.step_with(s_rt, mut sh, ui.OutlineText {}, draw)
+
+        // Open Rich Tooltip at exact scrolled trigger coordinates!
+        s_rt.rich_tip_open = true
+        w_rt.invalidate()
+        let _ = w_rt.step_with(s_rt, mut sh, ui.OutlineText {}, draw)
+        if s_rt.sync_tooltip_anchors(w_rt.slab.shown) {
+            w_rt.invalidate()
+            let _ = w_rt.step_with(s_rt, mut sh, ui.OutlineText {}, draw)
+        }
+        let rich_ov = ov_root.child("rich_tip_overlay")
+        let .Some(rtr) = rect_of(w_rt.slab.shown, material.tooltip.overlay_surface_id(rich_ov)) else { assert false; return }
+        let rich_act_id = material.tooltip.overlay_rich_action_id(rich_ov)
+        let .Some(rar) = rect_of(w_rt.slab.shown, rich_act_id) else { assert false; return }
+        assert rtr.x >= 80.0 && rtr.x + rtr.w <= 680.0
+        assert rtr.y >= 64.0 && rtr.y + rtr.h <= 250.0
+        assert rar.h >= 47.5 && rar.y >= 64.0 && rar.y + rar.h <= 250.0
+        assert w_rt.pick(.Control, rar.x + rar.w * 0.5, rar.y + rar.h * 0.5) == w_rt.control(rich_act_id)
+        w_rt.input_with(mut s_rt, .Activate { id: rich_act_id }, draw, on)
+        assert s_rt.rich_tip_actions == 1u64 && !s_rt.rich_tip_open
+        let _ = w_rt.step_with(s_rt, mut sh, ui.OutlineText {}, draw)
+
+        // Open Plain Tooltip at the same scrolled position!
+        // At 547 px Plain Tip is still partially visible -> auto-flips below with upward caret;
+        // if completely scrolled above top bar at 572 px -> auto-dismisses with 0 overlay nodes!
+        s_rt.plain_tip_open = true
+        w_rt.invalidate()
+        let _ = w_rt.step_with(s_rt, mut sh, ui.OutlineText {}, draw)
+        if s_rt.sync_tooltip_anchors(w_rt.slab.shown) {
+            w_rt.invalidate()
+            let _ = w_rt.step_with(s_rt, mut sh, ui.OutlineText {}, draw)
+        }
+        let plain_ov = ov_root.child("plain_tip_overlay")
+        if s_rt.plain_tip_open {
+            let .Some(ptr) = rect_of(w_rt.slab.shown, material.tooltip.overlay_surface_id(plain_ov)) else { assert false; return }
+            assert ptr.x >= 80.0 && ptr.x + ptr.w <= 680.0
+            assert ptr.y >= 64.0 && ptr.y + ptr.h <= 250.0
+            if scroll_y < 555.0 {
+                // Partially visible Plain Tip at 547 px auto-flips below with visible caret!
+                assert w_rt.slab.shown.find(plain_ov.child("tip").child("caret_pos").child("caret")) is .Some(_)
+            }
+        } else {
+            assert w_rt.slab.shown.find(material.tooltip.overlay_surface_id(plain_ov)) is .None
+        }
+    }
+
+    //    (c3) Astra Round 3 P2 #1: Scrolling Plain & Rich Tooltips completely offscreen (842 px)
+    //         auto-dismisses both tooltips (0 overlay nodes, menu controls unobstructed) and
+    //         scrolling back up NEVER resurrects stale tooltips!
+    let s_off = Model.new()
+    s_off.page = .Overlays
+    let w_off = ui.Scene.open<Msg>(4096, 680.0, 250.0)
+    w_off.prefer(.Instant)
+    let _ = w_off.step_with(s_off, mut sh, ui.OutlineText {}, draw)
+    // Scroll to 520 px where both Plain & Rich Tip are visible, open both & sync anchors.
+    w_off.input_with(mut s_off, ui.Input.Wheel { x: 380.0, y: 150.0, dy: 520.0 }, draw, on)
+    let _ = w_off.step_with(s_off, mut sh, ui.OutlineText {}, draw)
+    s_off.plain_tip_open = true
+    s_off.rich_tip_open = true
+    w_off.invalidate()
+    let _ = w_off.step_with(s_off, mut sh, ui.OutlineText {}, draw)
+    assert s_off.sync_tooltip_anchors(w_off.slab.shown)
+    w_off.invalidate()
+    let _ = w_off.step_with(s_off, mut sh, ui.OutlineText {}, draw)
+    assert s_off.plain_tip_open && s_off.rich_tip_open
+    // Now scroll down to 842 px total (wheel over open content area right of tooltip card so
+    // triggers scroll completely offscreen above top bar!) -> sync_tooltip_anchors auto-dismisses
+    // BOTH tooltips so 0 overlay nodes obstruct Menus!
+    w_off.input_with(mut s_off, ui.Input.Wheel { x: 580.0, y: 150.0, dy: 322.0 }, draw, on)
+    let _ = w_off.step_with(s_off, mut sh, ui.OutlineText {}, draw)
+    assert s_off.sync_tooltip_anchors(w_off.slab.shown)
+    assert !s_off.plain_tip_open && !s_off.rich_tip_open
+    w_off.invalidate()
+    let _ = w_off.step_with(s_off, mut sh, ui.OutlineText {}, draw)
+    assert w_off.slab.shown.find(ov_root.child("plain_tip_overlay")) is .None
+    assert w_off.slab.shown.find(ov_root.child("rich_tip_overlay")) is .None
+    // Scrolling back up NEVER resurrects dismissed tooltips!
+    w_off.input_with(mut s_off, ui.Input.Wheel { x: 580.0, y: 150.0, dy: -322.0 }, draw, on)
+    let _ = w_off.step_with(s_off, mut sh, ui.OutlineText {}, draw)
+    assert !s_off.sync_tooltip_anchors(w_off.slab.shown)
+    assert !s_off.plain_tip_open && !s_off.rich_tip_open
+
+    //    (d) Wasm step_surface 2-second main-thread stall during 4-second Snackbar -> expires right at 4.0s!
+    let h_sn = open_surface(1280.0, 860.0, false)
+    assert h_sn != 0u64
+    let hdr_sn: [u32; 32] = [0u32; 32]
+    assert step_surface(h_sn, 100_000_000u64, ui.engine.EV_RESIZE, 0u32, 1280i32 * 16i32, 860i32 * 16i32, mut hdr_sn) == 1u32
+    let ch_o: u32 = 'o'
+    assert step_surface(h_sn, 116_000_000u64, ui.engine.EV_KEY, 0u32, ch_o.to_i32(), 0i32, mut hdr_sn) == 1u32
+    let q_idle = hdr_sn[2]
+    let sn_short_id = op.child("snack_sec").child("sc").child("snack_grid").child("sn_short")
+    let sn_lo = (sn_short_id.bits & 0xffffffffu64).to_i32()
+    let sn_hi = ((sn_short_id.bits >> 32u64) & 0xffffffffu64).to_i32()
+    assert step_surface(h_sn, 1_000_000_000u64, ui.engine.EV_A11Y_ACTION, 1u32, sn_lo, sn_hi, mut hdr_sn) == 1u32
+    // Stall 2.0s (to 3.0s) -> still visible at 4.95s, expires at 5.00s (4.0s elapsed wall-clock) & fades out cleanly!
+    assert step_surface(h_sn, 3_000_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    assert step_surface(h_sn, 4_950_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    let q_before_exp = hdr_sn[2]
+    assert q_before_exp > q_idle
+    assert step_surface(h_sn, 5_000_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    assert step_surface(h_sn, 5_500_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    let q_after_exp = hdr_sn[2]
+    assert q_after_exp == q_idle
+
+    //    (e) Queue x2 in Wasm step_surface: Item 1 expires at +4.0s WITHOUT wiping out Item 2;
+    //        Item 2 stays visible through +7.95s and auto-dismisses cleanly at +8.0s!
+    let sn_q2_id = op.child("snack_sec").child("sc").child("snack_grid").child("sn_queue")
+    let q2_lo = (sn_q2_id.bits & 0xffffffffu64).to_i32()
+    let q2_hi = ((sn_q2_id.bits >> 32u64) & 0xffffffffu64).to_i32()
+    assert step_surface(h_sn, 10_000_000_000u64, ui.engine.EV_A11Y_ACTION, 1u32, q2_lo, q2_hi, mut hdr_sn) == 1u32
+    // At +4.0s (14.0s) Item 1 expires via sync_snackbar_clock & stale SnackbarTick; Item 2 MUST stay visible at 14.5s & 17.95s!
+    assert step_surface(h_sn, 14_000_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    assert step_surface(h_sn, 14_500_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    assert hdr_sn[2] > q_idle
+    assert step_surface(h_sn, 17_950_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    assert hdr_sn[2] > q_idle
+    // At +8.0s (18.0s) Item 2 expires; by 18.5s exit fade finishes back to q_idle!
+    assert step_surface(h_sn, 18_000_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    assert step_surface(h_sn, 18_500_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    assert hdr_sn[2] == q_idle
+
+    //    (f) Astra Round 2 Blocker #4: Queue eviction deadline re-arm!
+    //        Trigger Long (10s), wait 1.0s, then trigger Queue x2 4 times (evicting Long from
+    //        MAX_QUEUED=8 and installing an 8-item Short (4s) queue!). Replacement front MUST
+    //        expire at +4.0s (NOT +8.28s / +9.0s), and all 8 entries drain cleanly at +32.0s!
+    let sn_long_id = op.child("snack_sec").child("sc").child("snack_grid").child("sn_long")
+    let lg_lo = (sn_long_id.bits & 0xffffffffu64).to_i32()
+    let lg_hi = ((sn_long_id.bits >> 32u64) & 0xffffffffu64).to_i32()
+    assert step_surface(h_sn, 20_000_000_000u64, ui.engine.EV_A11Y_ACTION, 1u32, lg_lo, lg_hi, mut hdr_sn) == 1u32
+    assert hdr_sn[2] > q_idle
+    // 1.0s later (21.0s), click Queue x2 four times -> evicts Long (10s) and leaves 8 Short (4s) entries!
+    assert step_surface(h_sn, 21_000_000_000u64, ui.engine.EV_A11Y_ACTION, 1u32, q2_lo, q2_hi, mut hdr_sn) == 1u32
+    assert step_surface(h_sn, 21_000_000_000u64, ui.engine.EV_A11Y_ACTION, 1u32, q2_lo, q2_hi, mut hdr_sn) == 1u32
+    assert step_surface(h_sn, 21_000_000_000u64, ui.engine.EV_A11Y_ACTION, 1u32, q2_lo, q2_hi, mut hdr_sn) == 1u32
+    assert step_surface(h_sn, 21_000_000_000u64, ui.engine.EV_A11Y_ACTION, 1u32, q2_lo, q2_hi, mut hdr_sn) == 1u32
+    // Verify headless on() + Cmds timer re-arm also schedules exact 4000 ms (NOT 10000 ms) on eviction!
+    let s_ev = Model.new()
+    s_ev.page = .Overlays
+    let c0 = on(mut s_ev, .Direct(.ShowSnackbar { kind: 1u64, now_ns: 20_000_000_000u64 }), ui.Cmds.new<Msg>())
+    assert c0.len() == 1u64
+    let long_id = s_ev.snackbar_front_id()
+    let c1 = on(mut s_ev, .Direct(.ShowSnackbar { kind: 4u64, now_ns: 21_000_000_000u64 }), ui.Cmds.new<Msg>())
+    let c2 = on(mut s_ev, .Direct(.ShowSnackbar { kind: 4u64, now_ns: 21_000_000_000u64 }), ui.Cmds.new<Msg>())
+    let c3 = on(mut s_ev, .Direct(.ShowSnackbar { kind: 4u64, now_ns: 21_000_000_000u64 }), ui.Cmds.new<Msg>())
+    assert c1.len() == 0u64 && c2.len() == 0u64 && c3.len() == 0u64 // Front unchanged (Long still front, queue len 7)
+    let c4 = on(mut s_ev, .Direct(.ShowSnackbar { kind: 4u64, now_ns: 21_000_000_000u64 }), ui.Cmds.new<Msg>())
+    // 9th item evicted Long from MAX_QUEUED=8 -> new front != long_id -> MUST re-arm fresh 4000 ms deadline!
+    assert s_ev.snackbar_front_id() != long_id
+    assert s_ev.snackbar_start_ns == 21_000_000_000u64
+    assert c4.len() == 1u64
+    assert s_ev.snackbar_host.remaining_ms() == .Some(material.snackbar.DURATION_SHORT_MS)
+    // In Wasm step_surface: 8 replacement Short (4s) entries drain at 25s..53s (+0.5s fade -> q_idle)!
+    assert step_surface(h_sn, 24_950_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    assert hdr_sn[2] > q_idle
+    for step_i in 1u64..=7u64 {
+        let t_step = 21_000_000_000u64 + step_i * 4_000_000_000u64
+        assert step_surface(h_sn, t_step, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    }
+    assert step_surface(h_sn, 52_950_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    assert hdr_sn[2] > q_idle
+    assert step_surface(h_sn, 53_000_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    assert step_surface(h_sn, 53_500_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut hdr_sn) == 1u32
+    assert hdr_sn[2] == q_idle
+    assert close_surface(h_sn)
+}
+
 test "rapid Progress Animate -> Pause -> Animate, 20 Hz ticks, and 1750 ms hitches track true wall-clock time" {
     let s = Model.new()
     s.page = .Progress
@@ -543,7 +1008,7 @@ test "rapid Progress Animate -> Pause -> Animate, 20 Hz ticks, and 1750 ms hitch
     let w = ui.Scene.open<Msg>(2048, 1280.0, 860.0)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 
-    let play_btn = ui.key("scaffold").child("shell").child("main").child("body_progress").child("page_progress").child("prog_top").child("prog_top_r").child("prog_play")
+    let play_btn = ui.key("app").child("scaffold").child("shell").child("main").child("body_progress").child("page_progress").child("prog_top").child("prog_top_r").child("prog_play")
 
     // Anchor clock at 10 ms, then click Animate -> Pause -> Animate rapidly within one 16 ms interval!
     w.input_with(mut s, .Tick { now_ns: 10_000_000u64 }, draw, on)
@@ -713,7 +1178,7 @@ test "Wasm surface syncs Light/Dark focus ring polarity immediately and binds fo
     assert dark_r > 0.4
 
     // Activate top_brightness via A11Y press to flip Dark -> Light on this exact frame!
-    let top_bright_id = ui.key("scaffold").child("shell").child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions").child("top_brightness")
+    let top_bright_id = ui.key("app").child("scaffold").child("shell").child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions").child("top_brightness")
     let lo = (top_bright_id.bits & 0xffffffffu64).to_i32()
     let hi = ((top_bright_id.bits >> 32u64) & 0xffffffffu64).to_i32()
     assert step_surface(handle, 48_000_000u64, ui.engine.EV_A11Y_ACTION, 1u32, lo, hi, mut hdr) == 1u32
@@ -736,7 +1201,7 @@ test "Wasm surface syncs Light/Dark focus ring polarity immediately and binds fo
     w.prefer(.Instant)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 
-    let sc = ui.key("scaffold")
+    let sc = ui.key("app").child("scaffold")
     let shell = sc.child("shell")
     assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("nav").child("rail_col").child("rail_items").child("nav_home_wrap").child("nav_home"))
     assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions").child("top_settings"))

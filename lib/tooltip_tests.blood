@@ -1,0 +1,1499 @@
+namespace material.tooltip_tests
+
+@derive(Copy, Eq)
+enum Action {
+    LearnMore
+    Dismiss
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    BgClick
+    PlainAction
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+struct Harness {
+    dark: bool = true
+    rtl: bool = false
+    show_plain: bool = true
+    show_rich: bool = true
+    show_caret: bool = false
+    plain_text: str = "Save changes"
+    rich_has_action: bool = true
+    min_touch_target: bool = true
+    placement: material.tooltip.TooltipPlacement = .Above
+    bg_clicks: u64 = 0u64
+    plain_actions: u64 = 0u64
+    learn_more_hits: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+priv fn approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.is_finite(a) && std.f32.is_finite(b) && std.f32.abs(a - b) <= eps
+}
+
+priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .BgClick => s.bg_clicks += 1u64
+        .PlainAction => s.plain_actions += 1u64
+        .Interact(ev) => {
+            let .Some(act) = s.press.route(move ev) else { return move cmds }
+            match act {
+                .LearnMore => s.learn_more_hits += 1u64
+                .Dismiss => s.show_rich = false
+            }
+        }
+    }
+    move cmds
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, u64, f32, f32, f32, f32) {
+    let total: u64 = 0u64
+    let overlay_n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if (q.flags & ui.engine.QUAD_OVERLAY) != 0u32 {
+                overlay_n += 1u64
+            }
+            if total == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if total == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            total += 1u64
+        }
+    }
+    (total, overlay_n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+priv fn assert_focus_ring_emitted(quads: [ui.engine.QuadInst], target: ui.Rect, vw: f32, vh: f32) {
+    let found = false
+    for q in quads {
+        let r = std.simd.f32x4.to_array(q.rect)
+        let b4 = std.simd.f16x4.to_array(q.border)
+        let bw = b4[0u64].to_f32()
+        let fill = std.simd.f16x4.to_array(q.fill)
+        let fill_a = fill[3u64].to_f32()
+        let surrounds = r[0u64] < target.x && r[1u64] < target.y
+            && (r[0u64] + r[2u64]) > target.right()
+            && (r[1u64] + r[3u64]) > target.bottom()
+        if bw > 0.5 && fill_a < 0.01 && surrounds {
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            let cl = std.simd.f32x4.to_array(q.clip)
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+// ---------------------------------------------------------------------------
+// 1. Copy Size Budget, Constants & Pure State Machine (Zero Heap Allocs)
+// ---------------------------------------------------------------------------
+
+test "Copy tooltip types stay <= 64 B and shared M3 1.4.0 constants match verbatim" {
+    assert std.mem.size_of<material.tooltip.TooltipState>() <= 64u64
+    assert std.mem.size_of<material.tooltip.TooltipPlacement>() <= 64u64
+    assert std.mem.size_of<material.tooltip.PhysicalPlacement>() <= 64u64
+    assert std.mem.size_of<material.tooltip.TooltipAlign>() <= 64u64
+    assert std.mem.size_of<material.tooltip.TooltipConfig>() <= 64u64
+    assert std.mem.size_of<material.tooltip.PlainTooltipStyle>() <= 64u64
+    assert std.mem.size_of<material.tooltip.RichTooltipStyle>() <= 64u64
+    assert std.mem.size_of<material.tooltip.TooltipAnchor>() <= 64u64
+    assert std.mem.size_of<material.tooltip.TooltipOverlayBounds>() <= 64u64
+
+    let def_a: material.tooltip.TooltipAlign = std.Default.default()
+    assert def_a == .Center
+    assert material.tooltip.clamp_tooltip_max_w(320.0, 320.0, 320.0) == 288.0
+    assert material.tooltip.clamp_tooltip_max_w(240.0, 320.0, 320.0) == 240.0
+    assert material.tooltip.clamp_tooltip_max_w(320.0, 320.0, 100.0) == 120.0
+    assert material.tooltip.clamp_tooltip_max_w(0.0 / 0.0, 200.0, 0.0) == 200.0
+
+    assert material.tooltip.ANCHOR_GAP == 4.0
+    assert material.tooltip.CARET_WIDTH == 16.0
+    assert material.tooltip.CARET_HEIGHT == 8.0
+    assert material.tooltip.MIN_WIDTH == 40.0
+    assert material.tooltip.MIN_HEIGHT == 24.0
+    assert material.tooltip.PLAIN_MAX_WIDTH == 200.0
+    assert material.tooltip.RICH_MAX_WIDTH == 320.0
+    assert material.tooltip.PLAIN_PAD_X == 8.0
+    assert material.tooltip.PLAIN_PAD_Y == 4.0
+    assert material.tooltip.RICH_PAD_X == 16.0
+    assert material.tooltip.RICH_PAD_TOP == 12.0
+    assert material.tooltip.RICH_PAD_BOTTOM == 12.0
+    assert material.tooltip.RICH_PAD_BOTTOM_ACTION == 8.0
+    assert material.tooltip.RICH_ACTION_MIN_HEIGHT == 36.0
+    assert material.tooltip.DEFAULT_OPEN_DELAY_MS == 450u32
+    assert material.tooltip.DEFAULT_COOLDOWN_MS == 300u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn exercise_state_machine_zero_alloc() -> bool {
+    let cfg = material.tooltip.TooltipConfig { open_delay_ms: 450u32, cooldown_ms: 300u32 }
+    let s = material.tooltip.TooltipState.new()
+    if s != .Hidden || s.is_visible() { return false }
+
+    // Cold enter -> HoverDelay, partial tick stays in HoverDelay.
+    s.on_enter(cfg)
+    if s != (.HoverDelay { elapsed_ms: 0u32 }) { return false }
+    if s.tick(200u32, cfg) { return false }
+    if s != (.HoverDelay { elapsed_ms: 200u32 }) || s.is_visible() { return false }
+
+    // Leave during HoverDelay cancels straight to Hidden (no cooldown).
+    s.on_leave(cfg)
+    if s != .Hidden { return false }
+
+    // Pointer down during HoverDelay cancels straight to Hidden.
+    s.on_enter(cfg)
+    let _ = s.tick(100u32, cfg)
+    s.on_pointer_down()
+    if s != .Hidden { return false }
+
+    // Full delay transitions HoverDelay -> Visible.
+    s.on_enter(cfg)
+    if s.tick(449u32, cfg) { return false }
+    if !s.tick(1u32, cfg) { return false }
+    if s != .Visible || !s.is_visible() { return false }
+
+    // Tick while Visible is a no-op.
+    if s.tick(500u32, cfg) { return false }
+    if s != .Visible { return false }
+
+    // Leave while Visible enters warm Cooldown; re-enter during Cooldown opens instantly!
+    s.on_leave(cfg)
+    if s != (.Cooldown { elapsed_ms: 0u32 }) || s.is_visible() { return false }
+    if s.tick(150u32, cfg) { return false }
+    if s != (.Cooldown { elapsed_ms: 150u32 }) { return false }
+    s.on_enter(cfg)
+    if s != .Visible || !s.is_visible() { return false }
+
+    // Cooldown expires back to Hidden; next enter waits full cold delay again.
+    s.on_leave(cfg)
+    if !s.tick(300u32, cfg) { return false }
+    if s != .Hidden { return false }
+    s.on_enter(cfg)
+    if s != (.HoverDelay { elapsed_ms: 0u32 }) { return false }
+
+    // Pointer down while Visible cancels straight to Hidden (skips cooldown).
+    let _ = s.tick(450u32, cfg)
+    if s != .Visible { return false }
+    s.on_pointer_down()
+    if s != .Hidden { return false }
+
+    // Explicit show() and dismiss() helpers.
+    s.show()
+    if s != .Visible || !s.is_visible() { return false }
+    s.dismiss()
+    if s != .Hidden || s.is_visible() { return false }
+
+    // Zero open_delay_ms and zero cooldown_ms transition immediately.
+    let instant = material.tooltip.TooltipConfig { open_delay_ms: 0u32, cooldown_ms: 0u32 }
+    s.on_enter(instant)
+    if s != .Visible { return false }
+    s.on_leave(instant)
+    if s != .Hidden { return false }
+
+    // Saturating u32.MAX tick arithmetic in HoverDelay and Cooldown.
+    let max_cfg = material.tooltip.TooltipConfig { open_delay_ms: std.u32.MAX, cooldown_ms: std.u32.MAX }
+    let s2 = material.tooltip.TooltipState.HoverDelay { elapsed_ms: std.u32.MAX - 10u32 }
+    if !s2.tick(50u32, max_cfg) || s2 != .Visible { return false }
+    let s3 = material.tooltip.TooltipState.Cooldown { elapsed_ms: std.u32.MAX - 3u32 }
+    if !s3.tick(std.u32.MAX, max_cfg) || s3 != .Hidden { return false }
+
+    // RTL placement resolution.
+    if material.tooltip.TooltipPlacement.Above.resolve(false) != .Top { return false }
+    if material.tooltip.TooltipPlacement.Above.resolve(true) != .Top { return false }
+    if material.tooltip.TooltipPlacement.Below.resolve(false) != .Bottom { return false }
+    if material.tooltip.TooltipPlacement.Below.resolve(true) != .Bottom { return false }
+    if material.tooltip.TooltipPlacement.Start.resolve(false) != .Left { return false }
+    if material.tooltip.TooltipPlacement.Start.resolve(true) != .Right { return false }
+    if material.tooltip.TooltipPlacement.End.resolve(false) != .Right { return false }
+    if material.tooltip.TooltipPlacement.End.resolve(true) != .Left { return false }
+
+    true
+}
+
+test "TooltipState full state machine transitions and placement resolution run with zero heap allocations" {
+    assert exercise_state_machine_zero_alloc()
+    let def: material.tooltip.TooltipState = std.Default.default()
+    assert def == .Hidden
+    let def_p: material.tooltip.TooltipPlacement = std.Default.default()
+    assert def_p == .Above
+}
+
+// ---------------------------------------------------------------------------
+// 2. Exact Plain & Rich M3 1.4.0 Token Resolution (Dark & Light, Zero Allocs)
+// ---------------------------------------------------------------------------
+
+test "resolve_plain_tooltip and resolve_rich_tooltip match verbatim M3 1.4.0 tokens in Dark and Light" {
+    let shapes = material.shape.Shapes.baseline()
+    let ty = material.typography.Typography.baseline()
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let before = std.perf.heap_allocs()
+
+        let rp = material.tooltip.resolve_plain_tooltip(sc, shapes, ty)
+        assert rp.bg == sc.inverse_surface
+        assert rp.fg == sc.inverse_on_surface
+        assert rp.shape == shapes.extra_small
+        assert rp.text_style == ty.body_small
+        assert rp.elevation == .Level0
+        assert rp.shadows == material.surface.ShadowPair.none()
+
+        let rr = material.tooltip.resolve_rich_tooltip(sc, shapes, ty)
+        assert rr.bg == sc.surface_container
+        assert rr.subhead_fg == sc.on_surface_variant
+        assert rr.body_fg == sc.on_surface_variant
+        assert rr.action_fg == sc.primary
+        assert rr.shape == shapes.medium
+        assert rr.subhead_style == ty.title_small
+        assert rr.body_style == ty.body_medium
+        assert rr.action_style == ty.label_large
+        assert rr.elevation == .Level2
+        assert rr.shadows == material.surface.Shadow.pair_for_level(.Level2, dark)
+
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Standalone Plain & Rich Tooltips: Tokens, Shadows, Carets, Click-Through
+// ---------------------------------------------------------------------------
+
+struct StandaloneModel {
+    dark: bool = true
+    show_plain: bool = true
+    plain_text: str = "Copy link"
+    plain_caret: bool = false
+    show_rich: bool = false
+    rich_caret: bool = false
+    rich_has_action: bool = true
+    rich_subhead: str = "Rich tooltip"
+    rich_body: str = "Rich tooltips provide extra context for controls."
+    rich_body2: str = "Press the action below to learn more."
+    rich_action: str = "Learn more"
+    min_touch_target: bool = true
+    placement: material.tooltip.TooltipPlacement = .Above
+    press: material.surface.Press = material.surface.Press {}
+    bg_clicks: u64 = 0u64
+    learn_more_hits: u64 = 0u64
+}
+
+priv fn draw_standalone_themed(s: StandaloneModel, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(24.0) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.col("bg_col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let btn_st = v.style(ui.Style { bg: .Some(c.primary_container), color: .Some(c.on_primary_container) })
+            v.button_box("bg_btn", "Background", .Fixed { pt: 160.0 }, .Fixed { pt: 48.0 }, btn_st, .BgClick)
+        }
+        material.tooltip.plain_tooltip(
+            mut v, "ptip", s.show_plain, s.plain_text,
+            material.tooltip.PlainTooltipStyle { placement: s.placement, caret: s.plain_caret, fade: false },
+        )
+        let rich_act: Option<Action> = if s.rich_has_action { .Some(.LearnMore) } else { .None }
+        material.tooltip.press_rich_tooltip(
+            mut v, "rtip", s.show_rich,
+            material.tooltip.RichTooltipContent {
+                subhead: s.rich_subhead.clone()
+                body: s.rich_body.clone()
+                body_line2: s.rich_body2.clone()
+                action_label: if s.rich_has_action { s.rich_action.clone() } else { "" }
+            },
+            material.tooltip.RichTooltipStyle {
+                placement: s.placement
+                caret: s.rich_caret
+                min_touch_target: s.min_touch_target
+                fade: false
+            },
+            s.press, wrap_interact, move rich_act,
+        )
+    }
+}
+
+priv fn draw_standalone(s: StandaloneModel, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_standalone_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_standalone_themed(s, mut v) }
+    }
+}
+
+priv fn on_standalone(mut s: StandaloneModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .BgClick => s.bg_clicks += 1u64
+        .PlainAction => ()
+        .Interact(ev) => {
+            let .Some(act) = s.press.route(move ev) else { return move cmds }
+            if act is .LearnMore { s.learn_more_hits += 1u64 }
+        }
+    }
+    move cmds
+}
+
+test "hidden or empty plain and rich tooltips emit zero nodes" {
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(256, 480.0, 320.0)
+    w.prefer(.Instant)
+
+    let m = StandaloneModel { show_plain: false, show_rich: false }
+    let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_standalone)
+    let base_nodes = w.slab.v.decl.len()
+    assert base_nodes == 3u64
+
+    // Visible plain tooltip with empty text -> still 0 extra nodes.
+    m.show_plain = true
+    m.plain_text = ""
+    w.invalidate()
+    let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_standalone)
+    assert w.slab.v.decl.len() == base_nodes
+
+    // Visible rich tooltip with empty subhead, body, and body_line2 -> still 0 extra nodes.
+    m.show_plain = false
+    m.show_rich = true
+    m.rich_subhead = ""
+    m.rich_body = ""
+    m.rich_body2 = ""
+    w.invalidate()
+    let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_standalone)
+    assert w.slab.v.decl.len() == base_nodes
+}
+
+test "plain_tooltip emits exact M3 tokens, 0 shadow quads, a11y description, and passes click-through in Dark & Light" {
+    let root = ui.key("root")
+    let bg_btn = root.child("bg_col").child("bg_btn")
+    let tip_id = root.child("ptip")
+
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let w = ui.Scene.open<Msg>(256, 480.0, 320.0)
+        w.prefer(.Instant)
+        let sh = if dark { ui.Window.headless(.Dark) } else { ui.Window.headless(.Light) }
+        let m = StandaloneModel { dark, show_plain: true, show_rich: false, plain_text: "OK" }
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_standalone)
+
+        // Exact M3 PlainTooltipTokens: inverse_surface, 4pt ExtraSmall radius, BodySmall 12pt inverse_on_surface,
+        // min_w >= 40, min_h >= 24, max_w <= 200, overlay: true, blocks_input: false, transition: .Inherit.
+        let .Some(tix) = w.slab.shown.find(tip_id) else { assert false; return }
+        let tst = w.slab.shown.style[tix]
+        assert tst.bg == .Some(sc.inverse_surface)
+        assert tst.radius == material.shape.RADIUS_EXTRA_SMALL
+        assert tst.overlay && !tst.blocks_input
+        assert tst.transition == ui.Transition.Inherit
+        let tr = w.slab.shown.presented[tix]
+        assert tr.w >= 40.0 - 0.05 && tr.w <= 200.0 + 0.05
+        assert tr.h >= 24.0 - 0.05
+
+        let lbl_id = tip_id.child("label")
+        let .Some(lix) = w.slab.shown.find(lbl_id) else { assert false; return }
+        let lst = w.slab.shown.style[lix]
+        assert lst.color == .Some(sc.inverse_on_surface)
+        assert approx(lst.font.size_pt, 12.0, 0.01)
+
+        // Accessibility: container carries describe(0u8, text), inner label is decorative.
+        let .Some(tsem) = w.a11y.node(tip_id) else { assert false; return }
+        assert tsem.value_len == 2u32
+        assert w.a11y.node(lbl_id) is .None
+
+        // 0 shadow quads on Plain Tooltip!
+        let (sh_n, _, _, _, _, _) = count_shadow_quads(sh.core.fb.quads.view_of())
+        assert sh_n == 0u64
+
+        // Click-through: picking directly over the Plain Tooltip hits the underlying bg_btn!
+        let cx = tr.x + tr.w * 0.5
+        let cy = tr.y + tr.h * 0.5
+        assert w.pick(.Control, cx, cy) == w.control(bg_btn)
+
+        // Strict layout lint and contrast check pass cleanly!
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 480.0, 320.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+        let cfindings: Vec<ui.LayoutFinding> = []
+        ui.lint_contrast(w, ui.ContrastConfig {}, mut cfindings)
+        assert cfindings.len() == 0u64
+
+        // Long text wraps cleanly within PLAIN_MAX_WIDTH (200 pt) with 0 lint findings.
+        m.plain_text = "Keyboard shortcut: press Command+Shift+S to save a snapshot of all open tabs"
+        w.invalidate()
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_standalone)
+        let .Some(long_r) = rect_of(w.slab.shown, tip_id) else { assert false; return }
+        assert long_r.w <= 200.0 + 0.05 && long_r.h > 32.0
+        let long_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 480.0, 320.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert long_findings.len() == 0u64
+    }
+}
+
+test "rich_tooltip emits exact M3 tokens, 2 Level2 overlay shadow quads, action activation, ripple, and unclipped focus ring" {
+    let root = ui.key("root")
+    let bg_btn = root.child("bg_col").child("bg_btn")
+    let rtip = root.child("rtip")
+    let face_id = material.tooltip.rich_face_id(rtip, false)
+    let body_col = face_id.child("body_col")
+    let act_id = material.tooltip.rich_action_id(rtip, false)
+
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let expected_sh = material.surface.Shadow.pair_for_level(.Level2, dark)
+
+        let w = ui.Scene.open<Msg>(512, 480.0, 320.0)
+        w.prefer(.Instant)
+        let sh = if dark { ui.Window.headless(.Dark) } else { ui.Window.headless(.Light) }
+        let m = StandaloneModel {
+            dark
+            show_plain: false
+            show_rich: true
+            rich_has_action: true
+            min_touch_target: true
+        }
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_standalone)
+
+        // Exact M3 RichTooltipTokens on outer ambient & inner face layers.
+        let .Some(amb_ix) = w.slab.shown.find(rtip) else { assert false; return }
+        let .Some(face_ix) = w.slab.shown.find(face_id) else { assert false; return }
+        let amb_st = w.slab.shown.style[amb_ix]
+        let face_st = w.slab.shown.style[face_ix]
+        assert amb_st.bg is .None && amb_st.overlay && amb_st.blocks_input
+        assert amb_st.radius == material.shape.RADIUS_MEDIUM
+        assert amb_st.transition == ui.Transition.Inherit
+        assert face_st.bg == .Some(sc.surface_container) && face_st.overlay && face_st.blocks_input
+        assert face_st.radius == material.shape.RADIUS_MEDIUM
+        assert face_st.transition == ui.Transition.Inherit
+
+        // Width bounded by RICH_MAX_WIDTH (320 pt).
+        let rr_rect = w.slab.shown.presented[face_ix]
+        assert rr_rect.w <= 320.0 + 0.05 && rr_rect.w >= 40.0 - 0.05
+
+        // Padding: 16 pt horizontal, 12 pt top, 8 pt bottom when action is present.
+        let .Some(sub_ix) = w.slab.shown.find(body_col.child("subhead")) else { assert false; return }
+        let .Some(b1_ix) = w.slab.shown.find(body_col.child("body")) else { assert false; return }
+        let .Some(b2_ix) = w.slab.shown.find(body_col.child("body_line2")) else { assert false; return }
+        let sub_r = w.slab.shown.presented[sub_ix]
+        assert approx(sub_r.x - rr_rect.x, 16.0, 0.5)
+        assert approx(sub_r.y - rr_rect.y, 12.0, 0.5)
+        assert w.slab.shown.style[sub_ix].color == .Some(sc.on_surface_variant)
+        assert approx(w.slab.shown.style[sub_ix].font.size_pt, 14.0, 0.01)
+        assert w.slab.shown.style[sub_ix].font.face == ui.FACE_MEDIUM
+        assert w.slab.shown.style[b1_ix].color == .Some(sc.on_surface_variant)
+        assert approx(w.slab.shown.style[b1_ix].font.size_pt, 14.0, 0.01)
+        assert w.slab.shown.style[b1_ix].font.face == ui.FACE_REGULAR
+        assert w.slab.shown.style[b2_ix].color == .Some(sc.on_surface_variant)
+
+        // Exactly 2 Level2 shadow quads emitted, BOTH on the overlay layer!
+        let (sh_n, sh_ov, amb_b, amb_a, key_b, key_a) = count_shadow_quads(sh.core.fb.quads.view_of())
+        assert sh_n == 2u64
+        assert sh_ov == 2u64
+        assert approx(amb_b, expected_sh.ambient.blur, 0.05)
+        assert approx(amb_a, expected_sh.ambient.alpha, 0.02)
+        assert approx(key_b, expected_sh.key.blur, 0.05)
+        assert approx(key_a, expected_sh.key.alpha, 0.02)
+
+        // Action button: 48 pt hit wrapper around 36 pt visual pill, LabelLarge primary ink, focus_for.
+        let .Some(act_r) = rect_of(w.slab.shown, act_id) else { assert false; return }
+        let pill_id = act_id.child("pill")
+        let .Some(pill_ix) = w.slab.shown.find(pill_id) else { assert false; return }
+        let pill_r = w.slab.shown.presented[pill_ix]
+        assert approx(act_r.h, 48.0, 0.05)
+        assert approx(pill_r.h, 36.0, 0.05)
+        assert approx(rr_rect.bottom() - act_r.bottom(), 8.0, 0.5)
+        assert w.slab.shown.style[pill_ix].focus_for == act_id
+        assert w.slab.shown.style[pill_ix].color == .Some(sc.primary)
+        assert w.slab.shown.style[pill_ix].bg == .Some(sc.primary.with_alpha(0.0))
+
+        // Interactive rich tooltip blocks background clicks behind it AND activates its action button!
+        assert w.pick(.Control, rr_rect.x + 8.0, rr_rect.y + 8.0) is .None
+        assert w.control(bg_btn) is .None
+        let acx = act_r.x + act_r.w * 0.5
+        let acy = act_r.y + act_r.h * 0.5
+        assert w.pick(.Control, acx, acy) == w.control(act_id)
+
+        // Focus ring on Rich Tooltip action button is unclipped in Dark & Light!
+        w.input_with(mut m, .Focus { id: act_id }, draw_standalone, on_standalone)
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_standalone)
+        assert_focus_ring_emitted(sh.core.fb.quads.view_of(), pill_r, 480.0, 320.0)
+
+        // Pointer down + up on action button fires press ripple and activates LearnMore!
+        w.prefer(.Full)
+        w.input_with(mut m, .Down { x: acx, y: acy }, draw_standalone, on_standalone)
+        assert m.press.is_pressed(act_id)
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_standalone)
+        w.input_with(mut m, .Tick { now_ns: 48_000_000u64 }, draw_standalone, on_standalone)
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_standalone)
+        let rip_id = pill_id.child("ripple_wrap").child("ripple")
+        assert w.slab.shown.find(rip_id) is .Some(_)
+
+        w.input_with(mut m, .Up { x: acx, y: acy }, draw_standalone, on_standalone)
+        assert !m.press.is_pressed(act_id)
+        assert m.learn_more_hits == 1u64
+
+        // Dense mode (`min_touch_target: false`): action button height is exact 36 pt.
+        m.min_touch_target = false
+        w.prefer(.Instant)
+        w.invalidate()
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_standalone)
+        let .Some(dense_r) = rect_of(w.slab.shown, act_id) else { assert false; return }
+        assert approx(dense_r.h, 36.0, 0.05)
+
+        // Strict layout lint and WCAG contrast pass on Rich Tooltip in both Dark & Light.
+        let rfindings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 480.0, 320.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert rfindings.len() == 0u64
+        let rcfindings: Vec<ui.LayoutFinding> = []
+        ui.lint_contrast(w, ui.ContrastConfig {}, mut rcfindings)
+        assert rcfindings.len() == 0u64
+
+        // Rich tooltip WITHOUT action: blocks_input == false (click-through) & pad_bottom == 12 pt!
+        m.rich_has_action = false
+        w.invalidate()
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_standalone)
+        let .Some(na_amb_ix) = w.slab.shown.find(rtip) else { assert false; return }
+        let .Some(na_face_ix) = w.slab.shown.find(face_id) else { assert false; return }
+        assert !w.slab.shown.style[na_amb_ix].blocks_input
+        assert !w.slab.shown.style[na_face_ix].blocks_input
+        let na_face_r = w.slab.shown.presented[na_face_ix]
+        let .Some(b2_na_r) = rect_of(w.slab.shown, body_col.child("body_line2")) else { assert false; return }
+        assert approx(na_face_r.bottom() - b2_na_r.bottom(), 12.0, 0.5)
+        assert w.pick(.Control, na_face_r.x + 12.0, na_face_r.y + 12.0) == w.control(bg_btn)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Portable `16 × 8 pt` Caret Canvas Strokes (Zero `v.tris`!)
+// ---------------------------------------------------------------------------
+
+test "caret emits 15 tapered overlay c.line strokes with 0 triangles across all 4 placements for Plain and Rich" {
+    let sh = ui.Window.headless(.Dark)
+    let placements = [
+        material.tooltip.TooltipPlacement.Above,
+        .Below,
+        .Start,
+        .End,
+    ]
+    for p in placements {
+        // Plain caret check
+        let wp = ui.Scene.open<Msg>(256, 480.0, 320.0)
+        wp.prefer(.Instant)
+        let mp = StandaloneModel {
+            show_plain: true
+            show_rich: false
+            plain_caret: true
+            placement: p
+        }
+        let _ = wp.step_with(mp, mut sh, ui.OutlineText {}, draw_standalone)
+
+        // Zero triangles anywhere (Canvas 2D & WebGPU portable!).
+        assert wp.slab.v.decl.tris.len() == 0u64
+        let cid = material.tooltip.caret_id(ui.key("root").child("ptip"))
+        let .Some(cr) = rect_of(wp.slab.shown, cid) else { assert false; return }
+        match p {
+            .Above | .Below => assert approx(cr.w, 16.0, 0.05) && approx(cr.h, 8.0, 0.05)
+            .Start | .End => assert approx(cr.w, 8.0, 0.05) && approx(cr.h, 16.0, 0.05)
+        }
+        assert wp.a11y.node(cid) is .None
+
+        let found_canvas = false
+        let stroke_count: u64 = 0u64
+        for rec in wp.slab.v.decl.canvases {
+            if wp.slab.v.decl.id[rec.node.to_u64()] == cid {
+                found_canvas = true
+                assert rec.overlay
+                stroke_count = (rec.to - rec.from).to_u64()
+                // Verify base stroke (first) spans full 16 pt base and apex stroke (last) tapers to <= 1 pt!
+                let first_s = wp.slab.v.decl.strokes[rec.from.to_u64()]
+                let last_s = wp.slab.v.decl.strokes[(rec.to - 1u32).to_u64()]
+                let fp = std.simd.f32x4.to_array(first_s.ctrl)
+                let lp = std.simd.f32x4.to_array(last_s.ctrl)
+                let fe = std.simd.f32x4.to_array(first_s.end_w)
+                let le = std.simd.f32x4.to_array(last_s.end_w)
+                match p {
+                    .Above => {
+                        assert approx(fe[0u64] - fp[0u64], 16.0, 0.2)
+                        assert (le[0u64] - lp[0u64]) < 1.0 && lp[1u64] > fp[1u64]
+                    }
+                    .Below => {
+                        assert approx(fe[0u64] - fp[0u64], 16.0, 0.2)
+                        assert (le[0u64] - lp[0u64]) < 1.0 && lp[1u64] < fp[1u64]
+                    }
+                    .Start => {
+                        assert approx(fe[1u64] - fp[1u64], 16.0, 0.2)
+                        assert (le[1u64] - lp[1u64]) < 1.0 && lp[0u64] > fp[0u64]
+                    }
+                    .End => {
+                        assert approx(fe[1u64] - fp[1u64], 16.0, 0.2)
+                        assert (le[1u64] - lp[1u64]) < 1.0 && lp[0u64] < fp[0u64]
+                    }
+                }
+            }
+        }
+        assert found_canvas && stroke_count == 15u64
+
+        // Rich caret check
+        let wr = ui.Scene.open<Msg>(256, 480.0, 320.0)
+        wr.prefer(.Instant)
+        let mr = StandaloneModel {
+            show_plain: false
+            show_rich: true
+            rich_caret: true
+            placement: p
+        }
+        let _ = wr.step_with(mr, mut sh, ui.OutlineText {}, draw_standalone)
+        assert wr.slab.v.decl.tris.len() == 0u64
+        let rcid = material.tooltip.caret_id(ui.key("root").child("rtip"))
+        let .Some(rcr) = rect_of(wr.slab.shown, rcid) else { assert false; return }
+        match p {
+            .Above | .Below => assert approx(rcr.w, 16.0, 0.05) && approx(rcr.h, 8.0, 0.05)
+            .Start | .End => assert approx(rcr.w, 8.0, 0.05) && approx(rcr.h, 16.0, 0.05)
+        }
+        let found_rich_canvas = false
+        for rec in wr.slab.v.decl.canvases {
+            if wr.slab.v.decl.id[rec.node.to_u64()] == rcid {
+                found_rich_canvas = true
+                assert rec.overlay
+                assert (rec.to - rec.from).to_u64() == 15u64
+            }
+        }
+        assert found_rich_canvas
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Anchor Wrapper (`tooltip_box`, `plain_tooltip_box`, `rich_tooltip_box`)
+//    & RTL Start/End Placement + Zero Sibling Layout Shift
+// ---------------------------------------------------------------------------
+
+priv fn draw_anchored_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        direction: dir
+    })
+    v.col("root", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Center
+        justify: .Center
+        gap: 24.0
+        style: root_st
+    }) { mut v =>
+        v.row("stage", ui.Box { w: .Hug, h: .Hug, gap: 24.0, align: .Center }) { mut v =>
+            material.tooltip.plain_tooltip_box(
+                mut v, "pbox", s.show_plain, s.plain_text,
+                material.tooltip.TooltipConfig {
+                    placement: s.placement
+                    caret: s.show_caret
+                    anchor_gap: material.tooltip.ANCHOR_GAP
+                },
+            ) { mut v =>
+                let anc_st = v.style(ui.Style { bg: .Some(c.secondary_container) })
+                v.rect("anc", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 36.0 }, style: anc_st })
+            }
+            let sib_st = v.style(ui.Style { bg: .Some(c.tertiary_container) })
+            v.rect("sibling", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 36.0 }, style: sib_st })
+        }
+    }
+}
+
+priv fn draw_anchored(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_anchored_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_anchored_themed(s, mut v) }
+    }
+}
+
+test "tooltip_box positions Above/Below/Start/End with exact 4pt gap, RTL mirroring, fade flags, and zero sibling shift" {
+    let sh = ui.FakeShell {}
+    let stage = ui.key("root").child("stage")
+    let pbox = stage.child("pbox")
+    let anc_id = pbox.child("anchor").child("anc")
+    let sib_id = stage.child("sibling")
+    let tip_layer_id = pbox.child("tip_layer")
+    let tip_id = material.tooltip.tooltip_box_content_id(pbox).child("tip")
+
+    // Hidden baseline: 0 tooltip nodes emitted, record exact anchor & sibling positions.
+    let w0 = ui.Scene.open<Msg>(256, 640.0, 360.0)
+    w0.prefer(.Instant)
+    let _ = w0.step_with(Harness { show_plain: false }, mut sh, ui.OutlineText {}, draw_anchored)
+    let hidden_nodes = w0.slab.v.decl.len()
+    assert w0.slab.v.decl.find(tip_layer_id) is .None
+    let .Some(anc0) = rect_of(w0.slab.shown, anc_id) else { assert false; return }
+    let .Some(sib0) = rect_of(w0.slab.shown, sib_id) else { assert false; return }
+
+    // Empty text with show_plain: true -> still 0 tooltip nodes!
+    let _ = w0.step_with(Harness { show_plain: true, plain_text: "" }, mut sh, ui.OutlineText {}, draw_anchored)
+    assert w0.slab.v.decl.len() == hidden_nodes
+    assert w0.slab.v.decl.find(tip_layer_id) is .None
+
+    // Above (LTR, with caret): tooltip bottom == anchor.y - 4.0, caret below surface, horizontally centered!
+    let wa = ui.Scene.open<Msg>(256, 640.0, 360.0)
+    wa.prefer(.Instant)
+    let _ = wa.step_with(
+        Harness { show_plain: true, show_caret: true, placement: .Above, rtl: false },
+        mut sh, ui.OutlineText {}, draw_anchored,
+    )
+    let .Some(pbox_r) = rect_of(wa.slab.shown, pbox) else { assert false; return }
+    let .Some(anc_a) = rect_of(wa.slab.shown, anc_id) else { assert false; return }
+    let .Some(sib_a) = rect_of(wa.slab.shown, sib_id) else { assert false; return }
+    let .Some(tip_a) = rect_of(wa.slab.shown, tip_id) else { assert false; return }
+    let .Some(surf_a) = rect_of(wa.slab.shown, material.tooltip.plain_surface_id(tip_id, true)) else { assert false; return }
+    let .Some(car_a) = rect_of(wa.slab.shown, material.tooltip.caret_id(tip_id)) else { assert false; return }
+    // Zero sibling layout shift & outer pbox matches anchor size!
+    assert approx(pbox_r.w, 64.0, 0.01) && approx(pbox_r.h, 36.0, 0.01)
+    assert approx(anc_a.x, anc0.x, 0.05) && approx(anc_a.y, anc0.y, 0.05)
+    assert approx(sib_a.x, sib0.x, 0.05) && approx(sib_a.y, sib0.y, 0.05)
+    // Exact 4.0 pt gap above anchor, caret directly below surface pointing down!
+    assert approx(anc_a.y - tip_a.bottom(), 4.0, 0.1)
+    assert approx(car_a.y, surf_a.bottom(), 0.1)
+    assert approx(tip_a.x + tip_a.w * 0.5, anc_a.x + anc_a.w * 0.5, 0.5)
+    // fade_enter, fade_exit, and Transition.Inherit on tip_layer!
+    let .Some(tl_ix) = wa.slab.shown.find(tip_layer_id) else { assert false; return }
+    assert wa.slab.shown.style[tl_ix].fade_enter && wa.slab.shown.style[tl_ix].fade_exit
+    assert wa.slab.shown.style[tl_ix].transition == ui.Transition.Inherit
+
+    // Below (LTR, with caret): tooltip top == anchor.bottom + 4.0, caret above surface!
+    let wb = ui.Scene.open<Msg>(256, 640.0, 360.0)
+    wb.prefer(.Instant)
+    let _ = wb.step_with(
+        Harness { show_plain: true, show_caret: true, placement: .Below, rtl: false },
+        mut sh, ui.OutlineText {}, draw_anchored,
+    )
+    let .Some(anc_b) = rect_of(wb.slab.shown, anc_id) else { assert false; return }
+    let .Some(tip_b) = rect_of(wb.slab.shown, tip_id) else { assert false; return }
+    let .Some(surf_b) = rect_of(wb.slab.shown, material.tooltip.plain_surface_id(tip_id, true)) else { assert false; return }
+    let .Some(car_b) = rect_of(wb.slab.shown, material.tooltip.caret_id(tip_id)) else { assert false; return }
+    assert approx(tip_b.y - anc_b.bottom(), 4.0, 0.1)
+    assert approx(car_b.bottom(), surf_b.y, 0.1)
+    assert approx(tip_b.x + tip_b.w * 0.5, anc_b.x + anc_b.w * 0.5, 0.5)
+
+    // LTR Start -> LEFT of anchor (`tip.right == anc.x - 4.0`, caret on right side of surface)!
+    let ws_ltr = ui.Scene.open<Msg>(256, 640.0, 360.0)
+    ws_ltr.prefer(.Instant)
+    let _ = ws_ltr.step_with(
+        Harness { show_plain: true, show_caret: true, placement: .Start, rtl: false },
+        mut sh, ui.OutlineText {}, draw_anchored,
+    )
+    let .Some(anc_sl) = rect_of(ws_ltr.slab.shown, anc_id) else { assert false; return }
+    let .Some(tip_sl) = rect_of(ws_ltr.slab.shown, tip_id) else { assert false; return }
+    let .Some(surf_sl) = rect_of(ws_ltr.slab.shown, material.tooltip.plain_surface_id(tip_id, true)) else { assert false; return }
+    let .Some(car_sl) = rect_of(ws_ltr.slab.shown, material.tooltip.caret_id(tip_id)) else { assert false; return }
+    assert approx(anc_sl.x - tip_sl.right(), 4.0, 0.1)
+    assert approx(car_sl.x, surf_sl.right(), 0.1)
+    assert approx(tip_sl.y + tip_sl.h * 0.5, anc_sl.y + anc_sl.h * 0.5, 0.5)
+
+    // RTL Start -> RIGHT of anchor (`tip.x == anc.right + 4.0`, caret on left side of surface)!
+    let ws_rtl = ui.Scene.open<Msg>(256, 640.0, 360.0)
+    ws_rtl.prefer(.Instant)
+    let _ = ws_rtl.step_with(
+        Harness { show_plain: true, show_caret: true, placement: .Start, rtl: true },
+        mut sh, ui.OutlineText {}, draw_anchored,
+    )
+    let .Some(anc_sr) = rect_of(ws_rtl.slab.shown, anc_id) else { assert false; return }
+    let .Some(tip_sr) = rect_of(ws_rtl.slab.shown, tip_id) else { assert false; return }
+    let .Some(surf_sr) = rect_of(ws_rtl.slab.shown, material.tooltip.plain_surface_id(tip_id, true)) else { assert false; return }
+    let .Some(car_sr) = rect_of(ws_rtl.slab.shown, material.tooltip.caret_id(tip_id)) else { assert false; return }
+    assert approx(tip_sr.x - anc_sr.right(), 4.0, 0.1)
+    assert approx(car_sr.right(), surf_sr.x, 0.1)
+    assert approx(tip_sr.y + tip_sr.h * 0.5, anc_sr.y + anc_sr.h * 0.5, 0.5)
+
+    // LTR End -> RIGHT of anchor (`tip.x == anc.right + 4.0`)!
+    let we_ltr = ui.Scene.open<Msg>(256, 640.0, 360.0)
+    we_ltr.prefer(.Instant)
+    let _ = we_ltr.step_with(
+        Harness { show_plain: true, show_caret: true, placement: .End, rtl: false },
+        mut sh, ui.OutlineText {}, draw_anchored,
+    )
+    let .Some(anc_el) = rect_of(we_ltr.slab.shown, anc_id) else { assert false; return }
+    let .Some(tip_el) = rect_of(we_ltr.slab.shown, tip_id) else { assert false; return }
+    assert approx(tip_el.x - anc_el.right(), 4.0, 0.1)
+
+    // RTL End -> LEFT of anchor (`tip.right == anc.x - 4.0`, caret on right side of surface)!
+    let we_rtl = ui.Scene.open<Msg>(256, 640.0, 360.0)
+    we_rtl.prefer(.Instant)
+    let _ = we_rtl.step_with(
+        Harness { show_plain: true, show_caret: true, placement: .End, rtl: true },
+        mut sh, ui.OutlineText {}, draw_anchored,
+    )
+    let .Some(anc_er) = rect_of(we_rtl.slab.shown, anc_id) else { assert false; return }
+    let .Some(tip_er) = rect_of(we_rtl.slab.shown, tip_id) else { assert false; return }
+    let .Some(surf_er) = rect_of(we_rtl.slab.shown, material.tooltip.plain_surface_id(tip_id, true)) else { assert false; return }
+    let .Some(car_er) = rect_of(we_rtl.slab.shown, material.tooltip.caret_id(tip_id)) else { assert false; return }
+    assert approx(anc_er.x - tip_er.right(), 4.0, 0.1)
+    assert approx(car_er.x, surf_er.right(), 0.1)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Stateless `rich_tooltip` + `rich_tooltip_box` Smoke Test
+// ---------------------------------------------------------------------------
+
+priv fn draw_rich_box_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: root_st }) { mut v =>
+        material.tooltip.rich_tooltip_box(
+            mut v, "rbox", s.show_rich,
+            material.tooltip.RichTooltipContent {
+                subhead: "Sync status"
+                body: "All files are synced to the cloud."
+                action_label: "Details"
+            },
+            material.tooltip.RichTooltipStyle { placement: .Below, caret: true },
+            material.tooltip.ANCHOR_GAP,
+            .Some(.PlainAction),
+        ) { mut v =>
+            let anc_st = v.style(ui.Style { bg: .Some(c.secondary_container) })
+            v.rect("anc", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, style: anc_st })
+        }
+    }
+}
+
+priv fn draw_rich_box(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } { draw_rich_box_themed(s, mut v) }
+}
+
+test "rich_tooltip_box anchors below with caret and activates stateless action" {
+    let s = Harness { show_rich: true }
+    let w = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rich_box)
+
+    let rbox = ui.key("root").child("rbox")
+    let anc_id = rbox.child("anchor").child("anc")
+    let tip_id = material.tooltip.tooltip_box_content_id(rbox).child("tip")
+    let act_id = material.tooltip.rich_action_id(tip_id, true)
+
+    let .Some(anc_r) = rect_of(w.slab.shown, anc_id) else { assert false; return }
+    let .Some(tip_r) = rect_of(w.slab.shown, tip_id) else { assert false; return }
+    assert approx(tip_r.y - anc_r.bottom(), 4.0, 0.1)
+
+    w.input_with(mut s, .Activate { id: act_id }, draw_rich_box, on_harness)
+    assert s.plain_actions == 1u64
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 640.0, 400.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 7. Warm-Frame Zero Heap Allocations (Plain, Rich, Carets, Box & Ripple)
+// ---------------------------------------------------------------------------
+
+priv fn draw_warm_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(24.0) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 24.0, align: .Center, justify: .Center, style: root_st }) { mut v =>
+        material.tooltip.plain_tooltip_box(
+            mut v, "pbox", s.show_plain, s.plain_text,
+            material.tooltip.TooltipConfig { placement: .Above, caret: true },
+        ) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(c.primary_container) })
+            v.rect("anc", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 36.0 }, style: st })
+        }
+        material.tooltip.press_rich_tooltip_box(
+            mut v, "rbox", s.show_rich,
+            material.tooltip.RichTooltipContent {
+                subhead: "Rich tooltip"
+                body: "Zero allocation warm frame test."
+                body_line2: "Second supporting line."
+                action_label: "Learn more"
+            },
+            material.tooltip.RichTooltipStyle { placement: .Below, caret: true, min_touch_target: true },
+            material.tooltip.ANCHOR_GAP,
+            s.press, wrap_interact, .Some(.LearnMore),
+        ) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(c.secondary_container) })
+            v.rect("anc", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 36.0 }, style: st })
+        }
+    }
+}
+
+priv fn draw_warm(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } { draw_warm_themed(s, mut v) }
+}
+
+test "warm-frame Plain & Rich tooltips with carets, anchor boxes, and active ripple allocate zero heap memory" {
+    let s = Harness { show_plain: true, show_rich: true }
+    let w = ui.Scene.open<Msg>(512, 640.0, 480.0)
+    let sh = ui.Window.headless(.Dark)
+
+    // Warm up high-water marks across visible, hidden, and active press ripple states.
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_warm)
+    s.show_plain = false
+    s.show_rich = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_warm)
+    s.show_plain = true
+    s.show_rich = true
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_warm)
+    let rtip = material.tooltip.tooltip_box_content_id(ui.key("root").child("rbox")).child("tip")
+    let act_id = material.tooltip.rich_action_id(rtip, true)
+    let .Some(act_r) = rect_of(w.slab.shown, act_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: act_r.x + act_r.w * 0.5, y: act_r.y + act_r.h * 0.5 }, draw_warm, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_warm)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_warm, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_warm)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        s.show_plain = (i & 1u64) == 1u64
+        w.invalidate()
+        w.input_with(mut s, .Tick { now_ns: 32_000_000u64 + i * 16_000_000u64 }, draw_warm, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_warm)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}
+
+priv fn draw_direct_box(visible: bool, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface) })
+        v.col("root", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: root_st }) { mut v =>
+            material.tooltip.tooltip_box(
+                mut v, "dbox", visible, .Above, -5.0,
+                |mut v| {
+                    material.tooltip.plain_tooltip(
+                        mut v, "tip", true, "Sanitized gap & max_w",
+                        material.tooltip.PlainTooltipStyle { max_w: 0.0 / 0.0, fade: false },
+                    )
+                },
+            ) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(c.primary_container) })
+                v.rect("anc", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 32.0 }, style: st })
+            }
+        }
+    }
+}
+
+test "direct tooltip_box sanitizes negative anchor_gap and non-finite max_w cleanly" {
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(256, 480.0, 320.0)
+    w.prefer(.Instant)
+
+    let _ = w.step_with(false, mut sh, ui.OutlineText {}, draw_direct_box)
+    let dbox = ui.key("root").child("dbox")
+    assert w.slab.v.decl.find(dbox.child("tip_layer")) is .None
+
+    w.invalidate()
+    let _ = w.step_with(true, mut sh, ui.OutlineText {}, draw_direct_box)
+    let .Some(anc_r) = rect_of(w.slab.shown, dbox.child("anchor").child("anc")) else { assert false; return }
+    let .Some(tip_r) = rect_of(w.slab.shown, material.tooltip.tooltip_box_content_id(dbox).child("tip")) else { assert false; return }
+    // Negative anchor_gap falls back to ANCHOR_GAP (4.0 pt); NaN max_w falls back to PLAIN_MAX_WIDTH (200.0 pt).
+    assert approx(anc_r.y - tip_r.bottom(), 4.0, 0.1)
+    assert tip_r.w >= 40.0 - 0.05 && tip_r.w <= 200.0 + 0.05
+}
+
+// ---------------------------------------------------------------------------
+// 8. 320x728 & 680x250 Viewport Containment + TooltipAlign Start/End (LTR/RTL)
+// ---------------------------------------------------------------------------
+
+struct ContainmentModel {
+    dark: bool = true
+    rtl: bool = false
+    placement: material.tooltip.TooltipPlacement = .Above
+    align: material.tooltip.TooltipAlign = .Start
+    pad_top: f32 = 200.0
+    pad_x: f32 = 16.0
+    max_w: f32 = 320.0
+    press: material.surface.Press = material.surface.Press {}
+    hits: u64 = 0u64
+}
+
+priv fn draw_containment_themed(s: ContainmentModel, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        pad: ui.Insets { left: s.pad_x, top: s.pad_top, right: s.pad_x, bottom: 16.0 }
+        direction: dir
+    })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, align: .Start, gap: 16.0, style: root_st }) { mut v =>
+        material.tooltip.press_rich_tooltip_box(
+            mut v, "rbox", true,
+            material.tooltip.RichTooltipContent {
+                subhead: "Rich Tooltip"
+                body: "Level 2 shadow, caret & action clamped cleanly to viewport width."
+                action_label: "Learn more"
+            },
+            material.tooltip.RichTooltipStyle {
+                placement: s.placement
+                align: s.align
+                caret: true
+                max_w: s.max_w
+                min_touch_target: true
+            },
+            material.tooltip.ANCHOR_GAP,
+            s.press, wrap_interact, .Some(.LearnMore),
+        ) { mut v =>
+            let anc_st = v.style(ui.Style { bg: .Some(c.primary_container), color: .Some(c.on_primary_container) })
+            v.rect("anc", ui.Box { w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 40.0 }, style: anc_st })
+        }
+    }
+}
+
+priv fn draw_containment(s: ContainmentModel, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_containment_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_containment_themed(s, mut v) }
+    }
+}
+
+priv fn on_containment(mut s: ContainmentModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Interact(ev) => {
+            let .Some(act) = s.press.route(move ev) else { return move cmds }
+            if act is .LearnMore { s.hits += 1u64 }
+        }
+        _ => ()
+    }
+    move cmds
+}
+
+test "320x728 and 680x250 containment with TooltipAlign.Start keeps surface and Learn more fully in viewport across Dark/Light & LTR/RTL with 0 warm allocs" {
+    let rbox = ui.key("root").child("rbox")
+    let anc_id = rbox.child("anchor").child("anc")
+    let tip_id = material.tooltip.tooltip_box_content_id(rbox).child("tip")
+    let surf_id = material.tooltip.rich_surface_id(tip_id, true)
+    let face_id = material.tooltip.rich_face_id(tip_id, true)
+    let act_id = material.tooltip.rich_action_id(tip_id, true)
+
+    // 1) 320x728 narrow viewport (Dark & Light, LTR & RTL): anchor flush near start edge (`pad_x = 16.0`),
+    //    default `max_w = 320.0` clamps to `288.0`, flush with anchor start edge with ZERO left/right overhang!
+    for dark in [true, false] {
+        for rtl in [false, true] {
+            let w = ui.Scene.open<Msg>(512, 320.0, 728.0)
+            w.prefer(.Instant)
+            let sh = if dark { ui.Window.headless(.Dark) } else { ui.Window.headless(.Light) }
+            let m = ContainmentModel { dark, rtl, placement: .Above, align: .Start, pad_top: 260.0, pad_x: 16.0, max_w: 320.0 }
+            let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_containment)
+
+            let .Some(anc_r) = rect_of(w.slab.shown, anc_id) else { assert false; return }
+            let .Some(tip_r) = rect_of(w.slab.shown, tip_id) else { assert false; return }
+            let .Some(surf_r) = rect_of(w.slab.shown, surf_id) else { assert false; return }
+            let .Some(act_r) = rect_of(w.slab.shown, act_id) else { assert false; return }
+
+            // Clamped width <= 288 pt (vp.w - 32.0), strictly inside [0, 320] x [0, 728]!
+            assert surf_r.w <= 288.0 + 0.05
+            assert tip_r.x >= -0.05 && tip_r.right() <= 320.05
+            assert tip_r.y >= -0.05 && tip_r.bottom() <= 728.05
+            assert act_r.x >= -0.05 && act_r.right() <= 320.05
+            assert act_r.y >= -0.05 && act_r.bottom() <= 728.05
+
+            // Exact flush alignment to anchor's start edge (left in LTR, right in RTL)!
+            if rtl {
+                assert approx(tip_r.right(), anc_r.right(), 0.2)
+                let .Some(sub_ix) = w.slab.shown.find(face_id.child("body_col").child("subhead")) else { assert false; return }
+                assert w.slab.shown.style[sub_ix].text_align == .Some(.Right)
+            } else {
+                assert approx(tip_r.x, anc_r.x, 0.2)
+            }
+
+            // Learn more button is hit-testable and activates cleanly!
+            let acx = act_r.x + act_r.w * 0.5
+            let acy = act_r.y + act_r.h * 0.5
+            assert w.pick(.Control, acx, acy) == w.control(act_id)
+            w.input_with(mut m, .Activate { id: act_id }, draw_containment, on_containment)
+            assert m.hits == 1u64
+
+            // Strict layout lint passes with 0 findings!
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 320.0, 728.0)
+                theme: if dark { .Dark } else { .Light }
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+        }
+    }
+
+    // 2) 680x250 short viewport (Dark & Light): Rich Tooltip Above anchor fits 100% inside [0, 680] x [0, 250]
+    //    with Learn more fully reachable and 0 warm-frame heap allocations!
+    for dark in [true, false] {
+        let w = ui.Scene.open<Msg>(512, 680.0, 250.0)
+        w.prefer(.Instant)
+        let sh = if dark { ui.Window.headless(.Dark) } else { ui.Window.headless(.Light) }
+        let m = ContainmentModel { dark, rtl: false, placement: .Above, align: .Start, pad_top: 190.0, pad_x: 16.0, max_w: 280.0 }
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_containment)
+
+        let .Some(tip_r) = rect_of(w.slab.shown, tip_id) else { assert false; return }
+        let .Some(act_r) = rect_of(w.slab.shown, act_id) else { assert false; return }
+        assert tip_r.x >= -0.05 && tip_r.right() <= 680.05
+        assert tip_r.y >= -0.05 && tip_r.bottom() <= 250.05
+        assert act_r.x >= -0.05 && act_r.right() <= 680.05
+        assert act_r.y >= -0.05 && act_r.bottom() <= 250.05
+        assert w.pick(.Control, act_r.x + act_r.w * 0.5, act_r.y + act_r.h * 0.5) == w.control(act_id)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 680.0, 250.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        // Warm-frame zero heap allocation check (warm both curr & prev slab buffers first).
+        w.invalidate()
+        w.input_with(mut m, .Tick { now_ns: 16_000_000u64 }, draw_containment, on_containment)
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_containment)
+        let before = std.perf.heap_allocs()
+        for i in 2u64..=10u64 {
+            w.invalidate()
+            w.input_with(mut m, .Tick { now_ns: i * 16_000_000u64 }, draw_containment, on_containment)
+            let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_containment)
+        }
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 9. Collision-Aware Viewport-Clamped Root Tooltip Overlays (680x250, 320x728, 717x730)
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn exercise_overlay_bounds_zero_alloc() -> bool {
+    let safe_680 = ui.Insets { left: 92.0, top: 68.0, right: 12.0, bottom: 8.0 }
+
+    // 1) Plain tooltip at anchor_y = 64.0 (bottom edge 84 > safe.top 68): .Above collides -> flips to .Below with caret!
+    let b_partial = material.tooltip.resolve_tooltip_overlay_bounds(
+        140.0, 64.0, 20.0, 120.0, 32.0, safe_680, 680.0, 250.0, .Above, true,
+    )
+    if !b_partial.visible || b_partial.side != .Bottom || !b_partial.show_caret { return false }
+    if b_partial.y < 68.0 || b_partial.y + 32.0 > 242.0 { return false }
+    if b_partial.x < 92.0 || b_partial.x + b_partial.max_w > 668.0 { return false }
+
+    // 2) Trigger scrolled offscreen above top bar (anchor_y = 39.0 -> bottom 59 <= safe.top 68): visible = false!
+    let b_off_top = material.tooltip.resolve_tooltip_overlay_bounds(
+        140.0, 39.0, 20.0, 120.0, 32.0, safe_680, 680.0, 250.0, .Above, true,
+    )
+    if b_off_top.visible { return false }
+
+    // 3) Negative scrolled trigger (anchor_y = -200.0, has_anchor = true): visible = false (NEVER keyboard-centered)!
+    let b_neg = material.tooltip.resolve_tooltip_overlay_bounds(
+        140.0, -200.0, 20.0, 120.0, 32.0, safe_680, 680.0, 250.0, .Above, true,
+    )
+    if b_neg.visible { return false }
+
+    // 4) Rich tooltip (148 pt tall) at anchor_y = 92.0 on 680x250: neither Above nor Below fits -> clamps + hides caret!
+    let b_clamp = material.tooltip.resolve_tooltip_overlay_bounds(
+        140.0, 92.0, 20.0, 280.0, 148.0, safe_680, 680.0, 250.0, .Above, true,
+    )
+    if !b_clamp.visible || b_clamp.show_caret { return false }
+    if b_clamp.y < 68.0 || b_clamp.y + 148.0 > 242.0 { return false }
+    if b_clamp.x < 92.0 || b_clamp.x + b_clamp.max_w > 668.0 { return false }
+
+    // 5) Preferred .Below colliding with bottom edge -> flips to .Above!
+    let b_up = material.tooltip.resolve_tooltip_overlay_bounds(
+        200.0, 220.0, 20.0, 120.0, 32.0, safe_680, 680.0, 250.0, .Below, true,
+    )
+    if !b_up.visible || b_up.side != .Top || !b_up.show_caret { return false }
+    if b_up.y < 68.0 || b_up.y + 32.0 > 242.0 { return false }
+
+    // 6) Keyboard activation without trigger coords (has_anchor = false) -> centered inside safe box, no caret!
+    let b_kbd = material.tooltip.resolve_tooltip_overlay_bounds(
+        -1.0, -1.0, 20.0, 200.0, 120.0, safe_680, 680.0, 250.0, .Above, false,
+    )
+    if !b_kbd.visible || b_kbd.show_caret { return false }
+    if b_kbd.x < 92.0 || b_kbd.x + b_kbd.max_w > 668.0 { return false }
+    if b_kbd.y < 68.0 || b_kbd.y + 120.0 > 242.0 { return false }
+
+    // TooltipAnchor.at sets has_anchor = true cleanly with zero allocs.
+    let a = material.tooltip.TooltipAnchor.at(140.0, -200.0, 20.0, safe_680)
+    if !a.has_anchor || a.y != -200.0 { return false }
+
+    true
+}
+
+test "resolve_tooltip_overlay_bounds flips, clamps, suppresses offscreen triggers, and handles keyboard centering with zero heap allocations" {
+    assert exercise_overlay_bounds_zero_alloc()
+}
+
+struct RootOverlayModel {
+    dark: bool = true
+    show_plain: bool = false
+    show_rich: bool = true
+    has_anchor: bool = true
+    anchor_x: f32 = 140.0
+    anchor_y: f32 = 92.0
+    safe: ui.Insets = ui.Insets { left: 92.0, top: 64.0, right: 12.0, bottom: 8.0 }
+    press: material.surface.Press = material.surface.Press {}
+    bg_clicks: u64 = 0u64
+    learn_hits: u64 = 0u64
+    dismisses: u64 = 0u64
+    plain_dismisses: u64 = 0u64
+}
+
+priv fn draw_root_overlay_themed(s: RootOverlayModel, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } }) { mut v =>
+            let btn_st = v.style(ui.Style { bg: .Some(c.primary_container), color: .Some(c.on_primary_container) })
+            v.button_box("outside_btn", "Outside", .Fixed { pt: 72.0 }, .Fixed { pt: 40.0 }, btn_st, .BgClick)
+        }
+        let anc = material.tooltip.TooltipAnchor {
+            x: s.anchor_x
+            y: s.anchor_y
+            half_h: 20.0
+            safe: s.safe
+            has_anchor: s.has_anchor
+        }
+        material.tooltip.plain_tooltip_overlay(
+            mut v, "plain_ov", s.show_plain, "Save changes",
+            anc,
+            material.tooltip.PlainTooltipStyle { placement: .Above, caret: true, fade: false },
+            .Some(.PlainAction),
+        )
+        material.tooltip.press_rich_tooltip_overlay(
+            mut v, "rich_ov", s.show_rich,
+            material.tooltip.RichTooltipContent {
+                subhead: "M3E Rich Tooltip"
+                body: "Level 2 shadow, caret & action."
+                action_label: "Learn more"
+            },
+            anc,
+            material.tooltip.RichTooltipStyle { placement: .Above, caret: true, max_w: 280.0, min_touch_target: true, fade: false },
+            s.press, wrap_interact, .Some(.LearnMore), .Some(.Dismiss),
+        )
+    }
+}
+
+priv fn draw_root_overlay(s: RootOverlayModel, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_root_overlay_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_root_overlay_themed(s, mut v) }
+    }
+}
+
+priv fn on_root_overlay(mut s: RootOverlayModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .BgClick => s.bg_clicks += 1u64
+        .PlainAction => {
+            s.show_plain = false
+            s.plain_dismisses += 1u64
+        }
+        .Interact(ev) => {
+            let .Some(act) = s.press.route(move ev) else { return move cmds }
+            match act {
+                .LearnMore => s.learn_hits += 1u64
+                .Dismiss => {
+                    s.show_rich = false
+                    s.dismisses += 1u64
+                }
+            }
+        }
+    }
+    move cmds
+}
+
+test "root tooltip overlays stay strictly inside safe box on 680x250, suppress offscreen anchors, dismiss Plain on Escape, and allocate 0 warm heap" {
+    let root = ui.key("root")
+    let outside_btn = root.child("page").child("outside_btn")
+    let plain_ov = root.child("plain_ov")
+    let rich_ov = root.child("rich_ov")
+    let plain_tip = material.tooltip.overlay_tip_id(plain_ov)
+    let rich_tip = material.tooltip.overlay_tip_id(rich_ov)
+    let rich_act = material.tooltip.overlay_rich_action_id(rich_ov)
+
+    // Hidden overlays emit 0 overlay nodes.
+    {
+        let sh = ui.FakeShell {}
+        let w0 = ui.Scene.open<Msg>(256, 680.0, 250.0)
+        w0.prefer(.Instant)
+        let _ = w0.step_with(RootOverlayModel { show_plain: false, show_rich: false }, mut sh, ui.OutlineText {}, draw_root_overlay)
+        assert w0.slab.v.decl.find(plain_ov) is .None
+        assert w0.slab.v.decl.find(rich_ov) is .None
+    }
+
+    // 1) Offscreen suppression (anchor_y = 39.0 with safe.top = 68.0 AND anchor_y = -200.0) -> 0 overlay nodes!
+    //    Keyboard unanchored (has_anchor = false) -> centered cleanly inside safe box!
+    let safe_68 = ui.Insets { left: 92.0, top: 68.0, right: 12.0, bottom: 8.0 }
+    for dark in [true, false] {
+        let sh = if dark { ui.Window.headless(.Dark) } else { ui.Window.headless(.Light) }
+        for off_y in [39.0f32, -200.0] {
+            let w_off = ui.Scene.open<Msg>(256, 680.0, 250.0)
+            w_off.prefer(.Instant)
+            let m_off = RootOverlayModel {
+                dark, show_plain: true, show_rich: true, has_anchor: true,
+                anchor_x: 160.0, anchor_y: off_y, safe: safe_68,
+            }
+            let _ = w_off.step_with(m_off, mut sh, ui.OutlineText {}, draw_root_overlay)
+            assert w_off.slab.v.decl.find(plain_ov) is .None
+            assert w_off.slab.v.decl.find(rich_ov) is .None
+        }
+
+        // Partially-tucked trigger (anchor_y = 64.0, bottom 84 > safe.top 68): Plain flips Below with upward caret, Escape dismisses!
+        let w_part = ui.Scene.open<Msg>(256, 680.0, 250.0)
+        w_part.prefer(.Instant)
+        let m_part = RootOverlayModel {
+            dark, show_plain: true, show_rich: false, has_anchor: true,
+            anchor_x: 160.0, anchor_y: 64.0, safe: safe_68,
+        }
+        let _ = w_part.step_with(m_part, mut sh, ui.OutlineText {}, draw_root_overlay)
+        let .Some(pt_r) = rect_of(w_part.slab.shown, plain_tip) else { assert false; return }
+        assert pt_r.y >= safe_68.top - 0.05 && pt_r.bottom() <= 250.0 - safe_68.bottom + 0.05
+        assert w_part.slab.v.decl.find(plain_tip.child("caret_pos").child("caret")) is .Some(_)
+        w_part.input_with(mut m_part, .Key { key: .Escape }, draw_root_overlay, on_root_overlay)
+        let _ = w_part.step_with(m_part, mut sh, ui.OutlineText {}, draw_root_overlay)
+        assert !m_part.show_plain && m_part.plain_dismisses == 1u64
+        assert w_part.slab.v.decl.find(plain_ov) is .None
+
+        // Unanchored keyboard mode (has_anchor = false): centers cleanly inside safe box with no caret.
+        let w_kbd = ui.Scene.open<Msg>(256, 680.0, 250.0)
+        w_kbd.prefer(.Instant)
+        let m_kbd = RootOverlayModel {
+            dark, show_plain: true, show_rich: false, has_anchor: false,
+            anchor_x: -1.0, anchor_y: -1.0, safe: safe_68,
+        }
+        let _ = w_kbd.step_with(m_kbd, mut sh, ui.OutlineText {}, draw_root_overlay)
+        let .Some(kbd_r) = rect_of(w_kbd.slab.shown, plain_tip) else { assert false; return }
+        assert kbd_r.x >= safe_68.left - 0.05 && kbd_r.right() <= 680.0 - safe_68.right + 0.05
+        assert kbd_r.y >= safe_68.top - 0.05 && kbd_r.bottom() <= 250.0 - safe_68.bottom + 0.05
+        assert w_kbd.slab.v.decl.find(plain_tip.child("caret_pos")) is .None
+    }
+
+    // 2) 680x250 scrolled 547px (anchor_y=92) & 572px (anchor_y=70) with safe.top = 64.0 (Dark & Light).
+    let safe_680 = ui.Insets { left: 92.0, top: 64.0, right: 12.0, bottom: 8.0 }
+    for dark in [true, false] {
+        for ay in [92.0f32, 70.0] {
+            let w = ui.Scene.open<Msg>(512, 680.0, 250.0)
+            w.prefer(.Instant)
+            let sh = if dark { ui.Window.headless(.Dark) } else { ui.Window.headless(.Light) }
+            let m = RootOverlayModel {
+                dark, show_plain: false, show_rich: true, has_anchor: true,
+                anchor_x: 160.0, anchor_y: ay, safe: safe_680,
+            }
+            let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_root_overlay)
+
+            let .Some(rt) = rect_of(w.slab.shown, rich_tip) else { assert false; return }
+            let .Some(ra) = rect_of(w.slab.shown, rich_act) else { assert false; return }
+            assert rt.x >= safe_680.left - 0.05 && rt.right() <= 680.0 - safe_680.right + 0.05
+            assert rt.y >= safe_680.top - 0.05 && rt.bottom() <= 250.0 - safe_680.bottom + 0.05
+            assert approx(ra.h, 48.0, 0.05)
+            assert ra.x >= safe_680.left - 0.05 && ra.right() <= 680.0 - safe_680.right + 0.05
+            assert ra.y >= safe_680.top - 0.05 && ra.bottom() <= 250.0 - safe_680.bottom + 0.05
+
+            let .Some(ob) = rect_of(w.slab.shown, outside_btn) else { assert false; return }
+            assert w.pick(.Control, ob.x + 12.0, ob.y + 12.0) == w.control(outside_btn)
+            let acx = ra.x + ra.w * 0.5
+            let acy = ra.y + ra.h * 0.5
+            assert w.pick(.Control, acx, acy) == w.control(rich_act)
+            w.input_with(mut m, .Down { x: acx, y: acy }, draw_root_overlay, on_root_overlay)
+            w.input_with(mut m, .Up { x: acx, y: acy }, draw_root_overlay, on_root_overlay)
+            assert m.learn_hits == 1u64
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 680.0, 250.0)
+                theme: if dark { .Dark } else { .Light }
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            w.input_with(mut m, .Key { key: .Escape }, draw_root_overlay, on_root_overlay)
+            let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_root_overlay)
+            assert !m.show_rich && m.dismisses == 1u64
+            assert w.slab.v.decl.find(rich_ov) is .None
+        }
+    }
+
+    // 3) 320x728 and 717x730 (Dark & Light) + warm-frame zero heap allocation check.
+    let vps: [(f32, f32, f32, f32, f32); 2] = [(320.0, 728.0, 12.0, 64.0, 88.0), (717.0, 730.0, 92.0, 64.0, 12.0)]
+    for vp in vps {
+        let (vw, vh, s_left, s_top, s_bot) = vp
+        let safe = ui.Insets { left: s_left, top: s_top, right: 12.0, bottom: s_bot }
+        for dark in [true, false] {
+            let w = ui.Scene.open<Msg>(512, vw, vh)
+            w.prefer(.Instant)
+            let sh = if dark { ui.Window.headless(.Dark) } else { ui.Window.headless(.Light) }
+            let m = RootOverlayModel {
+                dark, show_plain: true, show_rich: true, has_anchor: true,
+                anchor_x: s_left + 40.0, anchor_y: 260.0, safe,
+            }
+            let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_root_overlay)
+
+            let .Some(rt) = rect_of(w.slab.shown, rich_tip) else { assert false; return }
+            let .Some(ra) = rect_of(w.slab.shown, rich_act) else { assert false; return }
+            let .Some(pt) = rect_of(w.slab.shown, plain_tip) else { assert false; return }
+            assert rt.x >= s_left - 0.05 && rt.right() <= vw - 12.0 + 0.05
+            assert rt.y >= s_top - 0.05 && rt.bottom() <= vh - s_bot + 0.05
+            assert pt.x >= s_left - 0.05 && pt.right() <= vw - 12.0 + 0.05
+            assert pt.y >= s_top - 0.05 && pt.bottom() <= vh - s_bot + 0.05
+            assert ra.x >= s_left - 0.05 && ra.right() <= vw - 12.0 + 0.05
+            assert ra.y >= s_top - 0.05 && ra.bottom() <= vh - s_bot + 0.05
+            assert w.pick(.Control, ra.x + ra.w * 0.5, ra.y + ra.h * 0.5) == w.control(rich_act)
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, vw, vh)
+                theme: if dark { .Dark } else { .Light }
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            w.invalidate()
+            w.input_with(mut m, .Tick { now_ns: 16_000_000u64 }, draw_root_overlay, on_root_overlay)
+            let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_root_overlay)
+            let before = std.perf.heap_allocs()
+            for i in 2u64..=10u64 {
+                w.invalidate()
+                w.input_with(mut m, .Tick { now_ns: i * 16_000_000u64 }, draw_root_overlay, on_root_overlay)
+                let _ = w.step_with(m, mut sh, ui.OutlineText {}, draw_root_overlay)
+            }
+            let after = std.perf.heap_allocs()
+            assert after == before
+        }
+    }
+}

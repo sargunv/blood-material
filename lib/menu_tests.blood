@@ -1,0 +1,1441 @@
+namespace material.menu_tests
+
+@derive(Copy, Eq)
+enum Msg {
+    Direct(material.menu.MenuEvent)
+    Interact(material.surface.PressAction<material.menu.MenuEvent>)
+    OpenMenu
+    BgTap
+}
+
+fn wrap_direct(ev: material.menu.MenuEvent) -> Msg {
+    .Direct(ev)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<material.menu.MenuEvent>) -> Msg {
+    .Interact(move act)
+}
+
+struct Harness {
+    dark: bool = true
+    variant: material.menu.MenuVariant = .ExpressiveStandard
+    placement: material.menu.MenuPlacement = .TopStart
+    overlay: bool = true
+    pressable: bool = true
+    min_touch_target: bool = false
+    rtl: bool = false
+    state: material.menu.MenuState = material.menu.MenuState { open: true, highlighted: .None }
+    selected_ix: u32 = 0u32
+    selections: u64 = 0u64
+    dismisses: u64 = 0u64
+    bg_taps: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn sample_items(selected_ix: u32) -> [material.menu.MenuItem; 6] {
+    [
+        .Action {
+            label: "Cut"
+            leading_icon: .Some(.Tune)
+            trailing_text: "Cmd+X"
+            selected: selected_ix == 0u32
+        },
+        .Action {
+            label: "Copy"
+            leading_icon: .Some(.Layers)
+            trailing_text: "Cmd+C"
+            selected: selected_ix == 1u32
+        },
+        .Divider,
+        .Action {
+            label: "Paste"
+            leading_icon: .Some(.Add)
+            trailing_text: "Cmd+V"
+            disabled: true
+        },
+        .Action {
+            label: "Archive"
+            leading_icon: .Some(.Star)
+            trailing_icon: .Some(.ChevronRight)
+            selected: selected_ix == 4u32
+        },
+        .Action {
+            label: "Locked active"
+            leading_icon: .Some(.Info)
+            trailing_text: "Locked"
+            selected: true
+            disabled: true
+        },
+    ]
+}
+
+priv fn adjacent_selected_items() -> [material.menu.MenuItem; 3] {
+    [
+        .Action {
+            label: "Primary selected"
+            leading_icon: .Some(.Check)
+            selected: true
+        },
+        .Action {
+            label: "Adjacent selected"
+            leading_icon: .Some(.Star)
+            selected: true
+        },
+        .Action {
+            label: "Standard row"
+            leading_icon: .Some(.Home)
+            selected: false
+        },
+    ]
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        direction: dir
+        pad: ui.Insets.zero()
+    })
+    let items = sample_items(s.selected_ix)
+    let spec = material.menu.MenuStyle {
+        variant: s.variant
+        placement: s.placement
+        min_touch_target: s.min_touch_target
+        keyboard_nav: !s.overlay
+        offset_x: 16.0
+        offset_y: 16.0
+        scrim_alpha: 0.16
+    }
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        let bg_btn_st = v.style(ui.Style {
+            bg: .Some(c.surface_container_low)
+            pad: ui.Insets.all(12.0)
+        })
+        v.col("bg_layer", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.row("triggers", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.rect("open_btn", ui.Box { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 48.0 }, style: bg_btn_st })
+                v.on_click(.OpenMenu)
+                v.describe_label("Open menu")
+
+                v.spacer("sp", .Fill, .Fixed { pt: 0.0 })
+
+                v.rect("bg_btn", ui.Box { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 48.0 }, style: bg_btn_st })
+                v.on_click(.BgTap)
+                v.describe_label("Background button")
+            }
+
+            if !s.overlay {
+                if s.pressable {
+                    material.menu.press_menu_panel(
+                        mut v, "menu", s.state, items, spec, s.press, wrap_interact,
+                    )
+                } else {
+                    material.menu.menu_panel(
+                        mut v, "menu", s.state, items, spec, wrap_direct,
+                    )
+                }
+            }
+        }
+        if s.overlay {
+            if s.pressable {
+                material.menu.press_dropdown_menu(
+                    mut v, "menu", s.state, items, spec, s.press, wrap_interact,
+                )
+            } else {
+                material.menu.dropdown_menu(
+                    mut v, "menu", s.state, items, spec, wrap_direct,
+                )
+            }
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_menu_event(mut s: Harness, ev: material.menu.MenuEvent) {
+    let items = sample_items(s.selected_ix)
+    if ev is .Dismiss {
+        s.dismisses += 1u64
+    }
+    if s.state.apply(ev, items) is .Some(ix) {
+        s.selected_ix = ix
+        s.selections += 1u64
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(ev) => apply_menu_event(mut s, ev)
+        .Interact(act) => {
+            let .Some(ev) = s.press.route(move act) else { return move cmds }
+            apply_menu_event(mut s, ev)
+        }
+        .OpenMenu => {
+            s.state.set_open(true)
+        }
+        .BgTap => {
+            s.bg_taps += 1u64
+        }
+    }
+    move cmds
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, f32, f32, f32, f32) {
+    let n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if n == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if n == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            n += 1u64
+        }
+    }
+    (n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+priv fn assert_focus_ring_inside_row_unoccluded(
+    quads: [ui.engine.QuadInst],
+    row_r: ui.Rect,
+    vw: f32,
+    vh: f32,
+) {
+    let found = false
+    let ring_ix: u64 = 0u64
+    let ring_r = ui.Rect.zero()
+    for ix in 0u64..quads.len() {
+        let q = quads[ix]
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            // Focus ring must stay strictly inside viewport, clip rect, AND the row's own bounds!
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            assert r[0u64] >= row_r.x - 0.05 && r[1u64] >= row_r.y - 0.05
+            assert r[0u64] + r[2u64] <= row_r.x + row_r.w + 0.05
+            assert r[1u64] + r[3u64] <= row_r.y + row_r.h + 0.05
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            ring_r = ui.Rect.new(r[0u64], r[1u64], r[2u64], r[3u64])
+            ring_ix = ix
+            found = true
+            break
+        }
+    }
+    assert found
+    // No subsequent opaque quad (such as an adjacent selected/opaque menu row) may intersect the ring!
+    for ix in (ring_ix + 1u64)..quads.len() {
+        let q = quads[ix]
+        let f = std.simd.f16x4.to_array(q.fill)
+        if f[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let sep_x = r[0u64] + r[2u64] <= ring_r.x + 0.05 || r[0u64] >= ring_r.x + ring_r.w - 0.05
+            let sep_y = r[1u64] + r[3u64] <= ring_r.y + 0.05 || r[1u64] >= ring_r.y + ring_r.h - 0.05
+            assert sep_x || sep_y
+        }
+    }
+}
+
+test "Copy structs <= 64 B and all 3 MenuVariant tokens match Compose 1.4.0 / 1.5.0-alpha15 in Dark and Light with zero allocs" {
+    assert std.mem.size_of<material.menu.MenuVariant>() <= 64u64
+    assert std.mem.size_of<material.menu.MenuItemState>() <= 64u64
+    assert std.mem.size_of<material.menu.MenuPlacement>() <= 64u64
+    assert std.mem.size_of<material.menu.MenuState>() <= 64u64
+    assert std.mem.size_of<material.menu.MenuEvent>() <= 64u64
+    assert std.mem.size_of<material.menu.MenuStyle>() <= 64u64
+    assert std.mem.size_of<material.menu.OverlayBounds>() <= 64u64
+
+    assert material.menu.MIN_WIDTH == 112.0
+    assert material.menu.MAX_WIDTH == 280.0
+    assert material.menu.BASELINE_ROW_HEIGHT == 48.0
+    assert material.menu.EXPRESSIVE_ROW_HEIGHT == 44.0
+    assert material.menu.MIN_TOUCH_TARGET == 48.0
+    assert material.menu.BASELINE_PAD_X == 12.0
+    assert material.menu.BASELINE_PAD_Y == 8.0
+    assert material.menu.EXPRESSIVE_PAD_X == 16.0
+    assert material.menu.EXPRESSIVE_GROUP_PAD == 4.0
+    assert material.menu.EXPRESSIVE_ITEM_GAP == 2.0
+    assert material.menu.BASELINE_ICON_SIZE == 24.0
+    assert material.menu.EXPRESSIVE_ICON_SIZE == 20.0
+    assert material.menu.ENTER_DY == -6.0
+    assert material.menu.FOCUS_INSET == 4.0
+
+    let shapes = material.shape.Shapes.baseline()
+    let before = std.perf.heap_allocs()
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let lvl2 = material.surface.Shadow.pair_for_level(.Level2, dark)
+
+        // 1. Baseline (MenuTokens.kt)
+        let rb = material.menu.MenuStyle { variant: .Baseline }.resolve(sc, shapes)
+        assert rb.container_bg == sc.surface_container
+        assert rb.shape == shapes.extra_small
+        assert rb.item_shape == material.shape.Shape.none()
+        assert rb.item_selected_shape == material.shape.Shape.none()
+        assert rb.elevation == .Level2 && rb.shadows == lvl2
+        assert rb.row_height == 48.0 && rb.item_pad_x == 12.0
+        assert rb.container_pad_x == 0.0 && rb.container_pad_y == 8.0 && rb.item_gap == 0.0
+        assert rb.icon_size == 24.0
+
+        let b_unsel = material.menu.resolve_item_colors(.Baseline, sc, .Normal)
+        assert b_unsel.bg == sc.surface_container
+        assert b_unsel.label_fg == sc.on_surface
+        assert b_unsel.leading_icon_fg == sc.on_surface_variant
+        assert b_unsel.trailing_icon_fg == sc.on_surface_variant
+        assert b_unsel.trailing_text_fg == sc.on_surface_variant
+
+        let b_sel = material.menu.resolve_item_colors(.Baseline, sc, .Selected)
+        assert b_sel.bg == sc.secondary_container
+        assert b_sel.label_fg == sc.on_secondary_container
+        assert b_sel.leading_icon_fg == sc.on_secondary_container
+        assert b_sel.trailing_icon_fg == sc.on_secondary_container
+
+        let b_dis = material.menu.resolve_item_colors(.Baseline, sc, .Disabled)
+        assert b_dis.bg == sc.surface_container
+        assert b_dis.label_fg == sc.on_surface.with_alpha(0.38)
+        assert b_dis.leading_icon_fg == sc.on_surface.with_alpha(0.38)
+
+        let b_dis_sel = material.menu.resolve_item_colors(.Baseline, sc, .DisabledSelected)
+        assert b_dis_sel.bg == sc.secondary_container.with_alpha(0.38)
+        assert b_dis_sel.label_fg == sc.on_secondary_container.with_alpha(0.38)
+
+        // 2. ExpressiveStandard (StandardMenuTokens.kt + SegmentedMenuTokens.kt)
+        let rs = material.menu.MenuStyle { variant: .ExpressiveStandard }.resolve(sc, shapes)
+        assert rs.container_bg == sc.surface_container_low
+        assert rs.shape == shapes.large
+        assert rs.item_shape == shapes.extra_small
+        assert rs.item_selected_shape == shapes.medium
+        assert rs.elevation == .Level2 && rs.shadows == lvl2
+        assert rs.row_height == 44.0 && rs.item_pad_x == 16.0
+        assert rs.container_pad_x == 4.0 && rs.container_pad_y == 4.0 && rs.item_gap == 2.0
+        assert rs.icon_size == 20.0
+
+        let rs_touch = material.menu.MenuStyle {
+            variant: .ExpressiveStandard
+            min_touch_target: true
+        }.resolve(sc, shapes)
+        assert rs_touch.row_height == 48.0
+
+        let s_unsel = material.menu.resolve_item_colors(.ExpressiveStandard, sc, .Normal)
+        assert s_unsel.bg == sc.surface_container_low
+        assert s_unsel.label_fg == sc.on_surface
+        assert s_unsel.leading_icon_fg == sc.on_surface_variant
+        assert s_unsel.trailing_icon_fg == sc.on_surface_variant
+
+        let s_sel = material.menu.resolve_item_colors(.ExpressiveStandard, sc, .Selected)
+        assert s_sel.bg == sc.tertiary_container
+        assert s_sel.label_fg == sc.on_tertiary_container
+        assert s_sel.leading_icon_fg == sc.on_tertiary_container
+        assert s_sel.trailing_icon_fg == sc.on_tertiary_container
+
+        let s_dis = material.menu.resolve_item_colors(.ExpressiveStandard, sc, .Disabled)
+        assert s_dis.bg == sc.surface_container_low
+        assert s_dis.label_fg == sc.on_surface.with_alpha(0.38)
+        assert s_dis.leading_icon_fg == sc.on_surface.with_alpha(0.38)
+
+        let s_dis_sel = material.menu.resolve_item_colors(.ExpressiveStandard, sc, .DisabledSelected)
+        assert s_dis_sel.bg == sc.tertiary_container.with_alpha(0.38)
+        assert s_dis_sel.label_fg == sc.on_tertiary_container.with_alpha(0.38)
+        assert s_dis_sel.leading_icon_fg == sc.on_tertiary_container.with_alpha(0.38)
+        assert s_dis_sel.trailing_icon_fg == sc.on_tertiary_container.with_alpha(0.38)
+
+        // 3. ExpressiveVibrant (VibrantMenuTokens.kt + SegmentedMenuTokens.kt)
+        let rv = material.menu.MenuStyle { variant: .ExpressiveVibrant }.resolve(sc, shapes)
+        assert rv.container_bg == sc.tertiary_container
+        assert rv.shape == shapes.large
+        assert rv.item_shape == shapes.extra_small
+        assert rv.item_selected_shape == shapes.medium
+        assert rv.elevation == .Level2 && rv.shadows == lvl2
+        assert rv.row_height == 44.0 && rv.item_pad_x == 16.0
+        assert rv.container_pad_x == 4.0 && rv.container_pad_y == 4.0 && rv.item_gap == 2.0
+        assert rv.icon_size == 20.0
+
+        let v_unsel = material.menu.resolve_item_colors(.ExpressiveVibrant, sc, .Normal)
+        assert v_unsel.bg == sc.tertiary_container
+        assert v_unsel.label_fg == sc.on_tertiary_container
+        assert v_unsel.leading_icon_fg == sc.on_tertiary_container
+        assert v_unsel.trailing_icon_fg == sc.on_tertiary_container
+
+        let v_sel = material.menu.resolve_item_colors(.ExpressiveVibrant, sc, .Selected)
+        assert v_sel.bg == sc.tertiary
+        assert v_sel.label_fg == sc.on_tertiary
+        assert v_sel.leading_icon_fg == sc.on_tertiary
+        assert v_sel.trailing_icon_fg == sc.on_tertiary
+
+        let v_dis = material.menu.resolve_item_colors(.ExpressiveVibrant, sc, .Disabled)
+        assert v_dis.bg == sc.tertiary_container
+        assert v_dis.label_fg == sc.on_tertiary_container.with_alpha(0.38)
+        assert v_dis.leading_icon_fg == sc.on_tertiary_container.with_alpha(0.38)
+
+        let v_dis_sel = material.menu.resolve_item_colors(.ExpressiveVibrant, sc, .DisabledSelected)
+        assert v_dis_sel.bg == sc.tertiary
+        assert v_dis_sel.label_fg == sc.on_tertiary.with_alpha(0.38)
+        assert v_dis_sel.leading_icon_fg == sc.on_tertiary.with_alpha(0.38)
+        assert v_dis_sel.trailing_icon_fg == sc.on_tertiary.with_alpha(0.38)
+    }
+
+    // 4. SegmentedMenuTokens asymmetric first/last item corners & concentric focus shapes (0 allocs)
+    let first_expr = material.menu.resolve_item_shape(.ExpressiveStandard, shapes, 0u64, 4u64, false)
+    assert first_expr.resolve(200.0, 44.0) == ui.CornerRadii.new(12.0, 12.0, 4.0, 4.0)
+    assert material.menu.resolve_focus_shape(first_expr, 200.0, 44.0).resolve(192.0, 36.0)
+        == ui.CornerRadii.new(8.0, 8.0, 0.0, 0.0)
+
+    let mid_expr = material.menu.resolve_item_shape(.ExpressiveStandard, shapes, 1u64, 4u64, false)
+    assert mid_expr.resolve(200.0, 44.0) == ui.CornerRadii.new(4.0, 4.0, 4.0, 4.0)
+    assert material.menu.resolve_focus_shape(mid_expr, 200.0, 44.0).resolve(192.0, 36.0)
+        == ui.CornerRadii.zero()
+
+    let last_expr = material.menu.resolve_item_shape(.ExpressiveVibrant, shapes, 3u64, 4u64, false)
+    assert last_expr.resolve(200.0, 44.0) == ui.CornerRadii.new(4.0, 4.0, 12.0, 12.0)
+    assert material.menu.resolve_focus_shape(last_expr, 200.0, 44.0).resolve(192.0, 36.0)
+        == ui.CornerRadii.new(0.0, 0.0, 8.0, 8.0)
+
+    let sel_expr = material.menu.resolve_item_shape(.ExpressiveStandard, shapes, 1u64, 4u64, true)
+    assert sel_expr.resolve(200.0, 44.0) == ui.CornerRadii.new(12.0, 12.0, 12.0, 12.0)
+    assert material.menu.resolve_focus_shape(sel_expr, 200.0, 44.0).resolve(192.0, 36.0)
+        == ui.CornerRadii.new(8.0, 8.0, 8.0, 8.0)
+
+    let single_expr = material.menu.resolve_item_shape(.ExpressiveStandard, shapes, 0u64, 1u64, false)
+    assert single_expr.resolve(200.0, 44.0) == ui.CornerRadii.new(12.0, 12.0, 12.0, 12.0)
+
+    let base_first = material.menu.resolve_item_shape(.Baseline, shapes, 0u64, 4u64, false)
+    assert base_first.resolve(200.0, 48.0) == ui.CornerRadii.zero()
+
+    // 5. Overlay bounds clamping on short 680x250 viewport (0 allocs)
+    let ob = material.menu.resolve_overlay_bounds(680.0, 250.0, 220.0, 278.0, 16.0, 80.0, 0.0)
+    assert ob.offset_x == 16.0
+    assert ob.offset_y == 0.0
+    assert std.f32.abs(ob.max_height - 234.0) < 0.05
+
+    let after = std.perf.heap_allocs()
+    assert after == before
+}
+
+test "MenuState cyclic navigation skips Divider and disabled items with zero heap allocations" {
+    let items: [material.menu.MenuItem; 6] = [
+        .Divider,
+        .Action { label: "Disabled top", disabled: true },
+        .Action { label: "First enabled" },
+        .Divider,
+        .Action { label: "Disabled mid", disabled: true },
+        .Action { label: "Second enabled" },
+    ]
+    let non_selectable: [material.menu.MenuItem; 2] = [
+        .Divider,
+        .Action { label: "Only disabled", disabled: true },
+    ]
+    let empty: [material.menu.MenuItem; 0] = []
+
+    let before = std.perf.heap_allocs()
+    let st = material.menu.MenuState.new()
+    assert !st.open && st.highlighted is .None
+    assert st.select_highlighted(items) is .None
+
+    st.set_open(true)
+    assert st.open
+    assert st.move_first(items) && st.highlighted == .Some(2u32)
+    assert st.select_highlighted(items) == .Some(2u32)
+
+    // Next skips Divider (3) and disabled (4) -> lands on 5.
+    assert st.move_next(items) && st.highlighted == .Some(5u32)
+    // Next wraps around skipping Divider (0) and disabled (1) -> back to 2.
+    assert st.move_next(items) && st.highlighted == .Some(2u32)
+    // Prev wraps backwards skipping disabled (1) and Divider (0) -> 5.
+    assert st.move_prev(items) && st.highlighted == .Some(5u32)
+    // Prev skips disabled (4) and Divider (3) -> 2.
+    assert st.move_prev(items) && st.highlighted == .Some(2u32)
+    // Last lands on 5.
+    assert st.move_last(items) && st.highlighted == .Some(5u32)
+
+    // clamp clears invalid/disabled/out-of-bounds highlights.
+    st.highlighted = .Some(3u32)
+    st.clamp(items)
+    assert st.highlighted is .None
+    st.highlighted = .Some(4u32)
+    st.clamp(items)
+    assert st.highlighted is .None
+    st.highlighted = .Some(99u32)
+    st.clamp(items)
+    assert st.highlighted is .None
+
+    // Empty and all-unselectable lists clear highlight and return false.
+    st.highlighted = .Some(2u32)
+    assert !st.move_next(non_selectable) && st.highlighted is .None
+    assert !st.move_prev(empty) && st.highlighted is .None
+    assert !st.move_first(non_selectable) && st.highlighted is .None
+    assert !st.move_last(empty) && st.highlighted is .None
+
+    // close and reset clear open, highlighted, and scroll_y; select_highlighted returns None when closed.
+    st.highlighted = .Some(2u32)
+    st.scroll_y = 64.0
+    st.close()
+    assert !st.open && st.highlighted is .None && st.scroll_y == 0.0
+    assert st.select_highlighted(items) is .None
+
+    st.set_open(true)
+    st.scroll_y = 48.0
+    st.set_open(false)
+    assert !st.open && st.scroll_y == 0.0
+
+    // Scroll & Reveal pure state transitions with zero heap allocations.
+    st.set_open(true)
+    assert st.apply(.Scroll { dy: 60.0, max_scroll: 100.0 }, items) is .None
+    assert std.f32.abs(st.scroll_y - 60.0) < 0.01
+    assert st.apply(.Scroll { dy: 90.0, max_scroll: 100.0 }, items) is .None
+    assert std.f32.abs(st.scroll_y - 100.0) < 0.01
+    assert st.apply(.Scroll { dy: -200.0, max_scroll: 100.0 }, items) is .None
+    assert st.scroll_y == 0.0
+    // Reveal row below viewport -> scrolls down to bottom - view_h.
+    assert st.apply(.Reveal { top: 240.0, bottom: 288.0, view_h: 234.0 }, items) is .None
+    assert std.f32.abs(st.scroll_y - 54.0) < 0.01
+    // Reveal row already inside viewport -> leaves scroll_y unchanged.
+    assert st.apply(.Reveal { top: 100.0, bottom: 148.0, view_h: 234.0 }, items) is .None
+    assert std.f32.abs(st.scroll_y - 54.0) < 0.01
+    // Reveal row above viewport -> snaps scroll_y up to top.
+    assert st.apply(.Reveal { top: 0.0, bottom: 52.0, view_h: 234.0 }, items) is .None
+    assert st.scroll_y == 0.0
+    st.reset()
+    assert !st.open && st.scroll_y == 0.0
+
+    // apply handles MoveNext, Confirm, Dismiss, and rejects disabled Select.
+    st.set_open(true)
+    assert st.apply(.MoveNext, items) is .None && st.highlighted == .Some(2u32)
+    assert st.apply(.Select { index: 4u32 }, items) is .None && st.open
+    assert st.apply(.Confirm, items) == .Some(2u32) && !st.open && st.highlighted is .None
+
+    st.set_open(true)
+    assert st.apply(.Dismiss, items) is .None && !st.open
+    let after = std.perf.heap_allocs()
+    assert after == before
+}
+
+struct EmptyClosedModel {
+    open: bool = false
+    empty_items: bool = false
+    overlay: bool = true
+    pressable: bool = true
+    press: material.surface.Press = material.surface.Press {}
+}
+
+priv fn draw_empty_closed(s: EmptyClosedModel, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let st = material.menu.MenuState { open: s.open, highlighted: .None }
+        let spec = material.menu.MenuStyle {}
+        let empty: [material.menu.MenuItem; 0] = []
+        let one: [material.menu.MenuItem; 1] = [.Action { label: "Only" }]
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.empty_items {
+                if s.overlay {
+                    if s.pressable {
+                        material.menu.press_dropdown_menu(mut v, "m", st, empty, spec, s.press, wrap_interact)
+                    } else {
+                        material.menu.dropdown_menu(mut v, "m", st, empty, spec, wrap_direct)
+                    }
+                } else if s.pressable {
+                    material.menu.press_menu_panel(mut v, "m", st, empty, spec, s.press, wrap_interact)
+                } else {
+                    material.menu.menu_panel(mut v, "m", st, empty, spec, wrap_direct)
+                }
+            } else if s.overlay {
+                if s.pressable {
+                    material.menu.press_dropdown_menu(mut v, "m", st, one, spec, s.press, wrap_interact)
+                } else {
+                    material.menu.dropdown_menu(mut v, "m", st, one, spec, wrap_direct)
+                }
+            } else if s.pressable {
+                material.menu.press_menu_panel(mut v, "m", st, one, spec, s.press, wrap_interact)
+            } else {
+                material.menu.menu_panel(mut v, "m", st, one, spec, wrap_direct)
+            }
+        }
+    }
+}
+
+test "Closed menus and empty item lists emit 0 nodes across all 4 entrypoints" {
+    for overlay in [true, false] {
+        for pressable in [true, false] {
+            // 1. Closed with non-empty items -> only the 1 root stack node!
+            let sc = EmptyClosedModel { open: false, empty_items: false, overlay, pressable }
+            let wc = ui.Scene.open<Msg>(64, 400.0, 400.0)
+            let shc = ui.FakeShell {}
+            let _ = wc.step_with(sc, mut shc, ui.OutlineText {}, draw_empty_closed)
+            assert wc.slab.shown.id.len() == 1u64
+
+            // 2. Open with empty items -> only the 1 root stack node!
+            let se = EmptyClosedModel { open: true, empty_items: true, overlay, pressable }
+            let we = ui.Scene.open<Msg>(64, 400.0, 400.0)
+            let she = ui.FakeShell {}
+            let _ = we.step_with(se, mut she, ui.OutlineText {}, draw_empty_closed)
+            assert we.slab.shown.id.len() == 1u64
+        }
+    }
+}
+
+test "All 3 variants emit exact 2 Level2 shadow quads and pass strict layout lint in Dark and Light" {
+    let variants: [material.menu.MenuVariant; 3] = [.Baseline, .ExpressiveStandard, .ExpressiveVibrant]
+    for variant in variants {
+        for dark in [true, false] {
+            for overlay in [true, false] {
+                let s = Harness { dark, variant, overlay, pressable: true }
+                let w = ui.Scene.open<Msg>(512, 420.0, 480.0)
+                let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+                let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                    viewport: ui.Rect.new(0.0, 0.0, 420.0, 480.0)
+                    theme: if dark { .Dark } else { .Light }
+                    ..ui.LayoutLintConfig.strict()
+                })
+                assert findings.len() == 0u64
+
+                // Verify exact 2 emitted Level2 Key+Ambient shadow quads!
+                let (ns, ab, aa, kb, ka) = count_shadow_quads(sh.core.fb.quads.view_of())
+                let p2 = material.surface.Shadow.pair_for_level(.Level2, dark)
+                assert ns == 2u64
+                assert std.f32.abs(ab - p2.ambient.blur) < 0.05
+                assert std.f32.abs(aa - p2.ambient.alpha) < 0.01
+                assert std.f32.abs(kb - p2.key.blur) < 0.05
+                assert std.f32.abs(ka - p2.key.alpha) < 0.01
+
+                // Verify panel semantics, radii, enter motion, width bounds, and Inherit transition.
+                let panel_id = if overlay {
+                    ui.key("root").child("menu").child("frame").child("middle").child("panel")
+                } else {
+                    ui.key("root").child("bg_layer").child("menu")
+                }
+                let .Some(p_ix) = w.slab.shown.find(panel_id) else { assert false; return }
+                let .Some(f_ix) = w.slab.shown.find(panel_id.child("face")) else { assert false; return }
+                let expected_r: f32 = if variant is .Baseline { 4.0 } else { 16.0 }
+                assert w.slab.shown.style[p_ix].radius == expected_r
+                assert w.slab.shown.style[p_ix].transition is .Inherit
+                assert w.slab.shown.style[f_ix].radius == expected_r
+                assert w.slab.shown.style[f_ix].clip_children
+                assert w.slab.shown.style[f_ix].transition is .Inherit
+                if overlay {
+                    assert w.slab.shown.style[p_ix].fade_enter
+                    assert w.slab.shown.style[p_ix].fade_exit
+                    assert w.slab.shown.style[p_ix].enter_dy == -6.0
+                }
+                let .Some(p_sem) = w.a11y.node(panel_id) else { assert false; return }
+                assert (p_sem.flags & ui.EXPANDED) != 0u8
+                assert w.a11y.speak(panel_id).contains("menu")
+
+                let .Some(pr) = rect_of(w.slab.shown, panel_id) else { assert false; return }
+                assert pr.w >= material.menu.MIN_WIDTH - 0.05 && pr.w <= material.menu.MAX_WIDTH + 0.05
+
+                // Verify typography (BodyLarge 16 pt label, LabelSmall 11 pt trailing text) & ARIA flags.
+                let items_id = panel_id.child("face").child("items")
+                let item0 = items_id.index(0u64).child("item")
+                let item1 = items_id.index(1u64).child("item")
+                let item3 = items_id.index(3u64).child("item")
+                let .Some(l0_ix) = w.slab.shown.find(item0.child("content").child("label")) else { assert false; return }
+                let .Some(t0_ix) = w.slab.shown.find(item0.child("content").child("trailing_text")) else { assert false; return }
+                assert w.slab.shown.style[l0_ix].font.size_pt == 16.0
+                assert w.slab.shown.style[t0_ix].font.size_pt == 11.0
+
+                let .Some(s0) = w.a11y.node(item0) else { assert false; return }
+                assert s0.role is .Button && (s0.flags & ui.SELECTABLE) != 0u8 && (s0.flags & ui.SELECTED) != 0u8
+                let .Some(s1) = w.a11y.node(item1) else { assert false; return }
+                assert s1.role is .Button && (s1.flags & ui.SELECTABLE) != 0u8 && (s1.flags & ui.SELECTED) == 0u8
+                let .Some(s3) = w.a11y.node(item3) else { assert false; return }
+                assert s3.role is .Button && (s3.flags & ui.DISABLED) != 0u8
+            }
+        }
+    }
+}
+
+test "Dropdown menu keyboard navigation, Escape dismissal, outside backdrop dismissal, ripple, and disabled rejection" {
+    let s = Harness { overlay: true, pressable: true, variant: .ExpressiveStandard }
+    let w = ui.Scene.open<Msg>(512, 480.0, 480.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // 1. Keyboard navigation: Down -> 0, Down -> 1, Down -> skips Divider (2) & disabled Paste (3) -> 4!
+    w.input_with(mut s, .Key { key: .Down }, draw_harness, on_harness)
+    assert s.state.highlighted == .Some(0u32)
+    w.input_with(mut s, .Key { key: .Down }, draw_harness, on_harness)
+    assert s.state.highlighted == .Some(1u32)
+    w.input_with(mut s, .Key { key: .Down }, draw_harness, on_harness)
+    assert s.state.highlighted == .Some(4u32)
+    // End stays on last enabled (4, skipping disabled 5); Home jumps to 0.
+    w.input_with(mut s, .Key { key: .End }, draw_harness, on_harness)
+    assert s.state.highlighted == .Some(4u32)
+    w.input_with(mut s, .Key { key: .Home }, draw_harness, on_harness)
+    assert s.state.highlighted == .Some(0u32)
+    // Up wraps to 4.
+    w.input_with(mut s, .Key { key: .Up }, draw_harness, on_harness)
+    assert s.state.highlighted == .Some(4u32)
+    // Enter confirms highlighted item (4) and closes menu!
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Key { key: .Enter }, draw_harness, on_harness)
+    assert s.selected_ix == 4u32 && s.selections == 1u64 && !s.state.open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let open_btn = ui.key("root").child("bg_layer").child("triggers").child("open_btn")
+    let bg_btn = ui.key("root").child("bg_layer").child("triggers").child("bg_btn")
+
+    // 2. Re-open via trigger button and verify Escape dismisses cleanly immediately!
+    w.input_with(mut s, .Activate { id: open_btn }, draw_harness, on_harness)
+    assert s.state.open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Key { key: .Escape }, draw_harness, on_harness)
+    assert !s.state.open && s.dismisses == 1u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // 3. Re-open and verify outside backdrop click blocks bg_btn and dismisses cleanly.
+    w.input_with(mut s, .Activate { id: open_btn }, draw_harness, on_harness)
+    assert s.state.open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 400_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    // Click directly on top of bg_btn (outside menu panel) -> backdrop intercepts, blocks bg_btn, and dismisses!
+    let .Some(bg_r) = rect_of(w.slab.shown, bg_btn) else { assert false; return }
+    assert bg_r.w > 0.0
+    let bx = bg_r.x + bg_r.w * 0.5
+    let by = bg_r.y + bg_r.h * 0.5
+    w.input_with(mut s, .Down { x: bx, y: by }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: bx, y: by }, draw_harness, on_harness)
+    assert !s.state.open && s.dismisses == 2u64 && s.bg_taps == 0u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // 4. Re-open: pointer Down on enabled item 1 spawns clipped ripple & suppresses hover_bg;
+    //    release selects item 1; disabled item 3 ignores clicks.
+    w.input_with(mut s, .Activate { id: open_btn }, draw_harness, on_harness)
+    assert s.state.open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let items_id = ui.key("root").child("menu").child("frame").child("middle").child("panel").child("face").child("items")
+    let item1 = items_id.index(1u64).child("item")
+    let item3 = items_id.index(3u64).child("item")
+
+    // Disabled item ignores pointer & Activate.
+    let .Some(r3) = rect_of(w.slab.shown, item3) else { assert false; return }
+    w.input_with(mut s, .Down { x: r3.x + 20.0, y: r3.y + 20.0 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: r3.x + 20.0, y: r3.y + 20.0 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: item3 }, draw_harness, on_harness)
+    assert s.state.open && s.selections == 1u64
+
+    // Enabled item 1: Down triggers ripple + single-state-layer hover suppression; Up selects & closes!
+    let .Some(r1) = rect_of(w.slab.shown, item1) else { assert false; return }
+    let px = r1.x + 40.0
+    let py = r1.y + r1.h * 0.5
+    w.input_with(mut s, .Down { x: px, y: py }, draw_harness, on_harness)
+    assert s.press.is_pressed(item1)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 832_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let rip_id = item1.child("ripple_wrap").child("ripple")
+    assert w.slab.shown.find(rip_id) is .Some(_)
+    let sc = material.color.ColorScheme.baseline_dark()
+    let .Some(i1_ix) = w.slab.shown.find(item1) else { assert false; return }
+    assert w.slab.shown.style[i1_ix].hover_bg == .Some(sc.surface_container_low)
+
+    w.input_with(mut s, .Up { x: px, y: py }, draw_harness, on_harness)
+    assert !s.press.is_pressed(item1)
+    assert s.selected_ix == 1u32 && s.selections == 2u64 && !s.state.open
+}
+
+struct FocusOcclusionModel {
+    dark: bool = true
+    variant: material.menu.MenuVariant = .Baseline
+    press: material.surface.Press = material.surface.Press {}
+}
+
+priv fn draw_focus_occlusion_themed(s: FocusOcclusionModel, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(24.0) })
+    let items = adjacent_selected_items()
+    let mstate = material.menu.MenuState { open: true, highlighted: .None }
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+        material.menu.press_menu_panel(
+            mut v, "menu", mstate, items,
+            material.menu.MenuStyle { variant: s.variant, width: 220.0 },
+            s.press, wrap_interact,
+        )
+    }
+}
+
+priv fn draw_focus_occlusion(s: FocusOcclusionModel, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_focus_occlusion_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_focus_occlusion_themed(s, mut v) }
+    }
+}
+
+priv fn on_noop(mut _s: FocusOcclusionModel, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    move cmds
+}
+
+test "Quad-level zero-sibling-occlusion focus rings on adjacent selected/opaque rows across all 3 variants in Dark and Light" {
+    let variants: [material.menu.MenuVariant; 3] = [.Baseline, .ExpressiveStandard, .ExpressiveVibrant]
+    for variant in variants {
+        for dark in [true, false] {
+            let s = FocusOcclusionModel { dark, variant }
+            let w = ui.Scene.open<Msg>(256, 360.0, 320.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_focus_occlusion)
+
+            let items_id = ui.key("root").child("menu").child("face").child("items")
+            let row0 = items_id.index(0u64).child("item")
+            let row1 = items_id.index(1u64).child("item")
+            let row2 = items_id.index(2u64).child("item")
+
+            // Verify focus_anchor concentric radii (max(r - 4.0, 0.0) per corner) and bg == None!
+            let expected_sel_focus_r: f32 = if variant is .Baseline { 0.0 } else { 8.0 }
+            let .Some(fa0_ix) = w.slab.shown.find(row0.child("focus_wrap").child("focus_anchor")) else { assert false; return }
+            let .Some(fa2_ix) = w.slab.shown.find(row2.child("focus_wrap").child("focus_anchor")) else { assert false; return }
+            assert w.slab.shown.style[fa0_ix].bg is .None
+            assert w.slab.shown.style[fa0_ix].radius == expected_sel_focus_r
+            assert w.slab.shown.style[fa0_ix].focus_for == row0
+            assert w.slab.shown.style[fa2_ix].bg is .None
+            assert w.slab.shown.style[fa2_ix].focus_for == row2
+            if variant is .Baseline {
+                assert w.slab.shown.style[fa2_ix].radius == 0.0
+                assert w.slab.shown.style[fa2_ix].radii is .None
+            } else {
+                // row2 is the unselected last child (4,4,12,12) -> concentric focus_anchor (0,0,8,8)!
+                assert w.slab.shown.style[fa2_ix].radii == .Some(ui.CornerRadii.new(0.0, 0.0, 8.0, 8.0))
+            }
+
+            // Focus each row in turn (including row0 right above adjacent selected opaque row1!)
+            // and verify the emitted GPU focus ring quad is strictly inside the row & unoccluded.
+            for target in [row0, row1, row2] {
+                w.input_with(mut s, .Focus { id: target }, draw_focus_occlusion, on_noop)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_focus_occlusion)
+                let .Some(tr) = rect_of(w.slab.shown, target) else { assert false; return }
+                assert_focus_ring_inside_row_unoccluded(sh.core.fb.quads.view_of(), tr, 360.0, 320.0)
+            }
+        }
+    }
+}
+
+test "RTL mirrors MenuPlacement (Start/End) and menu item interior layout with zero lint findings" {
+    // Pure spacer check across all 4 placements in LTR and RTL.
+    assert material.menu.MenuPlacement.TopStart.spacers(false) == (false, true, false, true)
+    assert material.menu.MenuPlacement.TopStart.spacers(true) == (false, true, true, false)
+    assert material.menu.MenuPlacement.TopEnd.spacers(false) == (false, true, true, false)
+    assert material.menu.MenuPlacement.TopEnd.spacers(true) == (false, true, false, true)
+    assert material.menu.MenuPlacement.BottomStart.spacers(false) == (true, false, false, true)
+    assert material.menu.MenuPlacement.BottomStart.spacers(true) == (true, false, true, false)
+    assert material.menu.MenuPlacement.BottomEnd.spacers(false) == (true, false, true, false)
+    assert material.menu.MenuPlacement.BottomEnd.spacers(true) == (true, false, false, true)
+
+    let panel_id = ui.key("root").child("menu").child("frame").child("middle").child("panel")
+
+    // TopStart: LTR -> physical left-top; RTL -> physical right-top.
+    let s_ltr = Harness { overlay: true, placement: .TopStart, rtl: false }
+    let w_ltr = ui.Scene.open<Msg>(512, 500.0, 460.0)
+    let sh_ltr = ui.FakeShell {}
+    let _ = w_ltr.step_with(s_ltr, mut sh_ltr, ui.OutlineText {}, draw_harness)
+
+    let s_rtl = Harness { overlay: true, placement: .TopStart, rtl: true }
+    let w_rtl = ui.Scene.open<Msg>(512, 500.0, 460.0)
+    let sh_rtl = ui.FakeShell {}
+    let _ = w_rtl.step_with(s_rtl, mut sh_rtl, ui.OutlineText {}, draw_harness)
+
+    let rtl_findings = ui.lint_layout(w_rtl, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 500.0, 460.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert rtl_findings.len() == 0u64
+
+    let .Some(pl) = rect_of(w_ltr.slab.shown, panel_id) else { assert false; return }
+    let .Some(pr) = rect_of(w_rtl.slab.shown, panel_id) else { assert false; return }
+    assert pl.x < 40.0 && pl.y < 40.0
+    assert pr.x + pr.w > 460.0 && pr.y < 40.0
+
+    // BottomEnd: LTR -> physical right-bottom; RTL -> physical left-bottom.
+    let s_be_ltr = Harness { overlay: true, placement: .BottomEnd, rtl: false }
+    let w_be_ltr = ui.Scene.open<Msg>(512, 500.0, 460.0)
+    let sh_be_ltr = ui.FakeShell {}
+    let _ = w_be_ltr.step_with(s_be_ltr, mut sh_be_ltr, ui.OutlineText {}, draw_harness)
+
+    let s_be_rtl = Harness { overlay: true, placement: .BottomEnd, rtl: true }
+    let w_be_rtl = ui.Scene.open<Msg>(512, 500.0, 460.0)
+    let sh_be_rtl = ui.FakeShell {}
+    let _ = w_be_rtl.step_with(s_be_rtl, mut sh_be_rtl, ui.OutlineText {}, draw_harness)
+
+    let .Some(pbl) = rect_of(w_be_ltr.slab.shown, panel_id) else { assert false; return }
+    let .Some(pbr) = rect_of(w_be_rtl.slab.shown, panel_id) else { assert false; return }
+    assert pbl.x + pbl.w > 460.0 && pbl.y + pbl.h > 400.0
+    assert pbr.x < 40.0 && pbr.y + pbr.h > 400.0
+
+    // Verify interior item mirroring in RTL: trailing_icon (physical left) < label < leading_icon (physical right)!
+    let row4 = panel_id.child("face").child("items").index(4u64).child("item").child("content")
+    let .Some(lead_r) = rect_of(w_rtl.slab.shown, row4.child("lead_icon")) else { assert false; return }
+    let .Some(lbl_r) = rect_of(w_rtl.slab.shown, row4.child("label")) else { assert false; return }
+    let .Some(trail_r) = rect_of(w_rtl.slab.shown, row4.child("trail_icon")) else { assert false; return }
+    assert trail_r.x < lbl_r.x && lbl_r.x < lead_r.x
+    let .Some(lbl_ix) = w_rtl.slab.shown.find(row4.child("label")) else { assert false; return }
+    assert w_rtl.slab.shown.style[lbl_ix].text_align == .Some(ui.TextAlign.Right)
+}
+
+test "Warm-frame press_dropdown_menu and press_menu_panel allocate zero heap memory across settled, keyboard nav, and ripple frames" {
+    for overlay in [true, false] {
+        let s = Harness { overlay, pressable: true, variant: .ExpressiveVibrant }
+        let w = ui.Scene.open<Msg>(512, 480.0, 480.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        // Start a press ripple on item 0 and move keyboard highlight to item 1 before measuring.
+        let panel_id = if overlay {
+            ui.key("root").child("menu").child("frame").child("middle").child("panel")
+        } else {
+            ui.key("root").child("bg_layer").child("menu")
+        }
+        let item0 = panel_id.child("face").child("items").index(0u64).child("item")
+        let .Some(r0) = rect_of(w.slab.shown, item0) else { assert false; return }
+        w.input_with(mut s, .Down { x: r0.x + 30.0, y: r0.y + 20.0 }, draw_harness, on_harness)
+        w.input_with(mut s, .Key { key: .Down }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let before = std.perf.heap_allocs()
+        for i in 1u64..=10u64 {
+            w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        }
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}
+
+struct ShortViewportModel {
+    dark: bool = true
+    variant: material.menu.MenuVariant = .ExpressiveStandard
+    state: material.menu.MenuState = material.menu.MenuState { open: true, highlighted: .None }
+    selected_ix: u32 = 1u32
+    selections: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+priv fn short_viewport_items(selected_ix: u32) -> [material.menu.MenuItem; 6] {
+    [
+        .Action { label: "Edit", leading_icon: .Some(.Tune), trailing_text: "Cmd+E", selected: selected_ix == 0u32 },
+        .Action { label: "Duplicate", leading_icon: .Some(.Layers), trailing_text: "Cmd+D", selected: selected_ix == 1u32 },
+        .Divider,
+        .Action { label: "Refresh", leading_icon: .Some(.Refresh), selected: selected_ix == 3u32 },
+        .Action { label: "Archive", leading_icon: .Some(.Star), selected: selected_ix == 4u32 },
+        .Action { label: "Locked", leading_icon: .Some(.Info), trailing_text: "Locked", disabled: true },
+    ]
+}
+
+priv fn draw_short_viewport_themed(s: ShortViewportModel, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.zero() })
+    let items = short_viewport_items(s.selected_ix)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        material.menu.press_dropdown_menu(
+            mut v, "menu", s.state, items,
+            material.menu.MenuStyle {
+                variant: s.variant
+                placement: .TopStart
+                offset_x: 24.0
+                offset_y: 80.0
+            },
+            s.press, wrap_interact,
+        )
+    }
+}
+
+priv fn draw_short_viewport(s: ShortViewportModel, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_short_viewport_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_short_viewport_themed(s, mut v) }
+    }
+}
+
+priv fn on_short_viewport(mut s: ShortViewportModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let items = short_viewport_items(s.selected_ix)
+    match msg {
+        .Direct(ev) => {
+            if s.state.apply(ev, items) is .Some(ix) {
+                s.selected_ix = ix
+                s.selections += 1u64
+            }
+        }
+        .Interact(act) => {
+            let .Some(ev) = s.press.route(move act) else { return move cmds }
+            if s.state.apply(ev, items) is .Some(ix) {
+                s.selected_ix = ix
+                s.selections += 1u64
+            }
+        }
+        .OpenMenu | .BgTap => {}
+    }
+    move cmds
+}
+
+test "680x250 short-viewport dropdown clamps to viewport, scrolls bottom items into view, Tab-focus reveals clipped Edit row 100% with unclipped focus ring across all 3 variants Dark and Light" {
+    let variants: [material.menu.MenuVariant; 3] = [.Baseline, .ExpressiveStandard, .ExpressiveVibrant]
+    for variant in variants {
+        for dark in [true, false] {
+            let s = ShortViewportModel { dark, variant }
+            let w = ui.Scene.open<Msg>(512, 680.0, 250.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+
+            // Layout lint passes at 680x250 (open_list legitimately marks reads_viewport on overflow).
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 680.0, 250.0)
+                theme: if dark { .Dark } else { .Light }
+                check_viewport_read: false
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            // Panel must never overflow 680x250 despite offset_y: 80.0 and 7 rows (~305..321 pt natural height)!
+            let panel_id = ui.key("root").child("menu").child("frame").child("middle").child("panel")
+            let items_id = panel_id.child("face").child("items")
+            let .Some(pr) = rect_of(w.slab.shown, panel_id) else { assert false; return }
+            assert pr.x >= 0.0 && pr.y >= 0.0
+            assert pr.x + pr.w <= 680.0 + 0.05
+            assert pr.y + pr.h <= 250.0 + 0.05
+            assert pr.h <= 234.0 + 0.05
+
+            let row0 = items_id.index(0u64).child("item")
+            let row1 = items_id.index(1u64).child("item")
+            let row3 = items_id.index(3u64).child("item")
+            let row4 = items_id.index(4u64).child("item")
+            let row5 = items_id.index(5u64).child("item")
+            let expected_row_h: f32 = if variant is .Baseline { 48.0 } else { 44.0 }
+
+            // Verify SegmentedMenuTokens asymmetric first/last corners & concentric focus_anchor radii on Expressive!
+            if !(variant is .Baseline) {
+                let .Some(r0_ix) = w.slab.shown.find(row0) else { assert false; return }
+                let .Some(r1_ix) = w.slab.shown.find(row1) else { assert false; return }
+                let .Some(r3_ix) = w.slab.shown.find(row3) else { assert false; return }
+                let .Some(r5_ix) = w.slab.shown.find(row5) else { assert false; return }
+                assert w.slab.shown.style[r0_ix].radii == .Some(ui.CornerRadii.new(12.0, 12.0, 4.0, 4.0))
+                assert w.slab.shown.style[r1_ix].radius == 12.0 && w.slab.shown.style[r1_ix].radii is .None
+                assert w.slab.shown.style[r3_ix].radius == 4.0 && w.slab.shown.style[r3_ix].radii is .None
+                assert w.slab.shown.style[r5_ix].radii == .Some(ui.CornerRadii.new(4.0, 4.0, 12.0, 12.0))
+
+                let .Some(fa0_ix) = w.slab.shown.find(row0.child("focus_wrap").child("focus_anchor")) else { assert false; return }
+                assert w.slab.shown.style[fa0_ix].radii == .Some(ui.CornerRadii.new(8.0, 8.0, 0.0, 0.0))
+            }
+
+            // 1. Wheel over visible row1 to bottom -> Archive (row4) fully in view & Edit (row0) partially clipped
+            //    above top clip edge (~17/48 pt Baseline, ~35/44 pt Expressive — exact Astra Round 2 repro)!
+            let .Some(r1_init) = rect_of(w.slab.shown, row1) else { assert false; return }
+            let .Some(r5_before) = rect_of(w.slab.shown, row5) else { assert false; return }
+            assert r5_before.y + r5_before.h > pr.y + pr.h
+            w.input_with(mut s, .Wheel { x: r1_init.x + r1_init.w * 0.5, y: r1_init.y + r1_init.h * 0.5, dy: 200.0 }, draw_short_viewport, on_short_viewport)
+            assert s.state.scroll_y > 0.0
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+            let .Some(r4_scrolled) = rect_of(w.slab.shown, row4) else { assert false; return }
+            let .Some(r0_scrolled) = rect_of(w.slab.shown, row0) else { assert false; return }
+            assert r4_scrolled.y >= pr.y - 0.5 && r4_scrolled.y + r4_scrolled.h <= pr.y + pr.h + 0.5
+            // Edit is partially clipped above pr.y before Tab!
+            assert r0_scrolled.y < pr.y && r0_scrolled.y + r0_scrolled.h > pr.y
+
+            // 2. Press Tab (past decorative backdrop directly onto Edit — no bogus container Tab stop!):
+            //    Edit receives focus, scroll_y snaps to 0.0, Edit is 100% visible (48/48 Baseline, 44/44 Expressive),
+            //    and its emitted GPU focus ring quad is 100% unclipped!
+            w.input_with(mut s, .Key { key: .Tab }, draw_short_viewport, on_short_viewport)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+            if w.eph.focus != row0 {
+                w.input_with(mut s, .Key { key: .Tab }, draw_short_viewport, on_short_viewport)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+            }
+            assert w.eph.focus == row0
+            assert s.state.scroll_y == 0.0
+            let .Some(r0_revealed) = rect_of(w.slab.shown, row0) else { assert false; return }
+            let vis_top = std.num.max<f32>(r0_revealed.y, pr.y)
+            let vis_bot = std.num.min<f32>(r0_revealed.y + r0_revealed.h, pr.y + pr.h)
+            let vis_h = std.num.max<f32>(vis_bot - vis_top, 0.0)
+            assert std.f32.abs(vis_h - expected_row_h) < 0.1
+            assert r0_revealed.y >= pr.y - 0.05 && r0_revealed.y + r0_revealed.h <= pr.y + pr.h + 0.05
+            assert_focus_ring_inside_row_unoccluded(sh.core.fb.quads.view_of(), r0_revealed, 680.0, 250.0)
+
+            // Verify concentric focus ring quad carries (11.5, 11.5, 3.5, 3.5) radii on Expressive row0!
+            if !(variant is .Baseline) {
+                let found_asym_ring = false
+                for q in sh.core.fb.quads.view_of() {
+                    let b = std.simd.f16x4.to_array(q.border)
+                    let f = std.simd.f16x4.to_array(q.fill)
+                    let ink = std.simd.f16x4.to_array(q.second_ink)
+                    if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+                        let qr = std.simd.f16x4.to_array(q.radii)
+                        assert std.f32.abs(qr[0u64].to_f32() - 11.5) < 0.15
+                        assert std.f32.abs(qr[1u64].to_f32() - 11.5) < 0.15
+                        assert std.f32.abs(qr[2u64].to_f32() - 3.5) < 0.15
+                        assert std.f32.abs(qr[3u64].to_f32() - 3.5) < 0.15
+                        found_asym_ring = true
+                        break
+                    }
+                }
+                assert found_asym_ring
+            }
+
+            // 3. Focusing bottom enabled row Archive (row4) from top auto-scrolls down & reveals 100% unclipped!
+            w.input_with(mut s, .Focus { id: row4 }, draw_short_viewport, on_short_viewport)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+            let .Some(r4_revealed) = rect_of(w.slab.shown, row4) else { assert false; return }
+            assert r4_revealed.y >= pr.y - 0.05 && r4_revealed.y + r4_revealed.h <= pr.y + pr.h + 0.05
+            assert_focus_ring_inside_row_unoccluded(sh.core.fb.quads.view_of(), r4_revealed, 680.0, 250.0)
+
+            // 4. Warm-frame zero heap allocs on short scrollable viewport!
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+            let before = std.perf.heap_allocs()
+            for tick in 1u64..=6u64 {
+                w.input_with(mut s, .Tick { now_ns: tick * 16_000_000u64 }, draw_short_viewport, on_short_viewport)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+            }
+            let after = std.perf.heap_allocs()
+            assert after == before
+
+            // 5. Click scrolled-into-view Archive row -> selects index 4, closes, and resets scroll_y to 0.0!
+            let cx = r4_revealed.x + r4_revealed.w * 0.5
+            let cy = r4_revealed.y + r4_revealed.h * 0.5
+            w.input_with(mut s, .Down { x: cx, y: cy }, draw_short_viewport, on_short_viewport)
+            w.input_with(mut s, .Up { x: cx, y: cy }, draw_short_viewport, on_short_viewport)
+            assert s.selected_ix == 4u32 && s.selections == 1u64 && !s.state.open && s.state.scroll_y == 0.0
+        }
+    }
+}
+
+test "680x250 overflowing dropdown scrolls smoothly over disabled row, divider, padding, and enabled row without adding Tab stops or dismissing on disabled/divider click" {
+    let variants: [material.menu.MenuVariant; 2] = [.ExpressiveVibrant, .Baseline]
+    for variant in variants {
+        for dark in [true, false] {
+            let s = ShortViewportModel { dark, variant }
+            let w = ui.Scene.open<Msg>(512, 680.0, 250.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+
+            let panel_id = ui.key("root").child("menu").child("frame").child("middle").child("panel")
+            let items_id = panel_id.child("face").child("items")
+            let row0 = items_id.index(0u64).child("item")
+            let row1 = items_id.index(1u64).child("item")
+            let div_row = items_id.index(2u64)
+            let row3 = items_id.index(3u64).child("item")
+            let row4 = items_id.index(4u64).child("item")
+            let dis_row = items_id.index(5u64).child("item")
+            let .Some(pr) = rect_of(w.slab.shown, panel_id) else { assert false; return }
+
+            // 1. Wheel directly over the Divider (index 2) -> scrolls down cleanly!
+            let .Some(dr) = rect_of(w.slab.shown, div_row) else { assert false; return }
+            assert s.state.scroll_y == 0.0
+            w.input_with(mut s, .Wheel { x: dr.x + dr.w * 0.5, y: dr.y + dr.h * 0.5, dy: 200.0 }, draw_short_viewport, on_short_viewport)
+            assert s.state.scroll_y > 0.0
+            let scrolled_bottom = s.state.scroll_y
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+
+            // 2. Wheel UP directly over the disabled bottom row (index 5, Locked) -> scrolls back up cleanly!
+            let .Some(dis_r) = rect_of(w.slab.shown, dis_row) else { assert false; return }
+            assert dis_r.y >= pr.y && dis_r.y + dis_r.h <= pr.y + pr.h + 0.5
+            w.input_with(mut s, .Wheel { x: dis_r.x + dis_r.w * 0.5, y: dis_r.y + dis_r.h * 0.5, dy: -200.0 }, draw_short_viewport, on_short_viewport)
+            assert s.state.scroll_y == 0.0
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+
+            // 3. Wheel DOWN directly over top panel padding (pr.y + 2.0) -> scrolls down cleanly!
+            w.input_with(mut s, .Wheel { x: pr.x + pr.w * 0.5, y: pr.y + 2.0, dy: 200.0 }, draw_short_viewport, on_short_viewport)
+            assert std.f32.abs(s.state.scroll_y - scrolled_bottom) < 0.05
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+
+            // 4. Wheel UP directly over enabled row (row4) -> scrolls back to 0.0!
+            let .Some(r4_r) = rect_of(w.slab.shown, row4) else { assert false; return }
+            w.input_with(mut s, .Wheel { x: r4_r.x + r4_r.w * 0.5, y: r4_r.y + r4_r.h * 0.5, dy: -200.0 }, draw_short_viewport, on_short_viewport)
+            assert s.state.scroll_y == 0.0
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+
+            // 5. Clicking disabled row or divider inside panel must NOT dismiss the menu!
+            let .Some(dr2) = rect_of(w.slab.shown, div_row) else { assert false; return }
+            w.input_with(mut s, .Down { x: dr2.x + dr2.w * 0.5, y: dr2.y + dr2.h * 0.5 }, draw_short_viewport, on_short_viewport)
+            w.input_with(mut s, .Up { x: dr2.x + dr2.w * 0.5, y: dr2.y + dr2.h * 0.5 }, draw_short_viewport, on_short_viewport)
+            assert s.state.open && s.selections == 0u64
+
+            // 6. Tab cycles strictly through the 4 enabled rows + backdrop (ZERO extra wheel_catch/items Tab stop)!
+            assert w.slab.shown.find(panel_id.child("face").child("wheel_catch")) is .None
+            w.input_with(mut s, .Focus { id: ui.Id.none() }, draw_short_viewport, on_short_viewport)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+            let backdrop_id = ui.key("root").child("menu").child("backdrop")
+            let expected_stops: [ui.Id; 5] = [backdrop_id, row0, row1, row3, row4]
+            for stop in expected_stops {
+                w.input_with(mut s, .Key { key: .Tab }, draw_short_viewport, on_short_viewport)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+                assert w.eph.focus == stop
+            }
+            // Next Tab wraps straight back to backdrop (no hidden wheel_catch stop anywhere!).
+            w.input_with(mut s, .Key { key: .Tab }, draw_short_viewport, on_short_viewport)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+            assert w.eph.focus == backdrop_id
+
+            // 7. Layout lint 0 findings & warm-frame 0 heap allocations!
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 680.0, 250.0)
+                theme: if dark { .Dark } else { .Light }
+                check_viewport_read: false
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let before = std.perf.heap_allocs()
+            for tick in 1u64..=4u64 {
+                w.input_with(mut s, .Tick { now_ns: tick * 16_000_000u64 }, draw_short_viewport, on_short_viewport)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_short_viewport)
+            }
+            let after = std.perf.heap_allocs()
+            assert after == before
+
+            // 8. Clicking outside the panel on backdrop still dismisses cleanly!
+            w.input_with(mut s, .Down { x: 600.0, y: 200.0 }, draw_short_viewport, on_short_viewport)
+            w.input_with(mut s, .Up { x: 600.0, y: 200.0 }, draw_short_viewport, on_short_viewport)
+            assert !s.state.open && s.state.scroll_y == 0.0
+        }
+    }
+}
+
+struct NoBackdropWheelModel {
+    dark: bool = true
+    variant: material.menu.MenuVariant = .ExpressiveStandard
+    overlay: bool = true
+    pressable: bool = true
+    state: material.menu.MenuState = material.menu.MenuState { open: true, highlighted: .None }
+    selected_ix: u32 = 1u32
+    selections: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+priv fn draw_no_backdrop_wheel_themed(s: NoBackdropWheelModel, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.zero() })
+    let items = short_viewport_items(s.selected_ix)
+    if s.overlay {
+        v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            let spec = material.menu.MenuStyle {
+                variant: s.variant
+                placement: .TopStart
+                offset_x: 24.0
+                offset_y: 80.0
+                dismiss_on_outside: false
+            }
+            if s.pressable {
+                material.menu.press_dropdown_menu(
+                    mut v, "menu", s.state, items, spec, s.press, wrap_interact,
+                )
+            } else {
+                material.menu.dropdown_menu(
+                    mut v, "menu", s.state, items, spec, wrap_direct,
+                )
+            }
+        }
+    } else {
+        let pad_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(8.0) })
+        v.col("root", ui.Box { w: .Fill, h: .Fill, style: pad_st }) { mut v =>
+            let spec = material.menu.MenuStyle {
+                variant: s.variant
+                max_height: 234.0
+            }
+            if s.pressable {
+                material.menu.press_menu_panel(
+                    mut v, "menu", s.state, items, spec, s.press, wrap_interact,
+                )
+            } else {
+                material.menu.menu_panel(
+                    mut v, "menu", s.state, items, spec, wrap_direct,
+                )
+            }
+        }
+    }
+}
+
+priv fn draw_no_backdrop_wheel(s: NoBackdropWheelModel, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_no_backdrop_wheel_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_no_backdrop_wheel_themed(s, mut v) }
+    }
+}
+
+priv fn on_no_backdrop_wheel(mut s: NoBackdropWheelModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let items = short_viewport_items(s.selected_ix)
+    match msg {
+        .Direct(ev) => {
+            if s.state.apply(ev, items) is .Some(ix) {
+                s.selected_ix = ix
+                s.selections += 1u64
+            }
+        }
+        .Interact(act) => {
+            let .Some(ev) = s.press.route(move act) else { return move cmds }
+            if s.state.apply(ev, items) is .Some(ix) {
+                s.selected_ix = ix
+                s.selections += 1u64
+            }
+        }
+        .OpenMenu | .BgTap => {}
+    }
+    move cmds
+}
+
+test "680x250 dropdown_menu and press_dropdown_menu with dismiss_on_outside=false scroll cleanly over enabled rows, dividers, disabled Locked row, and padding" {
+    for pressable in [true, false] {
+        for dark in [true, false] {
+            let s = NoBackdropWheelModel { dark, variant: .ExpressiveStandard, overlay: true, pressable }
+            let w = ui.Scene.open<Msg>(512, 680.0, 250.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+
+            let panel_id = ui.key("root").child("menu").child("frame").child("middle").child("panel")
+            let wc_id = panel_id.child("face").child("wheel_catch")
+            let items_id = panel_id.child("face").child("items")
+            let row1 = items_id.index(1u64).child("item")
+            let div_row = items_id.index(2u64)
+            let dis_row = items_id.index(5u64).child("item")
+
+            let .Some(pr) = rect_of(w.slab.shown, panel_id) else { assert false; return }
+            let .Some(wcr) = rect_of(w.slab.shown, wc_id) else { assert false; return }
+            assert std.f32.abs(wcr.w - pr.w) < 0.5 && std.f32.abs(wcr.h - pr.h) < 0.5
+
+            // 1. Wheel down on enabled row -> scrolls to bottom so disabled Locked row is in view.
+            let .Some(r1) = rect_of(w.slab.shown, row1) else { assert false; return }
+            w.input_with(mut s, .Wheel { x: r1.x + r1.w * 0.5, y: r1.y + r1.h * 0.5, dy: 200.0 }, draw_no_backdrop_wheel, on_no_backdrop_wheel)
+            assert s.state.scroll_y > 0.0
+            let max_sc = s.state.scroll_y
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+
+            // 2. Wheel UP over disabled Locked row (index 5) -> returns cleanly to 0.0!
+            let .Some(dis_r) = rect_of(w.slab.shown, dis_row) else { assert false; return }
+            assert dis_r.y >= pr.y && dis_r.y + dis_r.h <= pr.y + pr.h + 0.5
+            w.input_with(mut s, .Wheel { x: dis_r.x + dis_r.w * 0.5, y: dis_r.y + dis_r.h * 0.5, dy: -200.0 }, draw_no_backdrop_wheel, on_no_backdrop_wheel)
+            assert s.state.scroll_y == 0.0
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+
+            // 3. Wheel DOWN directly over Divider (index 2) -> scrolls down cleanly!
+            let .Some(dr) = rect_of(w.slab.shown, div_row) else { assert false; return }
+            w.input_with(mut s, .Wheel { x: dr.x + dr.w * 0.5, y: dr.y + dr.h * 0.5, dy: 200.0 }, draw_no_backdrop_wheel, on_no_backdrop_wheel)
+            assert std.f32.abs(s.state.scroll_y - max_sc) < 0.05
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+
+            // 4. Wheel UP directly over top panel padding -> returns cleanly to 0.0!
+            w.input_with(mut s, .Wheel { x: pr.x + pr.w * 0.5, y: pr.y + 2.0, dy: -200.0 }, draw_no_backdrop_wheel, on_no_backdrop_wheel)
+            assert s.state.scroll_y == 0.0
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+
+            // 5. Layout lint 0 findings & warm-frame 0 heap allocations!
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 680.0, 250.0)
+                theme: if dark { .Dark } else { .Light }
+                check_viewport_read: false
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let before = std.perf.heap_allocs()
+            for tick in 1u64..=4u64 {
+                w.input_with(mut s, .Tick { now_ns: tick * 16_000_000u64 }, draw_no_backdrop_wheel, on_no_backdrop_wheel)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+            }
+            let after = std.perf.heap_allocs()
+            assert after == before
+        }
+    }
+}
+
+test "Inline menu_panel and press_menu_panel with max_height=234 scroll cleanly over enabled rows, dividers, disabled Locked row, and padding" {
+    for pressable in [true, false] {
+        for dark in [true, false] {
+            let s = NoBackdropWheelModel { dark, variant: .ExpressiveVibrant, overlay: false, pressable }
+            let w = ui.Scene.open<Msg>(512, 400.0, 280.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+
+            let panel_id = ui.key("root").child("menu")
+            let wc_id = panel_id.child("face").child("wheel_catch")
+            let items_id = panel_id.child("face").child("items")
+            let row1 = items_id.index(1u64).child("item")
+            let div_row = items_id.index(2u64)
+            let dis_row = items_id.index(5u64).child("item")
+
+            let .Some(pr) = rect_of(w.slab.shown, panel_id) else { assert false; return }
+            let .Some(wcr) = rect_of(w.slab.shown, wc_id) else { assert false; return }
+            assert std.f32.abs(pr.h - 234.0) < 0.5
+            assert std.f32.abs(wcr.w - pr.w) < 0.5 && std.f32.abs(wcr.h - pr.h) < 0.5
+
+            // 1. Wheel down on enabled row -> scrolls to bottom so disabled Locked row is in view.
+            let .Some(r1) = rect_of(w.slab.shown, row1) else { assert false; return }
+            w.input_with(mut s, .Wheel { x: r1.x + r1.w * 0.5, y: r1.y + r1.h * 0.5, dy: 200.0 }, draw_no_backdrop_wheel, on_no_backdrop_wheel)
+            assert s.state.scroll_y > 0.0
+            let max_sc = s.state.scroll_y
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+
+            // 2. Wheel UP over disabled Locked row (index 5) -> returns cleanly to 0.0!
+            let .Some(dis_r) = rect_of(w.slab.shown, dis_row) else { assert false; return }
+            assert dis_r.y >= pr.y && dis_r.y + dis_r.h <= pr.y + pr.h + 0.5
+            w.input_with(mut s, .Wheel { x: dis_r.x + dis_r.w * 0.5, y: dis_r.y + dis_r.h * 0.5, dy: -200.0 }, draw_no_backdrop_wheel, on_no_backdrop_wheel)
+            assert s.state.scroll_y == 0.0
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+
+            // 3. Wheel DOWN directly over Divider (index 2) -> scrolls down cleanly!
+            let .Some(dr) = rect_of(w.slab.shown, div_row) else { assert false; return }
+            w.input_with(mut s, .Wheel { x: dr.x + dr.w * 0.5, y: dr.y + dr.h * 0.5, dy: 200.0 }, draw_no_backdrop_wheel, on_no_backdrop_wheel)
+            assert std.f32.abs(s.state.scroll_y - max_sc) < 0.05
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+
+            // 4. Wheel UP over Divider (index 2) -> returns cleanly to 0.0!
+            let .Some(dr2) = rect_of(w.slab.shown, div_row) else { assert false; return }
+            w.input_with(mut s, .Wheel { x: dr2.x + dr2.w * 0.5, y: dr2.y + dr2.h * 0.5, dy: -200.0 }, draw_no_backdrop_wheel, on_no_backdrop_wheel)
+            assert s.state.scroll_y == 0.0
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+
+            // 5. Layout lint 0 findings & warm-frame 0 heap allocations!
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 400.0, 280.0)
+                theme: if dark { .Dark } else { .Light }
+                check_viewport_read: false
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let before = std.perf.heap_allocs()
+            for tick in 1u64..=4u64 {
+                w.input_with(mut s, .Tick { now_ns: tick * 16_000_000u64 }, draw_no_backdrop_wheel, on_no_backdrop_wheel)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_no_backdrop_wheel)
+            }
+            let after = std.perf.heap_allocs()
+            assert after == before
+        }
+    }
+}
