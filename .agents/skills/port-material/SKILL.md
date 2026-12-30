@@ -15,8 +15,16 @@ description: >-
    boundaries.
 3. **Implement & showcase.** Build the feature in `lib/` with tests, add it to
    `demo/`, and update `ROADMAP.md`. Verify with checks, tests, and a Wasm
-   build.
+   build (`./scripts/build-web.sh`).
 4. **Adversarial review.** Run a read-only Neon council of one (Gemini Neon,
    high effort) reviewing for epicycles, simplicity, elegance, M3E guideline
    fidelity, and—when visual—comparison against real Compose Material 3
    renders. Address valid findings, re-verify, and re-review until satisfied.
+
+## References
+
+- **M3E guidelines & specs:** `m3.material.io` links in `ROADMAP.md`
+- **Compose Material 3 & shapes:** `androidx/androidx` (`compose/material3`, `graphics/graphics-shapes`)
+- **Flutter Material 3:** `flutter/flutter` (`packages/flutter/lib/src/material`)
+- **Color math & tokens:** `material-foundation/material-color-utilities`
+- **Blood UI:** `blood map --sig 'ui.*'`, `blood show --docs`, or `anomalyco/blood` (`pkg/ui`, `pkg/motion`, `pkg/color`)
