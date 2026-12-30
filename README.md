@@ -3,7 +3,7 @@
 Material 3 Expressive design system and component library for [Blood](https://github.com/anomalyco/blood), built on `pkg/ui`.
 
 - [Roadmap](ROADMAP.md)
-- [Live Wasm Demo](https://sargunv.github.io/blood-material/)
+- [Live Wasm Demo](https://code.sargunv.dev/blood-material/)
 
 ## Workspace
 
