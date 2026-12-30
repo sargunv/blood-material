@@ -1,0 +1,401 @@
+/// Actions & FABs page: Split Button, Connected & Standard Button Groups, FAB, Extended FAB, and FAB Menu.
+namespace material.demo
+
+priv fn wrap_conn_single(move pa: material.surface.PressAction<u64>) -> Msg {
+    match pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(index) => .Interact(.Activate(.SelectConnectedSingle { index }))
+    }
+}
+
+priv fn wrap_conn_multi(move pa: material.surface.PressAction<u64>) -> Msg {
+    match pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(index) => .Interact(.Activate(.ToggleConnectedMulti { index }))
+    }
+}
+
+priv fn wrap_std_group(move pa: material.surface.PressAction<u64>) -> Msg {
+    match pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(index) => .Interact(.Activate(.ToggleStandardGroup { index }))
+    }
+}
+
+priv fn wrap_fab_menu(move pa: material.surface.PressAction<material.FabMenuEvent>) -> Msg {
+    match pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(ev) => .Interact(.Activate(.FabMenu { ev }))
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fab_tone_at(index: u64) -> material.FabTone {
+    match index % 7u64 {
+        0u64 => .PrimaryContainer
+        1u64 => .Primary
+        2u64 => .SecondaryContainer
+        3u64 => .Secondary
+        4u64 => .TertiaryContainer
+        5u64 => .Tertiary
+        _ => .Surface
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fab_tone_label(index: u64) -> str {
+    match index % 7u64 {
+        0u64 => "Pri. Cont."
+        1u64 => "Primary"
+        2u64 => "Sec. Cont."
+        3u64 => "Secondary"
+        4u64 => "Ter. Cont."
+        5u64 => "Tertiary"
+        _ => "Surface"
+    }
+}
+
+pub fn draw_page_actions(
+    s: Model,
+    wc: material.layout.WidthClass,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let is_compact = wc is .Compact
+    let tone = fab_tone_at(s.fab_tone_index)
+
+    let card_spec = material.surface.SurfaceSpec {
+        tonal: .Level0
+        shape: sh.extra_large
+        border_w: 1.0
+        border: .Some(c.outline_variant)
+    }
+    let card_pad = s.density.adjust_pad(ui.Insets.all(18.0))
+    let card_title_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(c.on_surface) }))
+    let card_sub_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+
+    // Header + interaction counter
+    let hdr_sub = if is_compact {
+        "Split buttons, groups & FABs."
+    } else {
+        "Split buttons, Connected & Standard groups, FABs, Extended FAB, and M3E FAB Menu."
+    }
+    if is_compact {
+        v.col("act_top", ui.Box { w: .Fill, gap: 8.0, align: .Start }) { mut v =>
+            draw_section_heading(mut v, "act_hdr", "Actions & FABs", hdr_sub)
+            draw_pill_badge(mut v, "act_pill", "Actions: ${s.action_count}", c.tertiary_container, c.on_tertiary_container)
+        }
+    } else {
+        v.row("act_top", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+            draw_section_heading(mut v, "act_hdr", "Actions & FABs", hdr_sub)
+            draw_pill_badge(mut v, "act_pill", "Actions: ${s.action_count}", c.tertiary_container, c.on_tertiary_container)
+        }
+    }
+
+    // 1. Split Buttons (4 M3E Variants)
+    material.surface.surface(mut v, "split_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("spc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Split Button" } else { "Split Button (4 M3E Variants)" }, .Fill, .Hug, card_title_st)
+            let sp_sub = if is_compact {
+                "2 pt gap · 180° rotating chevron."
+            } else {
+                "Leading action + 2 pt gap + trailing trigger with 180° rotating chevron and corner morphing."
+            }
+            v.text_box("s", sp_sub, .Fill, .Hug, card_sub_st)
+            let sp_n: u64 = if is_compact { 1u64 } else { 2u64 }
+            v.grid("split_grid", ui.Box { w: .Fill, gap: 12.0 }, FR_TRACKS[0u64..sp_n]) { mut v =>
+                v.row("sp_f_wrap", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    material.press_split_button(
+                        mut v, "sp_filled", "Save", s.split_expanded[0],
+                        material.SplitButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Check) },
+                        s.press, wrap_interact,
+                        .TapAction { tag: 1 }, .ToggleSplit { index: 0 },
+                        "More save options",
+                    )
+                }
+                v.row("sp_t_wrap", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    material.press_split_button(
+                        mut v, "sp_tonal", "Share", s.split_expanded[1],
+                        material.SplitButtonStyle { variant: .Tonal, size: .Small, icon: .Some(.Sparkles) },
+                        s.press, wrap_interact,
+                        .TapAction { tag: 2 }, .ToggleSplit { index: 1 },
+                        "More share options",
+                    )
+                }
+                v.row("sp_e_wrap", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    material.press_split_button(
+                        mut v, "sp_elevated", "Create", s.split_expanded[2],
+                        material.SplitButtonStyle { variant: .Elevated, size: .Small, icon: .Some(.Add) },
+                        s.press, wrap_interact,
+                        .TapAction { tag: 3 }, .ToggleSplit { index: 2 },
+                        "More create options",
+                    )
+                }
+                v.row("sp_o_wrap", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    material.press_split_button(
+                        mut v, "sp_outlined", "Export", s.split_expanded[3],
+                        material.SplitButtonStyle { variant: .Outlined, size: .Small, icon: .Some(.Layers) },
+                        s.press, wrap_interact,
+                        .TapAction { tag: 4 }, .ToggleSplit { index: 3 },
+                        "More export options",
+                    )
+                }
+            }
+        }
+    }
+
+    // 2. Button Groups (Connected & Standard Expressive)
+    material.surface.surface(mut v, "groups_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        let lbl_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+        v.col("bgc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Button Groups" } else { "Button Groups (Connected & Standard)" }, .Fill, .Hug, card_title_st)
+            let bg_sub = if is_compact {
+                "Pill morph & +15% sibling spring."
+            } else {
+                "Connected groups morph checked items to Full pills; Standard groups expand pressed items +15%."
+            }
+            v.text_box("s", bg_sub, .Fill, .Hug, card_sub_st)
+
+            // Connected Single-Select
+            v.col("cg_single_sec", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                v.text_box("l", "Connected · Single-Select", .Fill, .Hug, lbl_st)
+                let single_items: [material.ButtonGroupItem; 3] = [
+                    material.ButtonGroupItem { label: "Day", checked: s.conn_single == 0u64 },
+                    material.ButtonGroupItem { label: "Week", checked: s.conn_single == 1u64 },
+                    material.ButtonGroupItem { label: "Month", checked: s.conn_single == 2u64 },
+                ]
+                material.press_connected_button_group(
+                    mut v, "cg_single", single_items,
+                    material.ConnectedButtonGroupStyle { variant: .Tonal, size: .Small, fill: is_compact },
+                    s.press, wrap_conn_single,
+                )
+            }
+
+            // Connected Multi-Select
+            v.col("cg_multi_sec", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                v.text_box("l", "Connected · Multi-Select", .Fill, .Hug, lbl_st)
+                let multi_items: [material.ButtonGroupItem; 3] = [
+                    material.ButtonGroupItem { label: "Star", icon: if is_compact { .None } else { .Some(.Star) }, checked: s.conn_multi[0] },
+                    material.ButtonGroupItem { label: "Style", icon: if is_compact { .None } else { .Some(.Palette) }, checked: s.conn_multi[1] },
+                    material.ButtonGroupItem { label: "Glow", icon: if is_compact { .None } else { .Some(.Sparkles) }, checked: s.conn_multi[2] },
+                ]
+                material.press_connected_button_group(
+                    mut v, "cg_multi", multi_items,
+                    material.ConnectedButtonGroupStyle { variant: .Outlined, size: .Small, fill: is_compact },
+                    s.press, wrap_conn_multi,
+                )
+            }
+
+            // Standard Expressive Sibling Width-Expansion Group
+            v.col("sg_sec", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+                v.text_box("l", if is_compact { "Standard · +15% Sibling Spring" } else { "Standard · Expressive Sibling Width Expansion (hold any item)" }, .Fill, .Hug, lbl_st)
+                let std_items: [material.ButtonGroupItem; 3] = [
+                    material.ButtonGroupItem { label: "Add", icon: if is_compact { .None } else { .Some(.Add) }, checked: s.std_group[0] },
+                    material.ButtonGroupItem { label: "Tune", icon: if is_compact { .None } else { .Some(.Tune) }, checked: s.std_group[1] },
+                    material.ButtonGroupItem { label: "Find", icon: if is_compact { .None } else { .Some(.Search) }, checked: s.std_group[2] },
+                ]
+                material.press_standard_button_group(
+                    mut v, "std_group", std_items,
+                    material.StandardButtonGroupStyle { variant: .Tonal, size: .Small, toggle: true },
+                    s.press, wrap_std_group,
+                )
+            }
+        }
+    }
+
+    // 3. Floating Action Button (FAB) & Extended FAB
+    material.surface.surface(mut v, "fab_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        let lbl_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+        v.col("fc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_compact { "FAB & Extended FAB" } else { "Floating Action Button & Extended FAB" }, .Fill, .Hug, card_title_st)
+            let fab_sub = if is_compact {
+                "4 sizes, 7 tones & Extended FAB."
+            } else {
+                "Small (40), Standard (56), M3E Medium (80), Large (96 pt), 7 tones, lowered elevation & collapsible Extended FAB."
+            }
+            v.text_box("s", fab_sub, .Fill, .Hug, card_sub_st)
+
+            // Tone Picker
+            v.col("tone_sec", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                v.text_box("l", "FAB Tone", .Fill, .Hug, lbl_st)
+                let tn_n: u64 = if is_compact { 2u64 } else { 4u64 }
+                v.grid("fab_tones", ui.Box { w: .Fill, gap: 6.0 }, FR_TRACKS[0u64..tn_n]) { mut v =>
+                    for i in 0u64..7u64 {
+                        let k = match i {
+                            0u64 => "ft_0"
+                            1u64 => "ft_1"
+                            2u64 => "ft_2"
+                            3u64 => "ft_3"
+                            4u64 => "ft_4"
+                            5u64 => "ft_5"
+                            _ => "ft_6"
+                        }
+                        material.press_toggle_button(
+                            mut v, k, fab_tone_label(i), s.fab_tone_index == i,
+                            material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                            s.press, wrap_interact, .SetFabTone { index: i },
+                        )
+                    }
+                    material.press_toggle_button(
+                        mut v, "ft_low", "Lowered", s.fab_lowered,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                        s.press, wrap_interact, .ToggleFabLowered,
+                    )
+                }
+            }
+
+            // 4 FAB Sizes
+            if is_compact {
+                v.col("fab_sizes", ui.Box { w: .Fill, gap: 12.0, align: .Start }) { mut v =>
+                    v.row("fs_r1", ui.Box { w: .Fill, gap: 14.0, align: .Center }) { mut v =>
+                        material.press_fab(
+                            mut v, "fab_sm", .Add, "Small FAB",
+                            material.FabStyle { size: .Small, tone, lowered: s.fab_lowered },
+                            s.press, wrap_interact, .TapAction { tag: 10 },
+                        )
+                        material.press_fab(
+                            mut v, "fab_std", .Add, "Standard FAB",
+                            material.FabStyle { size: .Standard, tone, lowered: s.fab_lowered },
+                            s.press, wrap_interact, .TapAction { tag: 11 },
+                        )
+                        material.press_fab(
+                            mut v, "fab_med", .Sparkles, "Medium FAB",
+                            material.FabStyle { size: .Medium, tone, lowered: s.fab_lowered },
+                            s.press, wrap_interact, .TapAction { tag: 12 },
+                        )
+                    }
+                    material.press_fab(
+                        mut v, "fab_lg", .Palette, "Large FAB",
+                        material.FabStyle { size: .Large, tone, lowered: s.fab_lowered },
+                        s.press, wrap_interact, .TapAction { tag: 13 },
+                    )
+                }
+            } else {
+                v.row("fab_sizes", ui.Box { w: .Fill, gap: 16.0, align: .Center }) { mut v =>
+                    material.press_fab(
+                        mut v, "fab_sm", .Add, "Small FAB",
+                        material.FabStyle { size: .Small, tone, lowered: s.fab_lowered },
+                        s.press, wrap_interact, .TapAction { tag: 10 },
+                    )
+                    material.press_fab(
+                        mut v, "fab_std", .Add, "Standard FAB",
+                        material.FabStyle { size: .Standard, tone, lowered: s.fab_lowered },
+                        s.press, wrap_interact, .TapAction { tag: 11 },
+                    )
+                    material.press_fab(
+                        mut v, "fab_med", .Sparkles, "Medium FAB",
+                        material.FabStyle { size: .Medium, tone, lowered: s.fab_lowered },
+                        s.press, wrap_interact, .TapAction { tag: 12 },
+                    )
+                    material.press_fab(
+                        mut v, "fab_lg", .Palette, "Large FAB",
+                        material.FabStyle { size: .Large, tone, lowered: s.fab_lowered },
+                        s.press, wrap_interact, .TapAction { tag: 13 },
+                    )
+                }
+            }
+
+            // Extended FAB with live Expand/Collapse spring
+            if is_compact {
+                v.col("ext_fab_row", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { mut v =>
+                    material.press_extended_fab(
+                        mut v, "ext_fab", .Add, "Compose",
+                        material.ExtendedFabStyle {
+                            size: .Standard
+                            tone
+                            expanded: s.ext_fab_expanded
+                            lowered: s.fab_lowered
+                        },
+                        s.press, wrap_interact, .TapAction { tag: 14 },
+                    )
+                    material.press_toggle_button(
+                        mut v, "toggle_ext_fab",
+                        if s.ext_fab_expanded { "Collapse" } else { "Expand" },
+                        !s.ext_fab_expanded,
+                        material.ToggleButtonStyle { variant: .Outlined, size: .Small },
+                        s.press, wrap_interact, .ToggleExtendedFab,
+                    )
+                }
+            } else {
+                v.row("ext_fab_row", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                    material.press_extended_fab(
+                        mut v, "ext_fab", .Add, "Compose",
+                        material.ExtendedFabStyle {
+                            size: .Standard
+                            tone
+                            expanded: s.ext_fab_expanded
+                            lowered: s.fab_lowered
+                        },
+                        s.press, wrap_interact, .TapAction { tag: 14 },
+                    )
+                    material.press_toggle_button(
+                        mut v, "toggle_ext_fab",
+                        if s.ext_fab_expanded { "Collapse" } else { "Expand" },
+                        !s.ext_fab_expanded,
+                        material.ToggleButtonStyle { variant: .Outlined, size: .Small },
+                        s.press, wrap_interact, .ToggleExtendedFab,
+                    )
+                }
+            }
+        }
+    }
+
+    // 4. M3E Expressive FAB Menu (Inline Stage)
+    material.surface.surface(mut v, "fab_menu_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        let status_st = v.style(ty.get(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+        v.col("fmc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            v.text_box("t", "Expressive FAB Menu", .Fill, .Hug, card_title_st)
+            let fm_sub = if is_compact {
+                "Tap + to open; Escape closes."
+            } else {
+                "Toggle FAB morphs into a circular 56 pt Close button below vibrant pill items (Escape dismisses)."
+            }
+            v.text_box("s", fm_sub, .Fill, .Hug, card_sub_st)
+
+            let menu_items: [material.FabMenuItem; 3] = [
+                material.FabMenuItem { key: "fm_note", label: "New Note", icon: .Add },
+                material.FabMenuItem { key: "fm_palette", label: "Pick Palette", icon: .Palette },
+                material.FabMenuItem { key: "fm_star", label: "Favorite", icon: .Star },
+            ]
+            let stage_spec = material.surface.SurfaceSpec {
+                tonal: .Level2
+                shape: sh.large
+                border_w: 1.0
+                border: .Some(c.outline_variant)
+            }
+            // Fixed-height stage reserves full vertical room for the expanded 3-item menu +
+            // 56 pt Close button so opening expands upward without shifting the toggle FAB
+            // downward or squeezing status text on 320 px Compact viewports.
+            material.surface.surface(
+                mut v, "fm_stage",
+                ui.Box { w: .Fill, h: .Fixed { pt: 304.0 }, pad: ui.Insets.all(16.0) },
+                stage_spec,
+            ) { mut v, move _sfg =>
+                let last_s = match s.last_fab_menu {
+                    0u64 => "Selected: New Note"
+                    1u64 => "Selected: Pick Palette"
+                    2u64 => "Selected: Favorite"
+                    _ => "Tap the FAB ->"
+                }
+                v.col("fm_col", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                    v.text_box("fm_status", last_s, .Fill, .Hug, status_st)
+                    v.row("fm_row", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+                        material.press_fab_menu(
+                            mut v, "fab_menu", s.fab_menu_open, menu_items,
+                            material.FabMenuStyle {
+                                size: .Standard
+                                tone
+                                icon: .Add
+                                close_icon: .Close
+                                scrim: false
+                            },
+                            s.press, wrap_fab_menu,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

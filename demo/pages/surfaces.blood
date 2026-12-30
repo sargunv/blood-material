@@ -122,7 +122,7 @@ pub fn draw_page_surfaces(
         mut v, "surf_page_hdr",
         "Elevation & Surfaces",
         if is_compact {
-            "Levels 0–5, ContentColor & interactive ripples."
+            "Levels 0–5, ContentColor & ripples."
         } else {
             "Levels 0–5 tonal surfaces, ambient ContentColor & single-state-layer ripples."
         },

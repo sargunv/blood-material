@@ -1,0 +1,747 @@
+/// Material 3 Expressive Split Button built on `material.Theme`, `material.button`,
+/// `material.typography`, `material.surface`, `material.icon`, `material.motion`, and
+/// `material.shape`.
+///
+/// Pairs a leading primary action button with a trailing menu-trigger button separated by
+/// M3E's `2` pt gap across the 5-tier size scale (`ExtraSmall` 32 pt .. `ExtraLarge` 136 pt)
+/// and 4 valid container variants (`Filled`, `Tonal`, `Elevated`, `Outlined`). Outer edges
+/// remain pill-rounded while facing inner edges start tight (`4` pt on XS–M, `8` pt on L,
+/// `12` pt on XL) and spring-morph cleanly on press or trailing expansion (morphing the
+/// trailing trigger to a full pill and rotating its chevron 180°). Mirrors asymmetric radii
+/// automatically under RTL (`v.rtl()`), preserves M3's single-state-layer ripple invariant,
+/// enforces `48×48` pt minimum touch targets, exposes `Role.Button` + `ui.EXPANDED` on the
+/// trailing trigger, and allocates zero heap memory on warm frames.
+namespace material
+
+/// Uniform M3E horizontal gap (pt) between the leading and trailing halves of a split button.
+pub const SPLIT_BUTTON_GAP: f32 = 2.0
+
+priv const SPLIT_PI: f32 = 3.1415927
+
+/// Visual emphasis variant for M3E Split Buttons (M3E omits `Text` for split buttons).
+@derive(Copy, Eq, Hash, Show)
+pub enum SplitButtonVariant {
+    Filled
+    Tonal
+    Elevated
+    Outlined
+}
+
+/// Layout, typography, icon, outline, and inner-corner geometry tokens for one `ButtonSize`.
+@derive(Copy, Eq)
+pub struct SplitButtonMetrics {
+    pub height: f32
+    pub pad_start: f32
+    pub pad_end: f32
+    pub trailing_width: f32
+    pub leading_icon_size: f32
+    pub trailing_icon_size: f32
+    pub icon_gap: f32
+    pub inner_radius: f32
+    pub pressed_inner_radius: f32
+    pub outline_w: f32
+}
+
+/// M3E shape scale token for the resting inner corners of a split button at `size`.
+@budget(max_heap_allocs: 0)
+pub fn split_inner_token(size: ButtonSize) -> material.shape.ShapeToken {
+    match size {
+        .ExtraSmall | .Small | .Medium => .ExtraSmall
+        .Large => .Small
+        .ExtraLarge => .Medium
+    }
+}
+
+/// M3E shape scale token for the pressed inner corners of the leading button at `size`
+/// (aligned with Compose Material 3 1.5.0: XS 8 pt, S/M 12 pt, L/XL 20 pt).
+@budget(max_heap_allocs: 0)
+pub fn split_pressed_inner_token(size: ButtonSize) -> material.shape.ShapeToken {
+    match size {
+        .ExtraSmall => .Small
+        .Small | .Medium => .Medium
+        .Large | .ExtraLarge => .LargeIncreased
+    }
+}
+
+/// Returns the M3E layout and corner-radius metrics for a split button of `size`
+/// (aligned with Compose Material 3 1.5.0 `SplitButtonDefaults`).
+@budget(max_heap_allocs: 0)
+pub fn SplitButtonMetrics.for_size(size: ButtonSize) -> SplitButtonMetrics {
+    let bm = size.metrics()
+    let sh = material.shape.Shapes.baseline()
+    let inner_r = sh.get(split_inner_token(size)).resolve(bm.height, bm.height).tl
+    let pressed_inner_r = sh.get(split_pressed_inner_token(size)).resolve(bm.height, bm.height).tl
+    match size {
+        .ExtraSmall => SplitButtonMetrics {
+            height: bm.height
+            pad_start: 12.0
+            pad_end: 10.0
+            trailing_width: 48.0
+            leading_icon_size: bm.icon_size
+            trailing_icon_size: 22.0
+            icon_gap: bm.icon_gap
+            inner_radius: inner_r
+            pressed_inner_radius: pressed_inner_r
+            outline_w: bm.outline_w
+        }
+        .Small => SplitButtonMetrics {
+            height: bm.height
+            pad_start: 16.0
+            pad_end: 12.0
+            trailing_width: 48.0
+            leading_icon_size: bm.icon_size
+            trailing_icon_size: 22.0
+            icon_gap: bm.icon_gap
+            inner_radius: inner_r
+            pressed_inner_radius: pressed_inner_r
+            outline_w: bm.outline_w
+        }
+        .Medium => SplitButtonMetrics {
+            height: bm.height
+            pad_start: 24.0
+            pad_end: 24.0
+            trailing_width: 56.0
+            leading_icon_size: bm.icon_size
+            trailing_icon_size: 26.0
+            icon_gap: bm.icon_gap
+            inner_radius: inner_r
+            pressed_inner_radius: pressed_inner_r
+            outline_w: bm.outline_w
+        }
+        .Large => SplitButtonMetrics {
+            height: bm.height
+            pad_start: 48.0
+            pad_end: 48.0
+            trailing_width: 96.0
+            leading_icon_size: bm.icon_size
+            trailing_icon_size: 38.0
+            icon_gap: bm.icon_gap
+            inner_radius: inner_r
+            pressed_inner_radius: pressed_inner_r
+            outline_w: bm.outline_w
+        }
+        .ExtraLarge => SplitButtonMetrics {
+            height: bm.height
+            pad_start: 64.0
+            pad_end: 64.0
+            trailing_width: 136.0
+            leading_icon_size: bm.icon_size
+            trailing_icon_size: 50.0
+            icon_gap: bm.icon_gap
+            inner_radius: inner_r
+            pressed_inner_radius: pressed_inner_r
+            outline_w: bm.outline_w
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn split_inner_radius_for(size: ButtonSize, shapes: material.shape.Shapes) -> f32 {
+    let h = size.metrics().height
+    shapes.get(split_inner_token(size)).resolve(h, h).tl
+}
+
+@budget(max_heap_allocs: 0)
+priv fn split_pressed_inner_radius_for(size: ButtonSize, shapes: material.shape.Shapes) -> f32 {
+    let h = size.metrics().height
+    shapes.get(split_pressed_inner_token(size)).resolve(h, h).tl
+}
+
+@budget(max_heap_allocs: 0)
+priv fn split_outer_radius_for(size: ButtonSize, shapes: material.shape.Shapes) -> f32 {
+    let h = size.metrics().height
+    shapes.get(.Full).resolve(h, h).tl
+}
+
+/// Interaction state of the trailing trigger button for `split_trailing_shape`.
+@derive(Copy, Eq, Hash, Show)
+pub enum SplitTrailingState {
+    Resting
+    Pressed
+    Expanded
+}
+
+/// Resolves the logical LTR `Shape` for the leading half of a split button (outer start
+/// corners stay pill-rounded; inner facing corners start tight and widen when `pressed`).
+/// Call `.mirrored()` under RTL (`v.rtl()`).
+@budget(max_heap_allocs: 0)
+pub fn split_leading_shape(
+    size: ButtonSize,
+    pressed: bool,
+    shapes: material.shape.Shapes,
+) -> material.shape.Shape {
+    let outer = material.shape.CornerSize.pt(split_outer_radius_for(size, shapes))
+    let inner_r = if pressed {
+        split_pressed_inner_radius_for(size, shapes)
+    } else {
+        split_inner_radius_for(size, shapes)
+    }
+    let inner = material.shape.CornerSize.pt(inner_r)
+    material.shape.Shape.corners(outer, inner, inner, outer)
+}
+
+/// Resolves the logical LTR `Shape` for the trailing half of a split button (outer end
+/// corners stay pill-rounded; inner facing corners morph to Full when `Pressed` or `Expanded`).
+/// Call `.mirrored()` under RTL (`v.rtl()`).
+@budget(max_heap_allocs: 0)
+pub fn split_trailing_shape(
+    size: ButtonSize,
+    state: SplitTrailingState,
+    shapes: material.shape.Shapes,
+) -> material.shape.Shape {
+    let outer_r = split_outer_radius_for(size, shapes)
+    let outer = material.shape.CornerSize.pt(outer_r)
+    let inner_r = match state {
+        .Resting => split_inner_radius_for(size, shapes)
+        .Pressed | .Expanded => outer_r
+    }
+    let inner = material.shape.CornerSize.pt(inner_r)
+    material.shape.Shape.corners(inner, outer, outer, inner)
+}
+
+/// Configuration for `material.split_button` and `material.press_split_button`.
+@derive(Copy, Eq)
+pub struct SplitButtonStyle {
+    pub variant: SplitButtonVariant = .Filled
+    pub size: ButtonSize = .Small
+    /// Optional leading Material Symbol icon rendered inside the primary action button.
+    pub icon: Option<material.icon.Icon> = .None
+    /// Optional custom icon for the trailing trigger; `.None` renders M3E's animated
+    /// chevron (`ExpandMore`) that smoothly rotates 180° when `expanded == true`.
+    pub trailing_icon: Option<material.icon.Icon> = .None
+    pub disabled_leading: bool = false
+    pub disabled_trailing: bool = false
+    /// Enforces M3's 48×48 pt minimum touch target on `ExtraSmall` (32 pt) and `Small`
+    /// (40 pt) split buttons via transparent centered vertical hit wrappers (`true` by default).
+    pub min_touch_target: bool = true
+}
+
+priv struct SplitColors {
+    bg: ui.Color
+    fg: ui.Color
+    state_layer: ui.Color
+    border: ui.Color
+    border_w: f32
+    elevation: material.surface.Elevation
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_split_colors(
+    c: material.color.ColorScheme,
+    variant: SplitButtonVariant,
+    outline_w: f32,
+    disabled: bool,
+) -> SplitColors {
+    if disabled {
+        let dis_fg = material.surface.disabled_content(c)
+        let dis_bg = material.surface.disabled_container(c)
+        return match variant {
+            .Filled | .Tonal | .Elevated => SplitColors {
+                bg: dis_bg, fg: dis_fg, state_layer: ui.Color.clear(),
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
+            }
+            .Outlined => SplitColors {
+                bg: ui.Color.clear(), fg: dis_fg, state_layer: ui.Color.clear(),
+                border: dis_bg, border_w: outline_w, elevation: .Level0,
+            }
+        }
+    }
+    match variant {
+        .Filled => SplitColors {
+            bg: c.primary, fg: c.on_primary, state_layer: c.on_primary,
+            border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
+        }
+        .Tonal => SplitColors {
+            bg: c.secondary_container, fg: c.on_secondary_container,
+            state_layer: c.on_secondary_container,
+            border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
+        }
+        .Elevated => SplitColors {
+            bg: material.surface.surface_at(c, .Level1), fg: c.primary, state_layer: c.primary,
+            border: ui.Color.clear(), border_w: 0.0, elevation: .Level1,
+        }
+        .Outlined => SplitColors {
+            bg: ui.Color.clear(), fg: c.on_surface_variant,
+            state_layer: c.on_surface_variant,
+            border: c.outline_variant, border_w: outline_w, elevation: .Level0,
+        }
+    }
+}
+
+@derive(Copy)
+priv struct SplitLeadingLayout {
+    vis_w: f32
+    text_w: f32
+    lead_pad: f32
+    icon_gap: f32
+}
+
+priv fn measure_split_leading<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    font: ui.Font,
+    m: SplitButtonMetrics,
+    icon: Option<material.icon.Icon>,
+    border_w: f32,
+    min_touch_target: bool,
+) -> SplitLeadingLayout {
+    let min_w = if min_touch_target { std.num.max<f32>(m.height, MIN_TOUCH_TARGET) } else { m.height }
+    let inset_x = 2.0 * border_w
+    match icon {
+        .Some(_) => {
+            let raw_w = v.measure_text(label, font)
+            let text_w = std.f32.ceil(raw_w * 1.08 + 4.0)
+            let lead_pad = std.num.max<f32>((text_w - raw_w * 0.94) * 0.5, 0.0)
+            let gap = std.num.max<f32>(m.icon_gap - lead_pad, 2.0)
+            let vis_w = std.f32.ceil(std.num.max<f32>(
+                lead_pad + m.pad_start + m.leading_icon_size + gap + text_w + m.pad_end + inset_x,
+                min_w,
+            ))
+            SplitLeadingLayout { vis_w, text_w, lead_pad, icon_gap: gap }
+        }
+        .None => {
+            let raw_w = v.measure_text(label, font)
+            let text_w = std.f32.ceil(raw_w * 1.12 + 4.0)
+            let vis_w = std.f32.ceil(std.num.max<f32>(
+                m.pad_start + text_w + m.pad_end + inset_x,
+                min_w,
+            ))
+            SplitLeadingLayout { vis_w, text_w, lead_pad: 0.0, icon_gap: 0.0 }
+        }
+    }
+}
+
+/// Paints the trailing chevron (`ExpandMore` rotated smoothly by `rot_t * PI` around `(12, 12)`)
+/// portably across all `pkg/ui` backends (WebGPU, Canvas 2D, macOS, Linux, Windows, iOS, Android).
+priv fn draw_split_chevron<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    size_pt: f32,
+    rot_t: f32,
+    ink: ui.Color,
+) {
+    let w = material.icon.resolve_stroke_w(size_pt, 0.0)
+    let scale = size_pt / material.icon.GRID
+    let rad = rot_t * SPLIT_PI
+    let (sin_a, cos_a) = std.f32.sin_cos(rad)
+    let st = ui.canvas.StrokeStyle { width: w, ink, caps: ui.CAP_ROUND }
+    v.canvas_static(key, ui.Size { w: size_pt, h: size_pt }) { mut c =>
+        // `ExpandMore` points on the 24×24 optical grid: (6, 9) -> (12, 15) -> (18, 9).
+        let x0 = (12.0 + (-6.0) * cos_a - (-3.0) * sin_a) * scale
+        let y0 = (12.0 + (-6.0) * sin_a + (-3.0) * cos_a) * scale
+        let x1 = (12.0 + 0.0 * cos_a - 3.0 * sin_a) * scale
+        let y1 = (12.0 + 0.0 * sin_a + 3.0 * cos_a) * scale
+        let x2 = (12.0 + 6.0 * cos_a - (-3.0) * sin_a) * scale
+        let y2 = (12.0 + 6.0 * sin_a + (-3.0) * cos_a) * scale
+        let p0 = ui.canvas.Pt.new(x0, y0)
+        let p1 = ui.canvas.Pt.new(x1, y1)
+        let p2 = ui.canvas.Pt.new(x2, y2)
+        c.line(p0, p1, st)
+        c.line(p1, p2, st)
+    }
+    v.decorative()
+}
+
+priv fn draw_split_leading_content<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    font: ui.Font,
+    m: SplitButtonMetrics,
+    lay: SplitLeadingLayout,
+    icon: Option<material.icon.Icon>,
+) needs { material.surface.ContentColor } {
+    let fg = material.surface.ContentColor.color()
+    let label_st = v.style(ui.Style { font, color: .Some(fg) })
+    match icon {
+        .Some(ic) => {
+            let row_st = v.style(ui.Style {
+                pad: ui.Insets { left: lay.lead_pad, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+            })
+            v.row("content", ui.Box {
+                w: .Fill
+                h: .Fill
+                style: row_st
+                gap: lay.icon_gap
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                v.decorative()
+                material.icon.draw(mut v, "icon", ic, m.leading_icon_size, fg)
+                v.text_box("label", label, .Fixed { pt: lay.text_w }, .Hug, label_st)
+                v.decorative()
+            }
+        }
+        .None => {
+            v.text_box("label", label, .Fill, .Fill, label_st)
+            v.decorative()
+        }
+    }
+}
+
+priv fn draw_split_trailing_content<Msg>(
+    mut v: ui.View<Msg>,
+    m: SplitButtonMetrics,
+    trailing_icon: Option<material.icon.Icon>,
+    rot_t: f32,
+) needs { material.surface.ContentColor } {
+    let fg = material.surface.ContentColor.color()
+    v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        match trailing_icon {
+            .Some(ic) => material.icon.draw(mut v, "icon", ic, m.trailing_icon_size, fg)
+            .None => draw_split_chevron(mut v, "chevron", m.trailing_icon_size, rot_t, fg)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn split_trailing_a11y_flags(expanded: bool, disabled: bool) -> u8 {
+    let ex: u8 = if expanded { ui.EXPANDED } else { 0u8 }
+    let dis: u8 = if disabled { ui.DISABLED } else { 0u8 }
+    ex | dis
+}
+
+priv fn draw_split_half_inner<Msg>(
+    mut v: ui.View<Msg>,
+    is_leading: bool,
+    label: str,
+    font: ui.Font,
+    m: SplitButtonMetrics,
+    lay: SplitLeadingLayout,
+    icon: Option<material.icon.Icon>,
+    trailing_icon: Option<material.icon.Icon>,
+    rot_t: f32,
+    fg: ui.Color,
+) {
+    provide { material.surface.ContentColor.Of(fg) } {
+        if is_leading {
+            draw_split_leading_content(mut v, label, font, m, lay, icon)
+        } else {
+            draw_split_trailing_content(mut v, m, trailing_icon, rot_t)
+        }
+    }
+}
+
+priv fn emit_split_half_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    is_leading: bool,
+    label: str,
+    a11y_label: str,
+    a11y_flags: u8,
+    font: ui.Font,
+    m: SplitButtonMetrics,
+    lay: SplitLeadingLayout,
+    icon: Option<material.icon.Icon>,
+    trailing_icon: Option<material.icon.Icon>,
+    rot_t: f32,
+    vis_w: f32,
+    vis_h: f32,
+    needs_wrap: bool,
+    phys_shape: material.shape.Shape,
+    rc: SplitColors,
+    dark: bool,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let sh = if disabled {
+        material.surface.Shadow.none()
+    } else {
+        material.surface.Shadow.for_level(rc.elevation, dark)
+    }
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if disabled {
+        (.None, .None)
+    } else {
+        (
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.PRESSED_ALPHA)),
+        )
+    }
+    let base_st = sh.apply(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(rc.fg)
+        border_w: rc.border_w
+        border: if rc.border_w > 0.0 { .Some(rc.border) } else { .None }
+        pad: ui.Insets.zero()
+        inherit_hover: needs_wrap && !disabled
+        focus_for: if disabled { ui.NO_KEY } else { id }
+    })
+    let box_st = v.style(phys_shape.apply_for(base_st, vis_w, vis_h))
+    let w_sz: ui.Sizing = .Fixed { pt: vis_w }
+    let h_sz: ui.Sizing = .Fixed { pt: vis_h }
+    if needs_wrap {
+        let hit_h: ui.Sizing = .Fixed { pt: std.num.max<f32>(vis_h, MIN_TOUCH_TARGET) }
+        {
+            let g: ui.Group = v.open_row(key, ui.Box { w: w_sz, h: hit_h, align: .Center, justify: .Center })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box { w: w_sz, h: h_sz, style: box_st })
+            defer v.end(move pg)
+            v.decorative()
+            draw_split_half_inner(
+                mut v, is_leading, label, font, m, lay, icon, trailing_icon, rot_t, rc.fg,
+            )
+        }
+    } else {
+        let g: ui.Group = v.open_stack(key, ui.Box { w: w_sz, h: h_sz, style: box_st })
+        defer v.end(move g)
+        draw_split_half_inner(
+            mut v, is_leading, label, font, m, lay, icon, trailing_icon, rot_t, rc.fg,
+        )
+    }
+    v.on_click(move msg)
+    v.describe_label(a11y_label)
+    if a11y_flags != 0u8 { v.describe(a11y_flags, "") }
+}
+
+priv fn emit_split_half_pressable<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    is_leading: bool,
+    label: str,
+    a11y_label: str,
+    a11y_flags: u8,
+    font: ui.Font,
+    m: SplitButtonMetrics,
+    lay: SplitLeadingLayout,
+    icon: Option<material.icon.Icon>,
+    trailing_icon: Option<material.icon.Icon>,
+    rot_t: f32,
+    vis_w: f32,
+    vis_h: f32,
+    needs_wrap: bool,
+    phys_shape: material.shape.Shape,
+    rc: SplitColors,
+    dark: bool,
+    disabled: bool,
+    press: material.surface.Press,
+    ripple: material.surface.RippleState,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) {
+    if disabled {
+        emit_split_half_stateless(
+            mut v, key, is_leading, label, a11y_label, a11y_flags, font, m, lay, icon, trailing_icon,
+            rot_t, vis_w, vis_h, needs_wrap, phys_shape, rc, dark, true, on_action(.Activate(move action)),
+        )
+        return
+    }
+    let id = v.scope_id().child(key)
+    let sh = material.surface.Shadow.for_level(rc.elevation, dark)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(rc.bg), .Some(rc.bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let base_st = sh.apply(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(rc.fg)
+        border_w: rc.border_w
+        border: if rc.border_w > 0.0 { .Some(rc.border) } else { .None }
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: needs_wrap
+        focus_for: id
+    })
+    let box_st = v.style(phys_shape.apply_for(base_st, vis_w, vis_h))
+    let w_sz: ui.Sizing = .Fixed { pt: vis_w }
+    let h_sz: ui.Sizing = .Fixed { pt: vis_h }
+    if needs_wrap {
+        let dy = std.num.max<f32>((press.h - vis_h) * 0.5, 0.0)
+        let local_press = material.surface.Press {
+            x: std.num.clamp<f32>(press.x, 0.0, vis_w)
+            y: std.num.clamp<f32>(press.y - dy, 0.0, vis_h)
+            w: vis_w
+            h: vis_h
+            ..press
+        }
+        let hit_h: ui.Sizing = .Fixed { pt: std.num.max<f32>(vis_h, MIN_TOUCH_TARGET) }
+        {
+            let g: ui.Group = v.open_row(key, ui.Box { w: w_sz, h: hit_h, align: .Center, justify: .Center })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box { w: w_sz, h: h_sz, style: box_st })
+            defer v.end(move pg)
+            v.decorative()
+            material.surface.paint_ripple(mut v, id, local_press, ripple, rc.state_layer)
+            draw_split_half_inner(
+                mut v, is_leading, label, font, m, lay, icon, trailing_icon, rot_t, rc.fg,
+            )
+        }
+    } else {
+        let g: ui.Group = v.open_stack(key, ui.Box { w: w_sz, h: h_sz, style: box_st })
+        defer v.end(move g)
+        material.surface.paint_ripple(mut v, id, press, ripple, rc.state_layer)
+        draw_split_half_inner(
+            mut v, is_leading, label, font, m, lay, icon, trailing_icon, rot_t, rc.fg,
+        )
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    v.describe_label(a11y_label)
+    if a11y_flags != 0u8 { v.describe(a11y_flags, "") }
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+/// Emits a themed M3E Split Button without press-ripple model state.
+///
+/// The trailing menu trigger still smoothly spring-morphs its inner corners (`inner_radius`
+/// -> Full) and rotates its chevron 180° when `expanded` toggles, and exposes `Role.Button`
+/// + `ui.EXPANDED`. Child keys under `key` are `"leading"` and `"trailing"`.
+pub fn split_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    expanded: bool,
+    spec: SplitButtonStyle,
+    move on_leading: Msg,
+    move on_trailing: Msg,
+    trailing_label: str = "More options",
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let dark = c.is_dark()
+    let m = SplitButtonMetrics.for_size(spec.size)
+    let font = spec.size.text_style_for(ty).font_aligned(.Center)
+    let rtl = v.rtl()
+    let needs_wrap = spec.min_touch_target && m.height < MIN_TOUCH_TARGET
+    let outer_r = split_outer_radius_for(spec.size, sh)
+    let inner_r = split_inner_radius_for(spec.size, sh)
+    let outer_cs = material.shape.CornerSize.pt(outer_r)
+    let rc_lead = resolve_split_colors(c, spec.variant, m.outline_w, spec.disabled_leading)
+    let rc_trail = resolve_split_colors(c, spec.variant, m.outline_w, spec.disabled_trailing)
+    let lay = measure_split_leading(mut v, label, font, m, spec.icon, rc_lead.border_w, spec.min_touch_target)
+    let lead_flags: u8 = if spec.disabled_leading { ui.DISABLED } else { 0u8 }
+    let trail_flags = split_trailing_a11y_flags(expanded, spec.disabled_trailing)
+
+    let g: ui.Group = v.open_row(key, ui.Box {
+        w: .Hug
+        h: .Hug
+        gap: SPLIT_BUTTON_GAP
+        align: .Center
+    })
+    defer v.end(move g)
+
+    let lead_logical = material.shape.Shape.corners(
+        outer_cs, material.shape.CornerSize.pt(inner_r),
+        material.shape.CornerSize.pt(inner_r), outer_cs,
+    )
+    let lead_shape = if rtl { lead_logical.mirrored() } else { lead_logical }
+    emit_split_half_stateless(
+        mut v, "leading", true, label, label, lead_flags, font, m, lay, spec.icon, spec.trailing_icon,
+        0.0, lay.vis_w, m.height, needs_wrap, lead_shape, rc_lead, dark, spec.disabled_leading, move on_leading,
+    )
+
+    let target_trail_in = if expanded { outer_r } else { inner_r }
+    let cur_trail_in = std.num.max<f32>(
+        v.spring("trail_r", target_trail_in, mo.token(.FastSpatial)),
+        0.0,
+    )
+    let rot_t = v.spring("chevron", if expanded { 1.0 } else { 0.0 }, mo.token(.FastSpatial))
+    let trail_logical = material.shape.Shape.corners(
+        material.shape.CornerSize.pt(cur_trail_in), outer_cs,
+        outer_cs, material.shape.CornerSize.pt(cur_trail_in),
+    )
+    let trail_shape = if rtl { trail_logical.mirrored() } else { trail_logical }
+    emit_split_half_stateless(
+        mut v, "trailing", false, label, trailing_label, trail_flags, font, m, lay, spec.icon, spec.trailing_icon,
+        rot_t, m.trailing_width, m.height, needs_wrap, trail_shape, rc_trail, dark, spec.disabled_trailing, move on_trailing,
+    )
+}
+
+/// Emits an expressive M3E Split Button with springy pressed and expanded corner-radius
+/// morphing, smooth 180° trailing chevron rotation, and clipped circular press ripples
+/// preserving M3's single-state-layer invariant.
+///
+/// Route `material.surface.PressAction<A>` through `s.press.route(move act)` in `on`:
+/// activation automatically clears the active press while preserving ripple fade-out.
+/// Child keys under `key` are `"leading"` and `"trailing"`.
+pub fn press_split_button<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    expanded: bool,
+    spec: SplitButtonStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move leading_action: A,
+    move trailing_action: A,
+    trailing_label: str = "More options",
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let dark = c.is_dark()
+    let m = SplitButtonMetrics.for_size(spec.size)
+    let font = spec.size.text_style_for(ty).font_aligned(.Center)
+    let rtl = v.rtl()
+    let needs_wrap = spec.min_touch_target && m.height < MIN_TOUCH_TARGET
+    let outer_r = split_outer_radius_for(spec.size, sh)
+    let inner_r = split_inner_radius_for(spec.size, sh)
+    let pressed_inner_r = split_pressed_inner_radius_for(spec.size, sh)
+    let outer_cs = material.shape.CornerSize.pt(outer_r)
+    let rc_lead = resolve_split_colors(c, spec.variant, m.outline_w, spec.disabled_leading)
+    let rc_trail = resolve_split_colors(c, spec.variant, m.outline_w, spec.disabled_trailing)
+    let lay = measure_split_leading(mut v, label, font, m, spec.icon, rc_lead.border_w, spec.min_touch_target)
+    let lead_flags: u8 = if spec.disabled_leading { ui.DISABLED } else { 0u8 }
+    let trail_flags = split_trailing_a11y_flags(expanded, spec.disabled_trailing)
+
+    let g: ui.Group = v.open_row(key, ui.Box {
+        w: .Hug
+        h: .Hug
+        gap: SPLIT_BUTTON_GAP
+        align: .Center
+    })
+    defer v.end(move g)
+
+    let lead_id = v.scope_id().child("leading")
+    let lead_pressed = !spec.disabled_leading && press.is_pressed(lead_id)
+    let lead_ripple = material.surface.sample_ripple(
+        mut v, "leading", if spec.disabled_leading { material.surface.Press {} } else { press },
+    )
+    let target_lead_in = if lead_pressed { pressed_inner_r } else { inner_r }
+    let cur_lead_in = std.num.max<f32>(
+        v.spring("lead_r", target_lead_in, mo.token(.FastSpatial)),
+        0.0,
+    )
+    let lead_logical = material.shape.Shape.corners(
+        outer_cs, material.shape.CornerSize.pt(cur_lead_in),
+        material.shape.CornerSize.pt(cur_lead_in), outer_cs,
+    )
+    let lead_shape = if rtl { lead_logical.mirrored() } else { lead_logical }
+    emit_split_half_pressable(
+        mut v, "leading", true, label, label, lead_flags, font, m, lay, spec.icon, spec.trailing_icon,
+        0.0, lay.vis_w, m.height, needs_wrap, lead_shape, rc_lead, dark, spec.disabled_leading,
+        press, lead_ripple, on_action, move leading_action,
+    )
+
+    let trail_id = v.scope_id().child("trailing")
+    let trail_pressed = !spec.disabled_trailing && press.is_pressed(trail_id)
+    let trail_ripple = material.surface.sample_ripple(
+        mut v, "trailing", if spec.disabled_trailing { material.surface.Press {} } else { press },
+    )
+    let target_trail_in = if expanded || trail_pressed { outer_r } else { inner_r }
+    let cur_trail_in = std.num.max<f32>(
+        v.spring("trail_r", target_trail_in, mo.token(.FastSpatial)),
+        0.0,
+    )
+    let rot_t = v.spring("chevron", if expanded { 1.0 } else { 0.0 }, mo.token(.FastSpatial))
+    let trail_logical = material.shape.Shape.corners(
+        material.shape.CornerSize.pt(cur_trail_in), outer_cs,
+        outer_cs, material.shape.CornerSize.pt(cur_trail_in),
+    )
+    let trail_shape = if rtl { trail_logical.mirrored() } else { trail_logical }
+    emit_split_half_pressable(
+        mut v, "trailing", false, label, trailing_label, trail_flags, font, m, lay, spec.icon, spec.trailing_icon,
+        rot_t, m.trailing_width, m.height, needs_wrap, trail_shape, rc_trail, dark, spec.disabled_trailing,
+        press, trail_ripple, on_action, move trailing_action,
+    )
+}

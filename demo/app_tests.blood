@@ -16,7 +16,7 @@ priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
     }
 }
 
-test "all 7 showcase pages pass strict layout lint at Desktop and Compact viewports" {
+test "all 10 showcase pages pass strict layout lint at Desktop, Compact, and 320px viewports" {
     let pages = Page.all()
     let s = Model.new()
     let sh = ui.FakeShell {}
@@ -38,6 +38,47 @@ test "all 7 showcase pages pass strict layout lint at Desktop and Compact viewpo
         let findings = lint_viewport(w_mob, 390.0, 844.0, true)
         assert findings.len() == 0
     }
+
+    // Narrow 320x728 viewport: ALL 10 pages pass strict layout lint AND keep every interactive
+    // control strictly contained inside the 320 pt viewport width!
+    for p in pages {
+        let s_320 = Model.new()
+        s_320.page = p
+        let w_320 = ui.Scene.open<Msg>(2048, 320.0, 728.0)
+        let _ = w_320.step_with(s_320, mut sh, ui.OutlineText {}, draw)
+        assert lint_viewport(w_320, 320.0, 728.0, true).len() == 0
+        for i in 0u64..w_320.slab.shown.presented.len() {
+            let r = w_320.slab.shown.presented[i]
+            if r.w > 0.0 && r.h > 0.0 {
+                assert r.x >= -0.5 && r.x + r.w <= 320.5
+            }
+        }
+    }
+
+    // Explicit card containment checks at 320x728 on Buttons (5 icon buttons) and Actions (groups + open FAB Menu)
+    let sb = Model.new()
+    sb.page = .Buttons
+    let wb = ui.Scene.open<Msg>(2048, 320.0, 1400.0)
+    let _ = wb.step_with(sb, mut sh, ui.OutlineText {}, draw)
+    let btn_card = ui.key("scaffold").child("shell").child("main").child("body_buttons").child("page_buttons").child("icons_btn_card")
+    let .Some(bc_r) = rect_of(wb.slab.shown, btn_card) else { assert false; return }
+    let .Some(tog_r) = rect_of(wb.slab.shown, btn_card.child("ibc").child("icon_only_col").child("icon_only_r2").child("ib_tog")) else { assert false; return }
+    assert tog_r.x >= bc_r.x && tog_r.x + tog_r.w <= bc_r.x + bc_r.w + 0.5
+    assert tog_r.w >= 48.0 && tog_r.h >= 48.0
+
+    let sa = Model.new()
+    sa.page = .Actions
+    sa.fab_menu_open = true
+    let wa = ui.Scene.open<Msg>(2048, 320.0, 1800.0)
+    let _ = wa.step_with(sa, mut sh, ui.OutlineText {}, draw)
+    let act_p320 = ui.key("scaffold").child("shell").child("main").child("body_actions").child("page_actions")
+    let .Some(grp_r) = rect_of(wa.slab.shown, act_p320.child("groups_card")) else { assert false; return }
+    let .Some(sg_r) = rect_of(wa.slab.shown, act_p320.child("groups_card").child("bgc").child("sg_sec").child("std_group")) else { assert false; return }
+    assert sg_r.x >= grp_r.x && sg_r.x + sg_r.w <= grp_r.x + grp_r.w + 0.5
+    let .Some(st_r) = rect_of(wa.slab.shown, act_p320.child("fab_menu_card").child("fmc").child("fm_stage")) else { assert false; return }
+    let .Some(fm_r) = rect_of(wa.slab.shown, act_p320.child("fab_menu_card").child("fmc").child("fm_stage").child("fm_col").child("fm_row").child("fab_menu")) else { assert false; return }
+    assert fm_r.x >= st_r.x && fm_r.x + fm_r.w <= st_r.x + st_r.w + 0.5
+    assert fm_r.y >= st_r.y && fm_r.y + fm_r.h <= st_r.y + st_r.h + 0.5
 }
 
 test "navigation, real-time theme settings (docked and modal), and animations work headlessly" {
@@ -169,11 +210,12 @@ test "compact bottom bar obeys M3 5-item 80pt spec, color swatches pass WCAG AA 
     let bar_items = nav.child("bar_items")
     assert w_mob.slab.shown.find(bar_items.child("nav_home_wrap")) is .Some(_)
     assert w_mob.slab.shown.find(bar_items.child("nav_color_wrap")) is .Some(_)
-    assert w_mob.slab.shown.find(bar_items.child("nav_typography_wrap")) is .Some(_)
-    assert w_mob.slab.shown.find(bar_items.child("nav_surfaces_wrap")) is .Some(_)
     assert w_mob.slab.shown.find(bar_items.child("nav_buttons_wrap")) is .Some(_)
+    assert w_mob.slab.shown.find(bar_items.child("nav_progress_wrap")) is .Some(_)
+    assert w_mob.slab.shown.find(bar_items.child("nav_selection_wrap")) is .Some(_)
     assert w_mob.slab.shown.find(bar_items.child("nav_shapes_wrap")) is .None
     assert w_mob.slab.shown.find(bar_items.child("nav_icons_wrap")) is .None
+    assert w_mob.slab.shown.find(bar_items.child("nav_actions_wrap")) is .None
 
     let .Some(ind_r) = rect_of(w_mob.slab.shown, bar_items.child("nav_home_wrap").child("ind_col").child("indicator")) else { assert false; return }
     assert ind_r.w == 64.0 && ind_r.h == 32.0
@@ -337,4 +379,104 @@ test "page switch resets scroll offset, 840x700 docked hides theme_pill, 680x320
     assert s4.page is .Icons && !s4.settings_open
     let _ = w4.step_with(s4, mut sh, ui.OutlineText {}, draw)
     assert w4.slab.shown.find(tg.child("top_back")) is .Some(_)
+}
+
+test "Batch 3 showcase pages (Actions & FABs, Progress, Selection) interact cleanly via shortcuts and controls" {
+    let s = Model.new()
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(2048, 1280.0, 1500.0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let main = ui.key("scaffold").child("shell").child("main")
+
+    // 1. Navigate to Actions & FABs via '8' shortcut
+    w.input_with(mut s, .Key { key: .Char { ch: '8' } }, draw, on)
+    assert s.page is .Actions
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let act_p = main.child("body_actions").child("page_actions")
+    let sp0 = act_p.child("split_card").child("spc").child("split_grid").child("sp_f_wrap").child("sp_filled")
+    w.input_with(mut s, .Activate { id: sp0.child("trailing") }, draw, on)
+    assert s.split_expanded[0]
+    w.input_with(mut s, .Activate { id: act_p.child("fab_card").child("fc").child("ext_fab_row").child("toggle_ext_fab") }, draw, on)
+    assert !s.ext_fab_expanded
+    let fm_toggle = act_p.child("fab_menu_card").child("fmc").child("fm_stage").child("fm_col").child("fm_row").child("fab_menu").child("toggle")
+    let .Some(fm_before) = rect_of(w.slab.shown, fm_toggle) else { assert false; return }
+    w.input_with(mut s, .Activate { id: fm_toggle }, draw, on)
+    assert s.fab_menu_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Tick { now_ns: 1_100_000_000u64 }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(fm_after) = rect_of(w.slab.shown, fm_toggle) else { assert false; return }
+    // Opening the FAB Menu expands upward inside the fixed stage without moving the toggle button downward!
+    assert std.f32.abs(fm_after.y - fm_before.y) < 0.5
+
+    // 2. Navigate to Progress via '9' shortcut & step morph + select 100%
+    w.input_with(mut s, .Key { key: .Char { ch: '9' } }, draw, on)
+    assert s.page is .Progress
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Tick { now_ns: 1_200_000_000u64 }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let prog_p = main.child("body_progress").child("page_progress")
+    w.input_with(mut s, .Activate { id: prog_p.child("prog_top").child("prog_top_r").child("prog_step") }, draw, on)
+    assert s.progress_phase > 0.3
+    w.input_with(mut s, .Activate { id: prog_p.child("linear_card").child("linc").child("pct_grid").child("pv_100") }, draw, on)
+    assert s.progress_value == 1.0
+
+    // 3. Navigate to Selection via '0' shortcut & exercise Switch, tri-state Checkbox, Radio
+    w.input_with(mut s, .Key { key: .Char { ch: '0' } }, draw, on)
+    assert s.page is .Selection
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Tick { now_ns: 1_800_000_000u64 }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let sel_p = main.child("body_selection").child("page_selection")
+    let sw0_before = s.sel_switches[0]
+    w.input_with(mut s, .Activate { id: sel_p.child("sw_card").child("swc").child("sw_row_0") }, draw, on)
+    assert s.sel_switches[0] == !sw0_before
+    w.input_with(mut s, .Activate { id: sel_p.child("cb_card").child("cbc").child("cb_parent") }, draw, on)
+    assert s.sel_checks[0] && s.sel_checks[1] && s.sel_checks[2]
+    w.input_with(mut s, .Activate { id: sel_p.child("rd_card").child("rdc").child("rd_2") }, draw, on)
+    assert s.sel_radio == 2u64
+}
+
+test "rapid Progress Animate -> Pause -> Animate and page navigation never spawn duplicate ProgressTick chains" {
+    let s = Model.new()
+    s.page = .Progress
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(2048, 1280.0, 860.0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    let play_btn = ui.key("scaffold").child("shell").child("main").child("body_progress").child("page_progress").child("prog_top").child("prog_top_r").child("prog_play")
+    let start_ms = s.loading_state.elapsed_ms
+
+    // Anchor clock at 10 ms, then click Animate -> Pause -> Animate rapidly within one 33 ms interval!
+    w.input_with(mut s, .Tick { now_ns: 10_000_000u64 }, draw, on)
+    w.input_with(mut s, .Activate { id: play_btn }, draw, on) // gen 1, due at 43 ms
+    assert s.progress_animating && s.progress_timer_gen == 1u64
+    w.input_with(mut s, .Tick { now_ns: 15_000_000u64 }, draw, on)
+    w.input_with(mut s, .Activate { id: play_btn }, draw, on) // gen 2 (paused)
+    assert !s.progress_animating && s.progress_timer_gen == 2u64
+    w.input_with(mut s, .Tick { now_ns: 20_000_000u64 }, draw, on)
+    w.input_with(mut s, .Activate { id: play_btn }, draw, on) // gen 3, due at 53 ms
+    assert s.progress_animating && s.progress_timer_gen == 3u64
+
+    // At 45 ms, gen 1's stale timer fires -> MUST be ignored (0 ms elapsed advance)!
+    w.input_with(mut s, .Tick { now_ns: 45_000_000u64 }, draw, on)
+    assert s.loading_state.elapsed_ms == start_ms
+
+    // At 55 ms, gen 3's live timer fires -> advances by EXACTLY one 33 ms tick (not 66 ms)!
+    w.input_with(mut s, .Tick { now_ns: 55_000_000u64 }, draw, on)
+    assert s.loading_state.elapsed_ms == start_ms + 33u64
+
+    // Navigating away via '1' (Home) and back via '9' (Progress) + re-enabling invalidates gen 3's queued timer!
+    let gen3 = s.progress_timer_gen
+    w.input_with(mut s, .Key { key: .Char { ch: '1' } }, draw, on)
+    assert !s.progress_animating && s.page is .Home
+    w.input_with(mut s, .Key { key: .Char { ch: '9' } }, draw, on)
+    assert s.page is .Progress
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let after_nav_ms = s.loading_state.elapsed_ms
+    let stale_cmds = on(mut s, .Direct(.ProgressTick { gen: gen3 }), ui.Cmds.new<Msg>())
+    assert s.loading_state.elapsed_ms == after_nav_ms
+    assert stale_cmds.len() == 0u64
 }

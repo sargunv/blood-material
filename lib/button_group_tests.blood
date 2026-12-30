@@ -1,0 +1,785 @@
+namespace material.button_group_tests
+
+@derive(Copy, Eq)
+enum Action {
+    SingleSelect(u64)
+    MultiToggle(u64)
+    StandardToggle(u64)
+    StandardPush(u64)
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Direct(Action)
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_single(move act: material.surface.PressAction<u64>) -> Msg {
+    match act {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(ix) => .Interact(.Activate(.SingleSelect(ix)))
+    }
+}
+
+fn wrap_standard(move act: material.surface.PressAction<u64>) -> Msg {
+    match act {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(ix) => .Interact(.Activate(.StandardToggle(ix)))
+    }
+}
+
+@derive(Copy)
+struct Harness {
+    dark: bool = true
+    single_ix: u64 = 0
+    multi_0: bool = true
+    multi_1: bool = false
+    multi_2: bool = true
+    std_0: bool = false
+    std_1: bool = true
+    std_2: bool = false
+    push_hits: u64 = 0
+    last_push: u64 = 99
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 14.0, style: root_st }) { mut v =>
+        // 1. Connected single-select (Small, Round, Tonal) with disabled 4th item.
+        let single_items: [material.ButtonGroupItem; 4] = [
+            material.ButtonGroupItem { label: "Day", icon: .Some(.LightMode), checked: s.single_ix == 0u64 },
+            material.ButtonGroupItem { label: "Week", checked: s.single_ix == 1u64 },
+            material.ButtonGroupItem { label: "Month", checked: s.single_ix == 2u64 },
+            material.ButtonGroupItem { label: "Year", checked: s.single_ix == 3u64, disabled: true },
+        ]
+        material.press_connected_button_group(
+            mut v, "conn_single", single_items,
+            material.ConnectedButtonGroupStyle { variant: .Tonal, size: .Small, shape: .Round },
+            s.press, wrap_single,
+        )
+
+        // 2. Connected multi-select (ExtraSmall, Outlined) with 48pt touch target.
+        let multi_items: [material.ButtonGroupItem; 3] = [
+            material.ButtonGroupItem { label: "Bold", checked: s.multi_0 },
+            material.ButtonGroupItem { label: "Italic", checked: s.multi_1 },
+            material.ButtonGroupItem { label: "Mono", checked: s.multi_2 },
+        ]
+        material.connected_button_group(
+            mut v, "conn_multi", multi_items,
+            material.ConnectedButtonGroupStyle { variant: .Outlined, size: .ExtraSmall, shape: .Round },
+        ) { i => .Direct(.MultiToggle(i)) }
+
+        // 3. Standard expressive button group (Medium, Round, Toggle) with sibling width expansion.
+        let std_items: [material.ButtonGroupItem; 3] = [
+            material.ButtonGroupItem { label: "Gallery", icon: .Some(.Palette), checked: s.std_0 },
+            material.ButtonGroupItem { label: "Expressive", icon: .Some(.Sparkles), checked: s.std_1 },
+            material.ButtonGroupItem { label: "Settings", icon: .Some(.Tune), checked: s.std_2 },
+        ]
+        material.press_standard_button_group(
+            mut v, "std_group", std_items,
+            material.StandardButtonGroupStyle {
+                variant: .Filled
+                size: .Medium
+                shape: .Round
+                toggle: true
+            },
+            s.press, wrap_standard,
+        )
+
+        // 4. Standard push group (Small, Square, non-toggle) + icon-only item.
+        let push_items: [material.ButtonGroupItem; 3] = [
+            material.ButtonGroupItem { label: "Add", icon: .Some(.Add), icon_only: true },
+            material.ButtonGroupItem { label: "Refresh", icon: .Some(.Refresh) },
+            material.ButtonGroupItem { label: "Search", icon: .Some(.Search), disabled: true },
+        ]
+        material.standard_button_group(
+            mut v, "std_push", push_items,
+            material.StandardButtonGroupStyle {
+                variant: .Elevated
+                size: .Small
+                shape: .Square
+                toggle: false
+            },
+        ) { i => .Direct(.StandardPush(i)) }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_action(mut s: Harness, action: Action) {
+    match action {
+        .SingleSelect(ix) => { s.single_ix = ix }
+        .MultiToggle(ix) => {
+            if ix == 0u64 { s.multi_0 = !s.multi_0 }
+            if ix == 1u64 { s.multi_1 = !s.multi_1 }
+            if ix == 2u64 { s.multi_2 = !s.multi_2 }
+        }
+        .StandardToggle(ix) => {
+            if ix == 0u64 { s.std_0 = !s.std_0 }
+            if ix == 1u64 { s.std_1 = !s.std_1 }
+            if ix == 2u64 { s.std_2 = !s.std_2 }
+        }
+        .StandardPush(ix) => {
+            s.push_hits += 1
+            s.last_push = ix
+        }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(action) => apply_action(mut s, action)
+        .Interact(pa) => {
+            if s.press.route(move pa) is .Some(action) {
+                apply_action(mut s, action)
+            }
+        }
+    }
+    move cmds
+}
+
+test "M3E connected button group inner tokens and LTR/RTL positional/checked corner shapes match spec" {
+    assert material.CONNECTED_GROUP_GAP == 2.0
+    assert material.STANDARD_GROUP_GAP == 8.0
+    assert material.STANDARD_EXPAND_RATIO == 0.15
+
+    assert material.connected_inner_token(.ExtraSmall) == .ExtraSmall
+    assert material.connected_inner_token(.Small) == .Small
+    assert material.connected_inner_token(.Medium) == .Small
+    assert material.connected_inner_token(.Large) == .Large
+    assert material.connected_inner_token(.ExtraLarge) == .LargeIncreased
+
+    let sh = material.shape.Shapes.baseline()
+
+    // Small Round 3-item LTR: outer=20, inner=8.
+    let s0 = material.connected_item_shape(0u64, 3u64, .Small, .Round, .Unchecked, sh).resolve(80.0, 40.0)
+    let s1 = material.connected_item_shape(1u64, 3u64, .Small, .Round, .Unchecked, sh).resolve(80.0, 40.0)
+    let s2 = material.connected_item_shape(2u64, 3u64, .Small, .Round, .Unchecked, sh).resolve(80.0, 40.0)
+    assert s0.tl == 20.0 && s0.bl == 20.0 && s0.tr == 8.0 && s0.br == 8.0
+    assert s1.tl == 8.0 && s1.tr == 8.0 && s1.br == 8.0 && s1.bl == 8.0
+    assert s2.tl == 8.0 && s2.bl == 8.0 && s2.tr == 20.0 && s2.br == 20.0
+
+    // ExtraSmall inner = 4, outer = 16.
+    let xs0 = material.connected_item_shape(0u64, 3u64, .ExtraSmall, .Round, .Unchecked, sh).resolve(64.0, 32.0)
+    assert xs0.tl == 16.0 && xs0.bl == 16.0 && xs0.tr == 4.0 && xs0.br == 4.0
+
+    // Checked item morphs ALL 4 corners to Full (20pt on Small).
+    let chk = material.connected_item_shape(1u64, 3u64, .Small, .Round, .Checked, sh).resolve(80.0, 40.0)
+    assert chk.tl == 20.0 && chk.tr == 20.0 && chk.br == 20.0 && chk.bl == 20.0
+
+    // RTL mirrors leading outer to right (tr/br=20) and trailing outer to left (tl/bl=20).
+    let r0 = material.connected_item_shape(0u64, 3u64, .Small, .Round, .Unchecked, sh).mirrored().resolve(80.0, 40.0)
+    let r2 = material.connected_item_shape(2u64, 3u64, .Small, .Round, .Unchecked, sh).mirrored().resolve(80.0, 40.0)
+    assert r0.tr == 20.0 && r0.br == 20.0 && r0.tl == 8.0 && r0.bl == 8.0
+    assert r2.tl == 20.0 && r2.bl == 20.0 && r2.tr == 8.0 && r2.br == 8.0
+
+    // Single-item connected group rounds all 4 corners to outer.
+    let solo = material.connected_item_shape(0u64, 1u64, .Small, .Round, .Unchecked, sh).resolve(80.0, 40.0)
+    assert solo.tl == 20.0 && solo.tr == 20.0 && solo.br == 20.0 && solo.bl == 20.0
+}
+
+test "connected and standard button groups lay out cleanly in dark and light themes with 0 lint findings" {
+    let polarities = [true, false]
+    for dark in polarities {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(512, 900.0, 420.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 900.0, 420.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0
+
+        let root = ui.key("root")
+
+        // Connected Small: 48pt vertical touch target, 40pt pill height, exact 2pt visual gap.
+        let cs = root.child("conn_single")
+        let c0 = material.button_group_item_id(cs, 0u64)
+        let c1 = material.button_group_item_id(cs, 1u64)
+        let c2 = material.button_group_item_id(cs, 2u64)
+        let .Some(r0_hit) = rect_of(w.slab.shown, c0) else { assert false; return }
+        let .Some(r0_p) = rect_of(w.slab.shown, c0.child("pill")) else { assert false; return }
+        let .Some(r1_p) = rect_of(w.slab.shown, c1.child("pill")) else { assert false; return }
+        let .Some(r2_p) = rect_of(w.slab.shown, c2.child("pill")) else { assert false; return }
+        assert r0_hit.w >= 48.0 && r0_hit.h == 48.0
+        assert r0_p.h == 40.0 && r1_p.h == 40.0
+        assert std.f32.abs((r1_p.x - (r0_p.x + r0_p.w)) - 2.0) < 0.05
+        assert std.f32.abs((r2_p.x - (r1_p.x + r1_p.w)) - 2.0) < 0.05
+
+        // Connected XS: 48x48 min touch target, 32pt visual pill, exact 2pt gap.
+        let cm = root.child("conn_multi")
+        let m0 = material.button_group_item_id(cm, 0u64)
+        let m1 = material.button_group_item_id(cm, 1u64)
+        let .Some(mr0_h) = rect_of(w.slab.shown, m0) else { assert false; return }
+        let .Some(mr0_p) = rect_of(w.slab.shown, m0.child("pill")) else { assert false; return }
+        let .Some(mr1_p) = rect_of(w.slab.shown, m1.child("pill")) else { assert false; return }
+        assert mr0_h.w >= 48.0 && mr0_h.h == 48.0 && mr0_p.h == 32.0
+        assert std.f32.abs((mr1_p.x - (mr0_p.x + mr0_p.w)) - 2.0) < 0.05
+
+        // Standard Medium: exact 8pt gap, 56pt height, Style.transition: .Inherit.
+        let sg = root.child("std_group")
+        let s0 = material.button_group_item_id(sg, 0u64)
+        let s1 = material.button_group_item_id(sg, 1u64)
+        let .Some(sr0) = rect_of(w.slab.shown, s0) else { assert false; return }
+        let .Some(sr1) = rect_of(w.slab.shown, s1) else { assert false; return }
+        assert sr0.h == 56.0 && sr1.h == 56.0
+        assert std.f32.abs((sr1.x - (sr0.x + sr0.w)) - 8.0) < 0.05
+        let .Some(s0_ix) = w.slab.shown.find(s0) else { assert false; return }
+        assert w.slab.shown.style[s0_ix].transition is .Inherit
+    }
+}
+
+test "connected group morphs checked items to Full pill, supports single & multi select, exposes aria-pressed, and respects disabled" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 900.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let root = ui.key("root")
+    let cs = root.child("conn_single")
+    let c0 = material.button_group_item_id(cs, 0u64)
+    let c1 = material.button_group_item_id(cs, 1u64)
+    let c3 = material.button_group_item_id(cs, 3u64)
+
+    // Initially item 0 is checked (Full 20pt), item 1 is unchecked middle (8pt), item 3 is disabled trailing.
+    let .Some(ix0) = w.slab.shown.find(c0.child("pill")) else { assert false; return }
+    let .Some(ix1) = w.slab.shown.find(c1.child("pill")) else { assert false; return }
+    assert w.slab.shown.style[ix0].radius == 20.0 && w.slab.shown.style[ix0].radii is .None
+    assert w.slab.shown.style[ix1].radius == 8.0 && w.slab.shown.style[ix1].radii is .None
+
+    let .Some(sem0) = w.a11y.node(c0) else { assert false; return }
+    let .Some(sem1) = w.a11y.node(c1) else { assert false; return }
+    let .Some(sem3) = w.a11y.node(c3) else { assert false; return }
+    assert sem0.role is .Button && (sem0.flags & ui.SELECTABLE) != 0u8 && (sem0.flags & ui.SELECTED) != 0u8
+    assert sem1.role is .Button && (sem1.flags & ui.SELECTABLE) != 0u8 && (sem1.flags & ui.SELECTED) == 0u8
+    assert sem3.role is .Button && (sem3.flags & ui.DISABLED) != 0u8 && (sem3.flags & ui.SELECTABLE) != 0u8
+
+    // Activate middle item 1 -> item 1 morphs smoothly 8 -> 20, item 0 morphs back to asymmetric (20, 8).
+    w.input_with(mut s, .Activate { id: c1 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert s.single_ix == 1u64
+    let .Some(sem1_on) = w.a11y.node(c1) else { assert false; return }
+    assert (sem1_on.flags & ui.SELECTED) != 0u8
+
+    // Mid-flight after 32ms: item 1 radius is moving upward from 8 toward 20.
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix1_mid) = w.slab.shown.find(c1.child("pill")) else { assert false; return }
+    assert w.slab.shown.style[ix1_mid].radius > 8.0
+
+    // Settled after 800ms: item 1 is Full 20pt, item 0 is asymmetric (tl/bl=20, tr/br=8).
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix1_end) = w.slab.shown.find(c1.child("pill")) else { assert false; return }
+    assert std.f32.abs(w.slab.shown.style[ix1_end].radius - 20.0) < 0.05
+    let .Some(ix0_end) = w.slab.shown.find(c0.child("pill")) else { assert false; return }
+    let .Some(r0_end) = w.slab.shown.style[ix0_end].radii else { assert false; return }
+    assert std.f32.abs(r0_end.tl - 20.0) < 0.05 && std.f32.abs(r0_end.tr - 8.0) < 0.05
+
+    // Disabled item 3 drops pointer clicks and Activate.
+    let .Some(r3) = rect_of(w.slab.shown, c3) else { assert false; return }
+    w.input_with(mut s, .Down { x: r3.x + r3.w * 0.5, y: r3.y + r3.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: r3.x + r3.w * 0.5, y: r3.y + r3.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: c3 }, draw_harness, on_harness)
+    assert s.single_ix == 1u64
+
+    // Multi-select connected group allows multiple items checked simultaneously.
+    let cm = root.child("conn_multi")
+    let m0 = material.button_group_item_id(cm, 0u64)
+    let m1 = material.button_group_item_id(cm, 1u64)
+    let m2 = material.button_group_item_id(cm, 2u64)
+    w.input_with(mut s, .Activate { id: m1 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert s.multi_0 && s.multi_1 && s.multi_2
+    let .Some(sm0) = w.a11y.node(m0) else { assert false; return }
+    let .Some(sm1) = w.a11y.node(m1) else { assert false; return }
+    let .Some(sm2) = w.a11y.node(m2) else { assert false; return }
+    assert (sm0.flags & ui.SELECTED) != 0u8
+    assert (sm1.flags & ui.SELECTED) != 0u8
+    assert (sm2.flags & ui.SELECTED) != 0u8
+}
+
+test "standard group expands pressed item by +15% while compressing direct neighbors to keep total group width balanced" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 900.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let sg = ui.key("root").child("std_group")
+    let s0 = material.button_group_item_id(sg, 0u64)
+    let s1 = material.button_group_item_id(sg, 1u64)
+    let s2 = material.button_group_item_id(sg, 2u64)
+
+    let .Some(r0_rest) = rect_of(w.slab.shown, s0) else { assert false; return }
+    let .Some(r1_rest) = rect_of(w.slab.shown, s1) else { assert false; return }
+    let .Some(r2_rest) = rect_of(w.slab.shown, s2) else { assert false; return }
+    let .Some(row_rest) = rect_of(w.slab.shown, sg) else { assert false; return }
+    let total_rest = r0_rest.w + r1_rest.w + r2_rest.w
+
+    // Press middle item 1 -> expands ~+15%, both neighbors 0 and 2 compress proportionally.
+    let cx1 = r1_rest.x + r1_rest.w * 0.5
+    let cy1 = r1_rest.y + r1_rest.h * 0.5
+    w.input_with(mut s, .Down { x: cx1, y: cy1 }, draw_harness, on_harness)
+    assert s.press.is_pressed(s1)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Mid-flight (32ms): item 1 is expanding, neighbors compressing, total width strictly balanced!
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(r0_mid) = rect_of(w.slab.shown, s0) else { assert false; return }
+    let .Some(r1_mid) = rect_of(w.slab.shown, s1) else { assert false; return }
+    let .Some(r2_mid) = rect_of(w.slab.shown, s2) else { assert false; return }
+    assert r1_mid.w > r1_rest.w + 2.0
+    assert r0_mid.w < r0_rest.w - 1.0 && r2_mid.w < r2_rest.w - 1.0
+    assert std.f32.abs((r0_mid.w + r1_mid.w + r2_mid.w) - total_rest) < 0.25
+
+    // Settled pressed (600ms): +15% expansion, balanced total width, single-state-layer ripple, 0 lint findings!
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(r0_prs) = rect_of(w.slab.shown, s0) else { assert false; return }
+    let .Some(r1_prs) = rect_of(w.slab.shown, s1) else { assert false; return }
+    let .Some(r2_prs) = rect_of(w.slab.shown, s2) else { assert false; return }
+    let .Some(row_prs) = rect_of(w.slab.shown, sg) else { assert false; return }
+    assert r1_prs.w > r1_rest.w * 1.12
+    assert r0_prs.w < r0_rest.w && r2_prs.w < r2_rest.w
+    assert std.f32.abs((r0_prs.w + r1_prs.w + r2_prs.w) - total_rest) < 0.25
+    assert std.f32.abs(row_prs.w - row_rest.w) < 0.25
+
+    let pressed_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 900.0, 420.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert pressed_findings.len() == 0
+
+    let rip_id = s1.child("ripple_wrap").child("ripple")
+    let .Some(rip_ix) = w.slab.shown.find(rip_id) else { assert false; return }
+    assert w.slab.shown.style[rip_ix].corners == ui.CornerShape.Circle
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let .Some(s1_ix) = w.slab.shown.find(s1) else { assert false; return }
+    assert w.slab.shown.style[s1_ix].hover_bg == .Some(scheme.primary)
+
+    // Release inside toggles item 1 and springs widths back to exact resting values.
+    w.input_with(mut s, .Up { x: cx1, y: cy1 }, draw_harness, on_harness)
+    assert !s.press.is_pressed(s1) && !s.std_1
+    w.input_with(mut s, .Tick { now_ns: 1_500_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(r1_back) = rect_of(w.slab.shown, s1) else { assert false; return }
+    assert std.f32.abs(r1_back.w - r1_rest.w) < 0.1
+
+    // Press edge item 0 -> item 0 expands, direct neighbor 1 compresses, non-neighbor 2 stays untouched!
+    w.input_with(mut s, .Down { x: r0_rest.x + r0_rest.w * 0.5, y: r0_rest.y + r0_rest.h * 0.5 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 2_100_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(e0) = rect_of(w.slab.shown, s0) else { assert false; return }
+    let .Some(e1) = rect_of(w.slab.shown, s1) else { assert false; return }
+    let .Some(e2) = rect_of(w.slab.shown, s2) else { assert false; return }
+    assert e0.w > r0_rest.w + 5.0
+    assert e1.w < r1_rest.w - 5.0
+    assert std.f32.abs(e2.w - r2_rest.w) < 0.1
+    assert std.f32.abs((e0.w + e1.w + e2.w) - total_rest) < 0.25
+
+    // Standard non-toggle push group does not set SELECTABLE and activates normally.
+    let sp = ui.key("root").child("std_push")
+    let p0 = material.button_group_item_id(sp, 0u64)
+    let p1 = material.button_group_item_id(sp, 1u64)
+    let .Some(p0_sem) = w.a11y.node(p0) else { assert false; return }
+    assert p0_sem.role is .Button && (p0_sem.flags & ui.SELECTABLE) == 0u8
+    assert w.a11y.speak(p0) == "Add, button"
+    w.input_with(mut s, .Activate { id: p1 }, draw_harness, on_harness)
+    assert s.push_hits == 1 && s.last_push == 1u64
+}
+
+priv fn draw_rtl_group(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0), direction: .RightToLeft })
+        v.col("rtl_root", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: root_st }) { mut v =>
+            let items: [material.ButtonGroupItem; 3] = [
+                material.ButtonGroupItem { label: "Start", checked: false },
+                material.ButtonGroupItem { label: "Mid", checked: true },
+                material.ButtonGroupItem { label: "End", checked: false },
+            ]
+            material.press_connected_button_group(
+                mut v, "rtl_conn", items,
+                material.ConnectedButtonGroupStyle { variant: .Tonal, size: .Small, shape: .Round },
+                s.press, wrap_single,
+            )
+        }
+    }
+}
+
+test "RTL connected button group mirrors segment order and asymmetric corner radii with 0 lint findings" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 480.0, 160.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_group)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 160.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    let cg = ui.key("rtl_root").child("rtl_conn")
+    let p0 = material.button_group_item_id(cg, 0u64).child("pill")
+    let p1 = material.button_group_item_id(cg, 1u64).child("pill")
+    let p2 = material.button_group_item_id(cg, 2u64).child("pill")
+    let .Some(r0) = rect_of(w.slab.shown, p0) else { assert false; return }
+    let .Some(r1) = rect_of(w.slab.shown, p1) else { assert false; return }
+    let .Some(r2) = rect_of(w.slab.shown, p2) else { assert false; return }
+
+    // RTL order: item 0 (Start) is rightmost, item 1 middle, item 2 (End) leftmost, exact 2pt gaps.
+    assert r0.x > r1.x && r1.x > r2.x
+    assert std.f32.abs((r0.x - (r1.x + r1.w)) - 2.0) < 0.05
+    assert std.f32.abs((r1.x - (r2.x + r2.w)) - 2.0) < 0.05
+
+    // Mirrored corners: item 0 outer-right=20 inner-left=8; item 1 checked=20 all around; item 2 outer-left=20 inner-right=8.
+    let .Some(ix0) = w.slab.shown.find(p0) else { assert false; return }
+    let .Some(ix1) = w.slab.shown.find(p1) else { assert false; return }
+    let .Some(ix2) = w.slab.shown.find(p2) else { assert false; return }
+    let .Some(rad0) = w.slab.shown.style[ix0].radii else { assert false; return }
+    let .Some(rad2) = w.slab.shown.style[ix2].radii else { assert false; return }
+    assert rad0.tr == 20.0 && rad0.br == 20.0 && rad0.tl == 8.0 && rad0.bl == 8.0
+    assert w.slab.shown.style[ix1].radius == 20.0 && w.slab.shown.style[ix1].radii is .None
+    assert rad2.tl == 20.0 && rad2.bl == 20.0 && rad2.tr == 8.0 && rad2.br == 8.0
+}
+
+priv fn draw_extras_group(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+        v.col("ex_root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+            let items: [material.ButtonGroupItem; 3] = [
+                material.ButtonGroupItem { label: "One", checked: s.single_ix == 0u64 },
+                material.ButtonGroupItem { label: "Two", checked: s.single_ix == 1u64 },
+                material.ButtonGroupItem { label: "Three", checked: s.single_ix == 2u64 },
+            ]
+            material.press_connected_button_group(
+                mut v, "fill_conn", items,
+                material.ConnectedButtonGroupStyle {
+                    variant: .Filled
+                    size: .ExtraSmall
+                    shape: .Square
+                    fill: true
+                },
+                s.press, wrap_single,
+            )
+        }
+    }
+}
+
+test "fill connected group, square connected group, and 48x48 touch margin clicks work cleanly" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 480.0, 140.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_extras_group)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 140.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    let fc = ui.key("ex_root").child("fill_conn")
+    let i0 = material.button_group_item_id(fc, 0u64)
+    let i2 = material.button_group_item_id(fc, 2u64)
+    let .Some(r0) = rect_of(w.slab.shown, i0) else { assert false; return }
+    let .Some(r2) = rect_of(w.slab.shown, i2) else { assert false; return }
+    // Fill segments split container width equally; Square outer radius = 12pt on XS (checked item 0 = 16pt full).
+    assert std.f32.abs(r0.w - r2.w) < 1.0 && r0.w > 130.0
+    let .Some(ix2) = w.slab.shown.find(i2.child("pill")) else { assert false; return }
+    let .Some(rad2) = w.slab.shown.style[ix2].radii else { assert false; return }
+    assert rad2.tl == 4.0 && rad2.tr == 12.0
+
+    // Click inside top 8pt touch margin of item 2 (XS 32pt pill in 48pt hit box) activates cleanly!
+    w.input_with(mut s, .Down { x: r2.x + r2.w * 0.5, y: r2.y + 2.0 }, draw_extras_group, on_harness)
+    assert s.press.is_pressed(i2)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_extras_group)
+    w.input_with(mut s, .Up { x: r2.x + r2.w * 0.5, y: r2.y + 2.0 }, draw_extras_group, on_harness)
+    assert s.single_ix == 2u64
+}
+
+priv fn draw_small_touch_group(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+        v.col("sm_root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+            // Case 1: Small Standard group with icon-only neighbors flanking a labeled center button.
+            let icon_flanked: [material.ButtonGroupItem; 3] = [
+                material.ButtonGroupItem { label: "Add", icon: .Some(.Add), icon_only: true, checked: s.std_0 },
+                material.ButtonGroupItem { label: "Expressive", checked: s.std_1 },
+                material.ButtonGroupItem { label: "Tune", icon: .Some(.Tune), icon_only: true, checked: s.std_2 },
+            ]
+            material.press_standard_button_group(
+                mut v, "icon_flanked", icon_flanked,
+                material.StandardButtonGroupStyle { variant: .Tonal, size: .Small, shape: .Round, toggle: true },
+                s.press, wrap_standard,
+            )
+
+            // Case 2: Small Standard group with 1 icon-only neighbor + 1 tight labeled neighbor (~56-62pt).
+            let mixed_tight: [material.ButtonGroupItem; 3] = [
+                material.ButtonGroupItem { label: "Star", icon: .Some(.Star), icon_only: true, checked: s.std_0 },
+                material.ButtonGroupItem { label: "Center Action", checked: s.std_1 },
+                material.ButtonGroupItem { label: "Go", checked: s.std_2 },
+            ]
+            material.press_standard_button_group(
+                mut v, "mixed_tight", mixed_tight,
+                material.StandardButtonGroupStyle { variant: .Filled, size: .Small, shape: .Round, toggle: true },
+                s.press, wrap_standard,
+            )
+        }
+    }
+}
+
+test "small standard group preserves 48pt neighbor touch targets across spring overshoot and settled press" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 560.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+
+    let root = ui.key("sm_root")
+
+    // Case 1: icon-only neighbors flanking a labeled center button.
+    let g1 = root.child("icon_flanked")
+    let a0 = material.button_group_item_id(g1, 0u64)
+    let a1 = material.button_group_item_id(g1, 1u64)
+    let a2 = material.button_group_item_id(g1, 2u64)
+    let .Some(ra0) = rect_of(w.slab.shown, a0) else { assert false; return }
+    let .Some(ra1) = rect_of(w.slab.shown, a1) else { assert false; return }
+    let .Some(ra2) = rect_of(w.slab.shown, a2) else { assert false; return }
+    assert ra0.w == 48.0 && ra0.h == 48.0 && ra2.w == 48.0 && ra2.h == 48.0
+    let total1 = ra0.w + ra1.w + ra2.w
+
+    w.input_with(mut s, .Down { x: ra1.x + ra1.w * 0.5, y: ra1.y + ra1.h * 0.5 }, draw_small_touch_group, on_harness)
+    assert s.press.is_pressed(a1)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+
+    // Sample across mid-flight overshoot (16..160ms) and settled (600ms): both icon-only neighbors stay >= 48pt.
+    let ticks1: [u64; 6] = [16_000_000u64, 32_000_000u64, 64_000_000u64, 96_000_000u64, 144_000_000u64, 600_000_000u64]
+    for ts in ticks1 {
+        w.input_with(mut s, .Tick { now_ns: ts }, draw_small_touch_group, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+        let .Some(p0) = rect_of(w.slab.shown, a0) else { assert false; return }
+        let .Some(p1) = rect_of(w.slab.shown, a1) else { assert false; return }
+        let .Some(p2) = rect_of(w.slab.shown, a2) else { assert false; return }
+        assert p0.w >= 48.0 && p0.h == 48.0
+        assert p2.w >= 48.0 && p2.h == 48.0
+        assert std.f32.abs((p0.w + p1.w + p2.w) - total1) < 0.25
+    }
+    w.input_with(mut s, .Up { x: ra1.x + ra1.w + 200.0, y: ra1.y }, draw_small_touch_group, on_harness)
+
+    // Case 2: icon-only left neighbor + tight labeled right neighbor ("Go", >48pt) flanking a wide center button.
+    let g2 = root.child("mixed_tight")
+    let b0 = material.button_group_item_id(g2, 0u64)
+    let b1 = material.button_group_item_id(g2, 1u64)
+    let b2 = material.button_group_item_id(g2, 2u64)
+    let .Some(rb0) = rect_of(w.slab.shown, b0) else { assert false; return }
+    let .Some(rb1) = rect_of(w.slab.shown, b1) else { assert false; return }
+    let .Some(rb2) = rect_of(w.slab.shown, b2) else { assert false; return }
+    assert rb0.w == 48.0 && rb2.w > 48.0
+    let total2 = rb0.w + rb1.w + rb2.w
+
+    w.input_with(mut s, .Down { x: rb1.x + rb1.w * 0.5, y: rb1.y + rb1.h * 0.5 }, draw_small_touch_group, on_harness)
+    assert s.press.is_pressed(b1)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+
+    let ticks2: [u64; 6] = [616_000_000u64, 632_000_000u64, 664_000_000u64, 696_000_000u64, 744_000_000u64, 1_200_000_000u64]
+    for ts in ticks2 {
+        w.input_with(mut s, .Tick { now_ns: ts }, draw_small_touch_group, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+        let .Some(q0) = rect_of(w.slab.shown, b0) else { assert false; return }
+        let .Some(q1) = rect_of(w.slab.shown, b1) else { assert false; return }
+        let .Some(q2) = rect_of(w.slab.shown, b2) else { assert false; return }
+        // Icon-only left neighbor stays >= 48pt; labeled right neighbor compresses while staying >= 48pt even at overshoot peak!
+        assert q0.w >= 48.0 && q0.h == 48.0
+        assert q2.w >= 48.0 && q2.h == 48.0
+        assert std.f32.abs((q0.w + q1.w + q2.w) - total2) < 0.25
+    }
+    // Center button visibly expanded by absorbing the right neighbor's safe headroom (> 0pt).
+    let .Some(q1_end) = rect_of(w.slab.shown, b1) else { assert false; return }
+    let .Some(q2_end) = rect_of(w.slab.shown, b2) else { assert false; return }
+    assert q1_end.w > rb1.w + 1.0 && q2_end.w < rb2.w - 1.0 && q2_end.w >= 48.0
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 560.0, 200.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+}
+
+test "rapid retargeting on mixed_tight keeps every hit target >= 48pt and total width strictly balanced on every 16ms frame" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 560.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+
+    let g2 = ui.key("sm_root").child("mixed_tight")
+    let b0 = material.button_group_item_id(g2, 0u64)
+    let b1 = material.button_group_item_id(g2, 1u64)
+    let b2 = material.button_group_item_id(g2, 2u64)
+    let .Some(rb0) = rect_of(w.slab.shown, b0) else { assert false; return }
+    let .Some(rb1) = rect_of(w.slab.shown, b1) else { assert false; return }
+    let .Some(rb2) = rect_of(w.slab.shown, b2) else { assert false; return }
+    let .Some(row0) = rect_of(w.slab.shown, g2) else { assert false; return }
+    let total_rest = rb0.w + rb1.w + rb2.w
+
+    // 1. Press left icon-only button (index 0) and settle at 600ms.
+    w.input_with(mut s, .Down { x: rb0.x + rb0.w * 0.5, y: rb0.y + rb0.h * 0.5 }, draw_small_touch_group, on_harness)
+    assert s.press.is_pressed(b0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_small_touch_group, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+
+    // 2. Release left icon-only button at 608ms (starting underdamped return spring toward 48pt).
+    w.input_with(mut s, .Tick { now_ns: 608_000_000u64 }, draw_small_touch_group, on_harness)
+    w.input_with(mut s, .Up { x: rb0.x + rb0.w * 0.5, y: rb0.y + rb0.h * 0.5 }, draw_small_touch_group, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+
+    // 3. Rapidly retarget: press center button at 640ms while left icon is still springing back.
+    w.input_with(mut s, .Tick { now_ns: 624_000_000u64 }, draw_small_touch_group, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+    w.input_with(mut s, .Tick { now_ns: 640_000_000u64 }, draw_small_touch_group, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+    let .Some(r1_now) = rect_of(w.slab.shown, b1) else { assert false; return }
+    w.input_with(mut s, .Down { x: r1_now.x + r1_now.w * 0.5, y: r1_now.y + r1_now.h * 0.5 }, draw_small_touch_group, on_harness)
+    assert s.press.is_pressed(b1)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+
+    // 4. Sweep every 16ms frame through 1000ms (including 736ms release-overshoot window):
+    // every item stays >= 48pt AND total group width stays strictly balanced within < 0.05pt!
+    for step in 1u64..=24u64 {
+        let now_ns = 640_000_000u64 + step * 16_000_000u64
+        w.input_with(mut s, .Tick { now_ns }, draw_small_touch_group, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_small_touch_group)
+        let .Some(p0) = rect_of(w.slab.shown, b0) else { assert false; return }
+        let .Some(p1) = rect_of(w.slab.shown, b1) else { assert false; return }
+        let .Some(p2) = rect_of(w.slab.shown, b2) else { assert false; return }
+        let .Some(prow) = rect_of(w.slab.shown, g2) else { assert false; return }
+        assert p0.w >= 48.0 && p0.h == 48.0
+        assert p1.w >= 48.0 && p1.h == 48.0
+        assert p2.w >= 48.0 && p2.h == 48.0
+        assert std.f32.abs((p0.w + p1.w + p2.w) - total_rest) < 0.01
+        assert std.f32.abs(prow.w - row0.w) < 0.01
+    }
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 560.0, 200.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+}
+
+priv fn draw_33_item_group(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+        v.col("big_root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            let items = Vec.with_capacity<material.ButtonGroupItem>(33u64)
+            items.push(material.ButtonGroupItem { label: "Star", icon: .Some(.Star), icon_only: true, checked: s.std_0 })
+            items.push(material.ButtonGroupItem { label: "Center Action", checked: s.std_1 })
+            items.push(material.ButtonGroupItem { label: "Go", checked: s.std_2 })
+            for _ in 3u64..33u64 {
+                items.push(material.ButtonGroupItem { label: "Add", icon: .Some(.Add), icon_only: true })
+            }
+            material.press_standard_button_group(
+                mut v, "big_group", items,
+                material.StandardButtonGroupStyle { variant: .Filled, size: .Small, shape: .Round, toggle: true },
+                s.press, wrap_standard,
+            )
+        }
+    }
+}
+
+test "33-item standard group (> STD_BALANCE_CAP) preserves 48pt targets and < 0.01pt width balance during rapid retargeting" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(1024, 2400.0, 120.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_33_item_group)
+
+    let bg = ui.key("big_root").child("big_group")
+    let b0 = material.button_group_item_id(bg, 0u64)
+    let b1 = material.button_group_item_id(bg, 1u64)
+    let .Some(rb0) = rect_of(w.slab.shown, b0) else { assert false; return }
+    let .Some(row0) = rect_of(w.slab.shown, bg) else { assert false; return }
+    let total_rest: f32 = 0.0
+    for i in 0u64..33u64 {
+        let .Some(ri) = rect_of(w.slab.shown, material.button_group_item_id(bg, i)) else { assert false; return }
+        assert ri.w >= 48.0 && ri.h == 48.0
+        total_rest += ri.w
+    }
+
+    // Press left icon -> settle 600ms -> release at 608ms -> press center at 640ms -> sweep every 16ms through 1024ms.
+    w.input_with(mut s, .Down { x: rb0.x + rb0.w * 0.5, y: rb0.y + rb0.h * 0.5 }, draw_33_item_group, on_harness)
+    assert s.press.is_pressed(b0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_33_item_group)
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_33_item_group, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_33_item_group)
+
+    w.input_with(mut s, .Tick { now_ns: 608_000_000u64 }, draw_33_item_group, on_harness)
+    w.input_with(mut s, .Up { x: rb0.x + rb0.w * 0.5, y: rb0.y + rb0.h * 0.5 }, draw_33_item_group, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_33_item_group)
+
+    w.input_with(mut s, .Tick { now_ns: 624_000_000u64 }, draw_33_item_group, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_33_item_group)
+    w.input_with(mut s, .Tick { now_ns: 640_000_000u64 }, draw_33_item_group, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_33_item_group)
+    let .Some(r1_now) = rect_of(w.slab.shown, b1) else { assert false; return }
+    w.input_with(mut s, .Down { x: r1_now.x + r1_now.w * 0.5, y: r1_now.y + r1_now.h * 0.5 }, draw_33_item_group, on_harness)
+    assert s.press.is_pressed(b1)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_33_item_group)
+
+    for step in 1u64..=24u64 {
+        let now_ns = 640_000_000u64 + step * 16_000_000u64
+        w.input_with(mut s, .Tick { now_ns }, draw_33_item_group, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_33_item_group)
+        let sum_w: f32 = 0.0
+        for i in 0u64..33u64 {
+            let .Some(pi) = rect_of(w.slab.shown, material.button_group_item_id(bg, i)) else { assert false; return }
+            assert pi.w >= 48.0 && pi.h == 48.0
+            sum_w += pi.w
+        }
+        let .Some(prow) = rect_of(w.slab.shown, bg) else { assert false; return }
+        assert std.f32.abs(sum_w - total_rest) < 0.01
+        assert std.f32.abs(prow.w - row0.w) < 0.01
+    }
+}
+
+test "warm-frame connected and standard button groups allocate zero heap memory" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 900.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}

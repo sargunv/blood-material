@@ -1,0 +1,749 @@
+namespace material.selection_tests
+
+@derive(Copy, Eq)
+enum Action {
+    ToggleSwitch { id: u64 }
+    CycleCheckbox { id: u64 }
+    PickRadio { ix: u64 }
+    Disabled
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Direct(Action)
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+@derive(Copy)
+struct Harness {
+    dark: bool = true
+    sw_plain: bool = false
+    sw_icons: bool = false
+    sw_press: bool = false
+    sw_row: bool = true
+    cb_state: material.CheckState = .Unchecked
+    cb_mixed: material.CheckState = .Indeterminate
+    cb_error: material.CheckState = .Unchecked
+    cb_press: material.CheckState = .Unchecked
+    cb_row: material.CheckState = .Checked
+    radio_ix: u64 = 0u64
+    disabled_hits: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        v.row("switches", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            material.switch(
+                mut v, "sw_plain", "Wi-Fi", s.sw_plain,
+                material.SwitchStyle {},
+                .Direct(.ToggleSwitch { id: 1u64 }),
+            )
+            material.switch(
+                mut v, "sw_icons", "Bluetooth", s.sw_icons,
+                material.SwitchStyle { show_icons: true },
+                .Direct(.ToggleSwitch { id: 2u64 }),
+            )
+            material.press_switch(
+                mut v, "sw_press", "Airplane mode", s.sw_press,
+                material.SwitchStyle { show_icons: true },
+                s.press, wrap_interact, .ToggleSwitch { id: 3u64 },
+            )
+            material.switch(
+                mut v, "sw_compact", "Compact switch", true,
+                material.SwitchStyle { min_touch_target: false },
+                .Direct(.ToggleSwitch { id: 1u64 }),
+            )
+            material.switch(
+                mut v, "sw_dis_off", "Locked off", false,
+                material.SwitchStyle { disabled: true, show_icons: true },
+                .Direct(.Disabled),
+            )
+            material.press_switch(
+                mut v, "sw_dis_on", "Locked on", true,
+                material.SwitchStyle { disabled: true, show_icons: true },
+                s.press, wrap_interact, .Disabled,
+            )
+        }
+        v.row("checkboxes", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            material.checkbox(
+                mut v, "cb_plain", "Accept terms", s.cb_state,
+                material.CheckboxStyle {},
+                .Direct(.CycleCheckbox { id: 1u64 }),
+            )
+            material.checkbox(
+                mut v, "cb_mixed", "Select all", s.cb_mixed,
+                material.CheckboxStyle {},
+                .Direct(.CycleCheckbox { id: 2u64 }),
+            )
+            material.checkbox(
+                mut v, "cb_err", "Required field", s.cb_error,
+                material.CheckboxStyle { error: true },
+                .Direct(.CycleCheckbox { id: 3u64 }),
+            )
+            material.checkbox(
+                mut v, "cb_err_mixed", "Partial error", .Indeterminate,
+                material.CheckboxStyle { error: true },
+                .Direct(.CycleCheckbox { id: 3u64 }),
+            )
+            material.press_checkbox(
+                mut v, "cb_press", "Subscribe", s.cb_press,
+                material.CheckboxStyle {},
+                s.press, wrap_interact, .CycleCheckbox { id: 4u64 },
+            )
+            material.checkbox(
+                mut v, "cb_compact", "Compact check", .Checked,
+                material.CheckboxStyle { min_touch_target: false },
+                .Direct(.CycleCheckbox { id: 1u64 }),
+            )
+            material.checkbox(
+                mut v, "cb_dis_off", "Disabled off", .Unchecked,
+                material.CheckboxStyle { disabled: true },
+                .Direct(.Disabled),
+            )
+            material.press_checkbox(
+                mut v, "cb_dis_mixed", "Disabled mixed", .Indeterminate,
+                material.CheckboxStyle { disabled: true },
+                s.press, wrap_interact, .Disabled,
+            )
+        }
+        v.row("radios", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            material.radio_button(
+                mut v, "rd_0", "Option A", s.radio_ix == 0u64,
+                material.RadioStyle {},
+                .Direct(.PickRadio { ix: 0u64 }),
+            )
+            material.press_radio_button(
+                mut v, "rd_1", "Option B", s.radio_ix == 1u64,
+                material.RadioStyle {},
+                s.press, wrap_interact, .PickRadio { ix: 1u64 },
+            )
+            material.radio_button(
+                mut v, "rd_compact", "Compact radio", true,
+                material.RadioStyle { min_touch_target: false },
+                .Direct(.PickRadio { ix: 0u64 }),
+            )
+            material.radio_button(
+                mut v, "rd_dis_off", "Locked A", false,
+                material.RadioStyle { disabled: true },
+                .Direct(.Disabled),
+            )
+            material.press_radio_button(
+                mut v, "rd_dis_on", "Locked B", true,
+                material.RadioStyle { disabled: true },
+                s.press, wrap_interact, .Disabled,
+            )
+        }
+        v.col("rows", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, gap: 4.0 }) { mut v =>
+            material.press_switch_row(
+                mut v, "row_sw", "Enable notifications", s.sw_row,
+                material.SwitchStyle { show_icons: true },
+                s.press, wrap_interact, .ToggleSwitch { id: 4u64 },
+                "Receive real-time alerts",
+            )
+            material.press_checkbox_row(
+                mut v, "row_cb", "Sync bookmarks", s.cb_row,
+                material.CheckboxStyle {},
+                s.press, wrap_interact, .CycleCheckbox { id: 5u64 },
+                "Keep tabs synced across devices",
+            )
+            material.press_radio_row(
+                mut v, "row_rd", "Expressive motion", s.radio_ix == 0u64,
+                material.RadioStyle {},
+                s.press, wrap_interact, .PickRadio { ix: 0u64 },
+                "Lively underdamped spatial springs",
+            )
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_action(mut s: Harness, action: Action) {
+    match action {
+        .ToggleSwitch { id } => {
+            if id == 1u64 { s.sw_plain = !s.sw_plain }
+            if id == 2u64 { s.sw_icons = !s.sw_icons }
+            if id == 3u64 { s.sw_press = !s.sw_press }
+            if id == 4u64 { s.sw_row = !s.sw_row }
+        }
+        .CycleCheckbox { id } => {
+            if id == 1u64 { s.cb_state = s.cb_state.toggle() }
+            if id == 2u64 { s.cb_mixed = s.cb_mixed.toggle() }
+            if id == 3u64 { s.cb_error = s.cb_error.toggle() }
+            if id == 4u64 { s.cb_press = s.cb_press.toggle() }
+            if id == 5u64 { s.cb_row = s.cb_row.toggle() }
+        }
+        .PickRadio { ix } => {
+            s.radio_ix = ix
+        }
+        .Disabled => {
+            s.disabled_hits += 1u64
+        }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(action) => apply_action(mut s, action)
+        .Interact(pa) => {
+            if s.press.route(move pa) is .Some(action) {
+                apply_action(mut s, action)
+            }
+        }
+    }
+    move cmds
+}
+
+test "M3E selection geometry tokens, SwitchStyle.resting_thumb_diameter, switch_thumb_center_x, and CheckState helpers match spec" {
+    assert material.SWITCH_TRACK_W == 52.0
+    assert material.SWITCH_TRACK_H == 32.0
+    assert material.SWITCH_BORDER_W == 2.0
+    assert material.SWITCH_THUMB_UNCHECKED == 16.0
+    assert material.SWITCH_THUMB_CHECKED == 24.0
+    assert material.SWITCH_THUMB_PRESSED == 28.0
+    assert material.SWITCH_ICON_SIZE == 16.0
+    assert material.SELECTION_STATE_LAYER == 40.0
+    assert material.CHECKBOX_SIZE == 18.0
+    assert material.CHECKBOX_RADIUS == 2.0
+    assert material.CHECKBOX_BORDER_W == 2.0
+    assert material.RADIO_SIZE == 20.0
+    assert material.RADIO_BORDER_W == 2.0
+    assert material.RADIO_DOT_SIZE == 10.0
+
+    let plain = material.SwitchStyle {}
+    let icons = material.SwitchStyle { show_icons: true }
+    assert plain.resting_thumb_diameter(false) == 16.0
+    assert plain.resting_thumb_diameter(true) == 24.0
+    assert icons.resting_thumb_diameter(false) == 24.0
+    assert icons.resting_thumb_diameter(true) == 24.0
+
+    // LTR and RTL thumb centers + safe overshoot clamping inside [14, 38].
+    assert material.switch_thumb_center_x(0.0, false) == 16.0
+    assert material.switch_thumb_center_x(1.0, false) == 36.0
+    assert material.switch_thumb_center_x(0.0, true) == 36.0
+    assert material.switch_thumb_center_x(1.0, true) == 16.0
+    assert material.switch_thumb_center_x(2.0, false) == 38.0
+    assert material.switch_thumb_center_x(-1.0, false) == 14.0
+    assert material.switch_thumb_center_x(0.0 / 0.0, false) == 16.0
+
+    // CheckState helpers.
+    assert material.CheckState.from_bool(false) == .Unchecked
+    assert material.CheckState.from_bool(true) == .Checked
+    assert material.CheckState.Checked.is_checked()
+    assert !material.CheckState.Indeterminate.is_checked()
+    assert material.CheckState.Indeterminate.is_indeterminate()
+    assert material.CheckState.Unchecked.toggle() == .Checked
+    assert material.CheckState.Checked.toggle() == .Unchecked
+    assert material.CheckState.Indeterminate.toggle() == .Checked
+}
+
+test "Switch, Checkbox, and Radio Button lay out with exact M3 geometry, colors, and zero strict lint findings in dark and light themes" {
+    let polarities = [true, false]
+    for dark in polarities {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(512, 920.0, 560.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 920.0, 560.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let scheme = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let root = ui.key("root")
+
+        // Switch geometry & tokens.
+        let sw_plain = root.child("switches").child("sw_plain")
+        let .Some(sw_hit) = rect_of(w.slab.shown, sw_plain) else { assert false; return }
+        let .Some(sw_trk) = rect_of(w.slab.shown, sw_plain.child("track_wrap").child("track")) else { assert false; return }
+        let .Some(sw_th) = rect_of(w.slab.shown, sw_plain.child("thumb_wrap").child("thumb")) else { assert false; return }
+        assert sw_hit.w == 52.0 && sw_hit.h == 48.0
+        assert sw_trk.w == 52.0 && sw_trk.h == 32.0
+        assert sw_th.w == 16.0 && sw_th.h == 16.0
+        let .Some(trk_ix) = w.slab.shown.find(sw_plain.child("track_wrap").child("track")) else { assert false; return }
+        assert w.slab.shown.style[trk_ix].bg == .Some(scheme.surface_container_highest)
+        assert w.slab.shown.style[trk_ix].border == .Some(scheme.outline)
+        assert w.slab.shown.style[trk_ix].border_w == 2.0
+        assert w.slab.shown.style[trk_ix].corners == ui.CornerShape.Capsule
+        assert w.slab.shown.style[trk_ix].transition is .Inherit
+
+        // Unchecked switch with show_icons uses 24 pt thumb and emits thumb icon; plain omits it.
+        let sw_icons = root.child("switches").child("sw_icons")
+        let .Some(sw_ic_th) = rect_of(w.slab.shown, sw_icons.child("thumb_wrap").child("thumb")) else { assert false; return }
+        assert sw_ic_th.w == 24.0 && sw_ic_th.h == 24.0
+        assert w.slab.shown.find(sw_icons.child("thumb_wrap").child("thumb").child("icon")) is .Some(_)
+        assert w.slab.shown.find(sw_plain.child("thumb_wrap").child("thumb").child("icon")) is .None
+
+        // Compact switch opt-out drops vertical padding to 52x32.
+        let .Some(sw_cmp) = rect_of(w.slab.shown, root.child("switches").child("sw_compact")) else { assert false; return }
+        assert sw_cmp.w == 52.0 && sw_cmp.h == 32.0
+
+        // Disabled switches use M3 12% container / 38% content tokens.
+        let dis_c = material.surface.disabled_container(scheme)
+        let dis_fg = material.surface.disabled_content(scheme)
+        let sw_dis_on = root.child("switches").child("sw_dis_on")
+        let .Some(d_trk_ix) = w.slab.shown.find(sw_dis_on.child("track_wrap").child("track")) else { assert false; return }
+        let .Some(d_th_ix) = w.slab.shown.find(sw_dis_on.child("thumb_wrap").child("thumb")) else { assert false; return }
+        assert w.slab.shown.style[d_trk_ix].bg == .Some(dis_c)
+        assert w.slab.shown.style[d_th_ix].bg == .Some(scheme.surface)
+        let sw_dis_off = root.child("switches").child("sw_dis_off")
+        let .Some(doff_trk_ix) = w.slab.shown.find(sw_dis_off.child("track_wrap").child("track")) else { assert false; return }
+        let .Some(doff_th_ix) = w.slab.shown.find(sw_dis_off.child("thumb_wrap").child("thumb")) else { assert false; return }
+        assert w.slab.shown.style[doff_trk_ix].border == .Some(dis_c)
+        assert w.slab.shown.style[doff_th_ix].bg == .Some(dis_fg)
+
+        // Checkbox geometry & tokens (48x48 hit -> 40x40 circular halo -> 18x18 box, radius 2).
+        let cb_plain = root.child("checkboxes").child("cb_plain")
+        let .Some(cb_hit) = rect_of(w.slab.shown, cb_plain) else { assert false; return }
+        let .Some(cb_halo) = rect_of(w.slab.shown, cb_plain.child("halo")) else { assert false; return }
+        let .Some(cb_box) = rect_of(w.slab.shown, cb_plain.child("halo").child("center").child("box")) else { assert false; return }
+        assert cb_hit.w == 48.0 && cb_hit.h == 48.0
+        assert cb_halo.w == 40.0 && cb_halo.h == 40.0
+        assert cb_box.w == 18.0 && cb_box.h == 18.0
+        let .Some(cb_box_ix) = w.slab.shown.find(cb_plain.child("halo").child("center").child("box")) else { assert false; return }
+        assert w.slab.shown.style[cb_box_ix].radius == 2.0
+        assert w.slab.shown.style[cb_box_ix].border_w == 2.0
+        assert w.slab.shown.style[cb_box_ix].border == .Some(scheme.on_surface_variant)
+        assert w.slab.shown.style[cb_box_ix].transition is .Inherit
+
+        // Error checkbox uses error tokens.
+        let cb_err = root.child("checkboxes").child("cb_err")
+        let .Some(err_ix) = w.slab.shown.find(cb_err.child("halo").child("center").child("box")) else { assert false; return }
+        assert w.slab.shown.style[err_ix].border == .Some(scheme.error)
+        let cb_err_mixed = root.child("checkboxes").child("cb_err_mixed")
+        let .Some(errm_ix) = w.slab.shown.find(cb_err_mixed.child("halo").child("center").child("box")) else { assert false; return }
+        assert w.slab.shown.style[errm_ix].bg == .Some(scheme.error)
+
+        // Compact checkbox opt-out uses 40x40.
+        let .Some(cb_cmp) = rect_of(w.slab.shown, root.child("checkboxes").child("cb_compact")) else { assert false; return }
+        assert cb_cmp.w == 40.0 && cb_cmp.h == 40.0
+
+        // Radio geometry & tokens (48x48 hit -> 40x40 circular halo -> 20x20 ring -> 10x10 dot).
+        let rd_0 = root.child("radios").child("rd_0")
+        let .Some(rd_hit) = rect_of(w.slab.shown, rd_0) else { assert false; return }
+        let .Some(rd_halo) = rect_of(w.slab.shown, rd_0.child("halo")) else { assert false; return }
+        let .Some(rd_ring) = rect_of(w.slab.shown, rd_0.child("halo").child("center").child("ring")) else { assert false; return }
+        let .Some(rd_dot) = rect_of(w.slab.shown, rd_0.child("halo").child("center").child("ring").child("dot")) else { assert false; return }
+        assert rd_hit.w == 48.0 && rd_hit.h == 48.0
+        assert rd_halo.w == 40.0 && rd_halo.h == 40.0
+        assert rd_ring.w == 20.0 && rd_ring.h == 20.0
+        assert rd_dot.w == 10.0 && rd_dot.h == 10.0
+        let .Some(ring0_ix) = w.slab.shown.find(rd_0.child("halo").child("center").child("ring")) else { assert false; return }
+        assert w.slab.shown.style[ring0_ix].border == .Some(scheme.primary)
+        assert w.slab.shown.style[ring0_ix].border_w == 2.0
+        assert w.slab.shown.style[ring0_ix].transition is .Inherit
+
+        // Unselected radio has on_surface_variant ring and no inner dot.
+        let rd_1 = root.child("radios").child("rd_1")
+        let .Some(ring1_ix) = w.slab.shown.find(rd_1.child("halo").child("center").child("ring")) else { assert false; return }
+        assert w.slab.shown.style[ring1_ix].border == .Some(scheme.on_surface_variant)
+        assert w.slab.shown.find(rd_1.child("halo").child("center").child("ring").child("dot")) is .None
+
+        // Rows are >= 48 pt tall.
+        let rows = root.child("rows")
+        let .Some(rsw) = rect_of(w.slab.shown, rows.child("row_sw")) else { assert false; return }
+        let .Some(rcb) = rect_of(w.slab.shown, rows.child("row_cb")) else { assert false; return }
+        let .Some(rrd) = rect_of(w.slab.shown, rows.child("row_rd")) else { assert false; return }
+        assert rsw.h >= 48.0 && rcb.h >= 48.0 && rrd.h >= 48.0
+    }
+}
+
+test "Switch springs thumb position and size (16 -> 24 -> 28 pressed), enforces single state layer, and preserves Switch a11y" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 920.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let switches = ui.key("root").child("switches")
+    let sw_plain = switches.child("sw_plain")
+    let sw_press = switches.child("sw_press")
+    let sw_dis_on = switches.child("sw_dis_on")
+    let scheme = material.color.ColorScheme.baseline_dark()
+
+    // Initial unchecked a11y: Role.Switch, not checked.
+    let .Some(sem0) = w.a11y.node(sw_plain) else { assert false; return }
+    assert sem0.role is .Switch
+    assert (sem0.flags & ui.CHECKED) == 0u8
+    assert w.a11y.speak(sw_plain) == "Wi-Fi, switch"
+
+    // Initial thumb center X is at track_x + 16.0, diameter 16.0.
+    let .Some(trk0) = rect_of(w.slab.shown, sw_plain.child("track_wrap").child("track")) else { assert false; return }
+    let .Some(th0) = rect_of(w.slab.shown, sw_plain.child("thumb_wrap").child("thumb")) else { assert false; return }
+    let cx0 = (th0.x + th0.w * 0.5) - trk0.x
+    assert std.f32.abs(cx0 - 16.0) < 0.05 && std.f32.abs(th0.w - 16.0) < 0.05
+
+    // Activate plain switch -> springs mid-flight and settles at cx = 36.0, diam = 24.0, checked.
+    w.input_with(mut s, .Activate { id: sw_plain }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert s.sw_plain
+    let .Some(sem1) = w.a11y.node(sw_plain) else { assert false; return }
+    assert sem1.role is .Switch && (sem1.flags & ui.CHECKED) != 0u8
+    assert w.a11y.speak(sw_plain) == "Wi-Fi, switch, checked"
+
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(th_mid) = rect_of(w.slab.shown, sw_plain.child("thumb_wrap").child("thumb")) else { assert false; return }
+    let cx_mid = (th_mid.x + th_mid.w * 0.5) - trk0.x
+    assert cx_mid > 16.5 && th_mid.w > 16.5
+
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(th1) = rect_of(w.slab.shown, sw_plain.child("thumb_wrap").child("thumb")) else { assert false; return }
+    let cx1 = (th1.x + th1.w * 0.5) - trk0.x
+    assert std.f32.abs(cx1 - 36.0) < 0.05 && std.f32.abs(th1.w - 24.0) < 0.05
+    let .Some(trk1_ix) = w.slab.shown.find(sw_plain.child("track_wrap").child("track")) else { assert false; return }
+    assert w.slab.shown.style[trk1_ix].bg == .Some(scheme.primary)
+    assert w.slab.shown.style[trk1_ix].border_w == 0.0
+
+    // press_switch expands thumb to 28 pt while held, shows 40 pt thumb-centered ripple,
+    // suppresses halo hover_bg during press & post-release fade-out, then restores hover_bg.
+    let .Some(swp_r) = rect_of(w.slab.shown, sw_press) else { assert false; return }
+    let px = swp_r.x + swp_r.w * 0.5
+    let py = swp_r.y + swp_r.h * 0.5
+    w.input_with(mut s, .Down { x: px, y: py }, draw_harness, on_harness)
+    assert s.press.is_pressed(sw_press)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 1_500_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(th_p) = rect_of(w.slab.shown, sw_press.child("thumb_wrap").child("thumb")) else { assert false; return }
+    assert std.f32.abs(th_p.w - 28.0) < 0.1
+    let .Some(halo_p_ix) = w.slab.shown.find(sw_press.child("halo_wrap").child("halo")) else { assert false; return }
+    assert w.slab.shown.style[halo_p_ix].hover_bg == .Some(ui.Color.clear())
+    assert w.slab.shown.find(sw_press.child("ripple_wrap").child("ripple")) is .Some(_)
+    let active_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 920.0, 560.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert active_findings.len() == 0u64
+
+    // Outside-bounds pointer release cancels press without toggling sw_press.
+    w.input_with(mut s, .Up { x: swp_r.x + swp_r.w + 40.0, y: py }, draw_harness, on_harness)
+    assert !s.press.is_pressed(sw_press)
+    assert !s.sw_press
+
+    // Press again and release inside to toggle sw_press, auto-release press, and verify fade-out.
+    w.input_with(mut s, .Down { x: px, y: py }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 1_516_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Up { x: px, y: py }, draw_harness, on_harness)
+    assert !s.press.is_pressed(sw_press)
+    assert s.sw_press
+    w.input_with(mut s, .Tick { now_ns: 1_532_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(halo_fade_ix) = w.slab.shown.find(sw_press.child("halo_wrap").child("halo")) else { assert false; return }
+    assert w.slab.shown.style[halo_fade_ix].hover_bg == .Some(ui.Color.clear())
+    assert w.slab.shown.find(sw_press.child("ripple_wrap").child("ripple")) is .Some(_)
+
+    // After fade-out completes, hover_bg restores HOVER_ALPHA and thumb settles back to 24 pt.
+    w.input_with(mut s, .Tick { now_ns: 3_000_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(halo_rest_ix) = w.slab.shown.find(sw_press.child("halo_wrap").child("halo")) else { assert false; return }
+    assert w.slab.shown.style[halo_rest_ix].hover_bg == .Some(scheme.primary.with_alpha(material.surface.HOVER_ALPHA))
+    assert w.slab.shown.find(sw_press.child("ripple_wrap").child("ripple")) is .None
+    let .Some(th_after) = rect_of(w.slab.shown, sw_press.child("thumb_wrap").child("thumb")) else { assert false; return }
+    assert std.f32.abs(th_after.w - 24.0) < 0.05
+
+    // Disabled switch keeps Role.Switch + DISABLED, never presses, and drops clicks & Activate.
+    let .Some(dis_r) = rect_of(w.slab.shown, sw_dis_on) else { assert false; return }
+    w.input_with(mut s, .Down { x: dis_r.x + dis_r.w * 0.5, y: dis_r.y + dis_r.h * 0.5 }, draw_harness, on_harness)
+    assert !s.press.is_pressed(sw_dis_on)
+    w.input_with(mut s, .Up { x: dis_r.x + dis_r.w * 0.5, y: dis_r.y + dis_r.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: sw_dis_on }, draw_harness, on_harness)
+    assert s.disabled_hits == 0u64
+    let .Some(dis_sem) = w.a11y.node(sw_dis_on) else { assert false; return }
+    assert dis_sem.role is .Switch
+    assert (dis_sem.flags & ui.DISABLED) != 0u8
+    assert (dis_sem.flags & ui.CHECKED) != 0u8
+}
+
+test "Checkbox supports all 3 states, mixed a11y, error, disabled, 48x48 touch margin, and clipped circular ripple" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 920.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let cbs = ui.key("root").child("checkboxes")
+    let cb_plain = cbs.child("cb_plain")
+    let cb_mixed = cbs.child("cb_mixed")
+    let cb_err = cbs.child("cb_err")
+    let cb_err_mixed = cbs.child("cb_err_mixed")
+    let cb_press = cbs.child("cb_press")
+    let cb_dis_mixed = cbs.child("cb_dis_mixed")
+
+    // Unchecked checkbox has no mark node and Role.Switch unchecked.
+    assert w.slab.shown.find(cb_plain.child("halo").child("center").child("box").child("mark_wrap")) is .None
+    let .Some(sem_u) = w.a11y.node(cb_plain) else { assert false; return }
+    assert sem_u.role is .Switch && (sem_u.flags & ui.CHECKED) == 0u8
+
+    // Indeterminate checkbox emits mark strokes and exposes Role.Switch + value "mixed"
+    // (which ui.web maps to role="checkbox" aria-checked="mixed").
+    assert w.slab.shown.find(cb_mixed.child("halo").child("center").child("box").child("mark_wrap").child("mark")) is .Some(_)
+    let .Some(sem_m) = w.a11y.node(cb_mixed) else { assert false; return }
+    assert sem_m.role is .Switch && (sem_m.flags & ui.CHECKED) == 0u8
+    assert w.a11y.speak(cb_mixed).contains("mixed")
+
+    // Error indeterminate preserves "mixed"; error unchecked exposes "invalid".
+    assert w.a11y.speak(cb_err_mixed).contains("mixed")
+    assert w.a11y.speak(cb_err).contains("invalid")
+
+    // Disabled indeterminate preserves DISABLED and "mixed", and drops activation.
+    let .Some(sem_dm) = w.a11y.node(cb_dis_mixed) else { assert false; return }
+    assert sem_dm.role is .Switch && (sem_dm.flags & ui.DISABLED) != 0u8
+    assert w.a11y.speak(cb_dis_mixed).contains("mixed")
+    w.input_with(mut s, .Activate { id: cb_dis_mixed }, draw_harness, on_harness)
+    assert s.disabled_hits == 0u64
+
+    // Clicking inside the 48x48 outer margin (outside the 18x18 box!) activates press_checkbox
+    // and paints the 40x40 clipped circular ripple while suppressing halo hover_bg.
+    let .Some(cbp_r) = rect_of(w.slab.shown, cb_press) else { assert false; return }
+    let edge_x = cbp_r.x + 2.0
+    let edge_y = cbp_r.y + 2.0
+    w.input_with(mut s, .Down { x: edge_x, y: edge_y }, draw_harness, on_harness)
+    assert s.press.is_pressed(cb_press)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 48_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let halo_id = cb_press.child("halo")
+    let .Some(halo_ix) = w.slab.shown.find(halo_id) else { assert false; return }
+    assert w.slab.shown.style[halo_ix].hover_bg == .Some(ui.Color.clear())
+    assert w.slab.shown.find(halo_id.child("ripple_wrap").child("ripple")) is .Some(_)
+
+    // Release activates Unchecked -> Checked, reveals mark via canvas_static.
+    w.input_with(mut s, .Up { x: edge_x, y: edge_y }, draw_harness, on_harness)
+    assert s.cb_press == .Checked
+    assert !s.press.is_pressed(cb_press)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 400_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(halo_id.child("center").child("box").child("mark_wrap").child("mark")) is .Some(_)
+    let .Some(sem_c) = w.a11y.node(cb_press) else { assert false; return }
+    assert sem_c.role is .Switch && (sem_c.flags & ui.CHECKED) != 0u8
+}
+
+test "Radio Button springs inner dot 0 -> 10 pt, enforces Button SELECTABLE/SELECTED a11y, and drops disabled input" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 920.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let radios = ui.key("root").child("radios")
+    let rd_0 = radios.child("rd_0")
+    let rd_1 = radios.child("rd_1")
+    let rd_dis_on = radios.child("rd_dis_on")
+
+    // Initial a11y: rd_0 is selected, rd_1 is selectable but unselected.
+    let .Some(sem0) = w.a11y.node(rd_0) else { assert false; return }
+    let .Some(sem1) = w.a11y.node(rd_1) else { assert false; return }
+    assert sem0.role is .Button && (sem0.flags & ui.SELECTABLE) != 0u8 && (sem0.flags & ui.SELECTED) != 0u8
+    assert sem1.role is .Button && (sem1.flags & ui.SELECTABLE) != 0u8 && (sem1.flags & ui.SELECTED) == 0u8
+
+    // Press & release rd_1 -> ripples inside 40x40 halo, switches selection, springs dot 0 -> 10 pt.
+    let .Some(rd1_r) = rect_of(w.slab.shown, rd_1) else { assert false; return }
+    let cx = rd1_r.x + rd1_r.w * 0.5
+    let cy = rd1_r.y + rd1_r.h * 0.5
+    w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(rd_1.child("halo").child("ripple_wrap").child("ripple")) is .Some(_)
+
+    w.input_with(mut s, .Up { x: cx, y: cy }, draw_harness, on_harness)
+    assert s.radio_ix == 1u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Mid-flight dot is actively springing between 0 and 10 pt.
+    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(dot_mid) = rect_of(w.slab.shown, rd_1.child("halo").child("center").child("ring").child("dot")) else { assert false; return }
+    assert dot_mid.w > 0.25 && dot_mid.w < 12.0
+
+    // Settled after 800ms: rd_1 dot is 10x10 pt and rd_0 dot has vanished.
+    w.input_with(mut s, .Tick { now_ns: 900_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(dot_end) = rect_of(w.slab.shown, rd_1.child("halo").child("center").child("ring").child("dot")) else { assert false; return }
+    assert std.f32.abs(dot_end.w - 10.0) < 0.05 && std.f32.abs(dot_end.h - 10.0) < 0.05
+    assert w.slab.shown.find(rd_0.child("halo").child("center").child("ring").child("dot")) is .None
+
+    let .Some(sem1_after) = w.a11y.node(rd_1) else { assert false; return }
+    assert (sem1_after.flags & ui.SELECTED) != 0u8
+
+    // Disabled radio keeps Button + SELECTABLE + SELECTED + DISABLED and drops input.
+    let .Some(dis_sem) = w.a11y.node(rd_dis_on) else { assert false; return }
+    assert dis_sem.role is .Button
+    assert (dis_sem.flags & ui.DISABLED) != 0u8 && (dis_sem.flags & ui.SELECTED) != 0u8
+    w.input_with(mut s, .Activate { id: rd_dis_on }, draw_harness, on_harness)
+    assert s.disabled_hits == 0u64
+}
+
+priv fn draw_rtl_harness(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0), direction: .RightToLeft })
+        v.col("rtl_root", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: root_st }) { mut v =>
+            material.switch(
+                mut v, "rtl_sw", "RTL Switch", s.sw_plain,
+                material.SwitchStyle {},
+                .Direct(.ToggleSwitch { id: 1u64 }),
+            )
+            material.switch_row(
+                mut v, "rtl_sw_row", "RTL Switch Row", s.sw_row,
+                material.SwitchStyle { show_icons: true },
+                .Direct(.ToggleSwitch { id: 4u64 }),
+            )
+            material.checkbox_row(
+                mut v, "rtl_cb_row", "RTL Checkbox Row", s.cb_row,
+                material.CheckboxStyle {},
+                .Direct(.CycleCheckbox { id: 5u64 }),
+            )
+            material.radio_row(
+                mut v, "rtl_rd_row", "RTL Radio Row", s.radio_ix == 0u64,
+                material.RadioStyle {},
+                .Direct(.PickRadio { ix: 0u64 }),
+            )
+        }
+    }
+}
+
+test "RTL mirrors Switch thumb travel and reflects switch_row, checkbox_row, and radio_row cleanly with zero lint findings" {
+    let s = Harness { sw_plain: false }
+    let w = ui.Scene.open<Msg>(256, 480.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_harness)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 320.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    let root = ui.key("rtl_root")
+    let sw = root.child("rtl_sw")
+    let .Some(trk) = rect_of(w.slab.shown, sw.child("track_wrap").child("track")) else { assert false; return }
+    let .Some(th0) = rect_of(w.slab.shown, sw.child("thumb_wrap").child("thumb")) else { assert false; return }
+    // In RTL, unchecked thumb rests on the RIGHT side (cx = 36.0).
+    let cx0 = (th0.x + th0.w * 0.5) - trk.x
+    assert std.f32.abs(cx0 - 36.0) < 0.05
+
+    // Toggle checked -> thumb travels LEFT to cx = 16.0.
+    w.input_with(mut s, .Activate { id: sw }, draw_rtl_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_harness)
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_rtl_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_harness)
+    let .Some(th1) = rect_of(w.slab.shown, sw.child("thumb_wrap").child("thumb")) else { assert false; return }
+    let cx1 = (th1.x + th1.w * 0.5) - trk.x
+    assert std.f32.abs(cx1 - 16.0) < 0.05
+
+    // In RTL, switch_row places trailing switch on physical LEFT of label,
+    // while checkbox_row and radio_row place leading indicator on physical RIGHT of label.
+    let sw_row = root.child("rtl_sw_row")
+    let .Some(sw_ctrl) = rect_of(w.slab.shown, sw_row.child("control")) else { assert false; return }
+    let .Some(sw_txt) = rect_of(w.slab.shown, sw_row.child("text_col")) else { assert false; return }
+    assert sw_ctrl.x < sw_txt.x
+
+    let cb_row = root.child("rtl_cb_row")
+    let .Some(cb_ctrl) = rect_of(w.slab.shown, cb_row.child("control")) else { assert false; return }
+    let .Some(cb_txt) = rect_of(w.slab.shown, cb_row.child("text_col")) else { assert false; return }
+    assert cb_ctrl.x > cb_txt.x
+
+    let rd_row = root.child("rtl_rd_row")
+    let .Some(rd_ctrl) = rect_of(w.slab.shown, rd_row.child("control")) else { assert false; return }
+    let .Some(rd_txt) = rect_of(w.slab.shown, rd_row.child("text_col")) else { assert false; return }
+    assert rd_ctrl.x > rd_txt.x
+}
+
+test "pressable selection rows activate from trailing label clicks and center indicator ripples cleanly" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 920.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let rows = ui.key("root").child("rows")
+    let row_cb = rows.child("row_cb")
+    let row_sw = rows.child("row_sw")
+    let .Some(cb_row_r) = rect_of(w.slab.shown, row_cb) else { assert false; return }
+    // Click far-right text region of press_checkbox_row; ripple still centers inside 40x40 halo.
+    let rx = cb_row_r.x + cb_row_r.w - 20.0
+    let ry = cb_row_r.y + cb_row_r.h * 0.5
+    w.input_with(mut s, .Down { x: rx, y: ry }, draw_harness, on_harness)
+    assert s.press.is_pressed(row_cb)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 48_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let halo_id = row_cb.child("control").child("halo")
+    let .Some(halo_r) = rect_of(w.slab.shown, halo_id) else { assert false; return }
+    let .Some(rip_r) = rect_of(w.slab.shown, halo_id.child("ripple_wrap").child("ripple")) else { assert false; return }
+    let halo_cx = halo_r.x + halo_r.w * 0.5
+    let rip_cx = rip_r.x + rip_r.w * 0.5
+    assert std.f32.abs(rip_cx - halo_cx) < 1.0
+    let row_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 920.0, 560.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert row_findings.len() == 0u64
+
+    w.input_with(mut s, .Up { x: rx, y: ry }, draw_harness, on_harness)
+    assert s.cb_row == .Unchecked
+
+    // Clicking leading text of press_switch_row toggles sw_row (true -> false).
+    let .Some(sw_row_r) = rect_of(w.slab.shown, row_sw) else { assert false; return }
+    let sx = sw_row_r.x + 20.0
+    let sy = sw_row_r.y + sw_row_r.h * 0.5
+    w.input_with(mut s, .Down { x: sx, y: sy }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Up { x: sx, y: sy }, draw_harness, on_harness)
+    assert !s.sw_row
+}
+
+test "warm-frame selection controls draw allocates zero heap memory" {
+    let s = Harness {
+        sw_plain: true
+        sw_icons: true
+        cb_state: .Checked
+        cb_mixed: .Indeterminate
+        radio_ix: 1u64
+    }
+    let w = ui.Scene.open<Msg>(512, 920.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}

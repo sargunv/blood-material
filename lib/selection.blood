@@ -1,0 +1,1313 @@
+/// Material 3 Expressive Selection Controls (Switch, Checkbox, Radio Button)
+/// built on `material.Theme`, `material.surface`, `material.icon`, `material.motion`,
+/// and `material.typography`.
+///
+/// Implements exact M3E geometry, color tokens, disabled tokens, `FastSpatial` /
+/// `FastEffects` spring animations (driven via `View.spring` with `Style.transition:
+/// .Inherit` to avoid `pkg/ui` FLIP layout coupling), `40` pt circular state layers and
+/// ripples preserving M3's single-state-layer invariant, `48` pt minimum touch targets,
+/// RTL mirroring, screen-reader / `ui.web` ARIA semantics, and zero warm-frame heap
+/// allocations.
+namespace material
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Material 3 Selection Geometry Tokens
+// ---------------------------------------------------------------------------
+
+/// M3 Switch track dimensions (`52 × 32` pt capsule) and unchecked outline width (`2` pt).
+pub const SWITCH_TRACK_W: f32 = 52.0
+pub const SWITCH_TRACK_H: f32 = 32.0
+pub const SWITCH_BORDER_W: f32 = 2.0
+
+/// M3 Switch handle (thumb) diameters in points across unchecked, checked/with-icon, and pressed states.
+pub const SWITCH_THUMB_UNCHECKED: f32 = 16.0
+pub const SWITCH_THUMB_CHECKED: f32 = 24.0
+pub const SWITCH_THUMB_PRESSED: f32 = 28.0
+
+/// M3 Switch thumb icon optical size (`16 × 16` pt).
+pub const SWITCH_ICON_SIZE: f32 = 16.0
+
+/// M3 circular state-layer / ripple diameter (`40 × 40` pt) shared by Switch, Checkbox, and Radio Button.
+pub const SELECTION_STATE_LAYER: f32 = 40.0
+
+/// M3 Checkbox container size (`18 × 18` pt), corner radius (`2` pt), and unchecked border width (`2` pt).
+pub const CHECKBOX_SIZE: f32 = 18.0
+pub const CHECKBOX_RADIUS: f32 = 2.0
+pub const CHECKBOX_BORDER_W: f32 = 2.0
+
+/// M3 Radio Button outer ring diameter (`20` pt), ring stroke (`2` pt), and inner dot diameter (`10` pt).
+pub const RADIO_SIZE: f32 = 20.0
+pub const RADIO_BORDER_W: f32 = 2.0
+pub const RADIO_DOT_SIZE: f32 = 10.0
+
+/// Layout box diameter used for the scaled `40` pt Switch thumb halo/ripple so its layout
+/// bounds stay strictly inside the `52 × 32` track even during spring overshoot.
+priv const SWITCH_HALO_BASE: f32 = 28.0
+priv const SWITCH_HALO_SCALE: f32 = SELECTION_STATE_LAYER / SWITCH_HALO_BASE
+priv const RIPPLE_MIN_ALPHA: f32 = 0.002
+priv const ROW_GAP: f32 = 12.0
+
+// ---------------------------------------------------------------------------
+// 2. Public Style & State Types
+// ---------------------------------------------------------------------------
+
+/// Configuration for `switch`, `press_switch`, `switch_row`, and `press_switch_row`.
+@derive(Copy, Eq)
+pub struct SwitchStyle {
+    /// Renders `material.icon.Icon.Check` (when checked) and `Icon.Close` (when unchecked)
+    /// inside the thumb (`24` pt unchecked thumb diameter per M3 specs).
+    pub show_icons: bool = false
+    pub disabled: bool = false
+    /// Enforces M3's 48 pt minimum vertical touch target (`52 × 48` hit box; `true` by default).
+    pub min_touch_target: bool = true
+}
+
+/// Resting Switch thumb diameter in points for `checked` under `spec`
+/// (`16` pt unchecked without icons, `24` pt unchecked with icons or checked).
+@budget(max_heap_allocs: 0)
+pub fn SwitchStyle.resting_thumb_diameter(spec: SwitchStyle, checked: bool) -> f32 {
+    if checked || spec.show_icons {
+        SWITCH_THUMB_CHECKED
+    } else {
+        SWITCH_THUMB_UNCHECKED
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn switch_thumb_diameter(spec: SwitchStyle, checked: bool, pressed: bool) -> f32 {
+    if pressed && !spec.disabled {
+        SWITCH_THUMB_PRESSED
+    } else {
+        spec.resting_thumb_diameter(checked)
+    }
+}
+
+/// Physical thumb center X inside the `52 × 32` switch track for spring `progress` (`0.0`
+/// unchecked .. `1.0` checked), mirrored horizontally when `rtl` is true and clamped inside
+/// safe track travel bounds `[14.0, 38.0]` during expressive spring overshoot.
+@budget(max_heap_allocs: 0)
+pub fn switch_thumb_center_x(progress: f32, rtl: bool) -> f32 {
+    let p = if std.f32.is_finite(progress) { progress } else { 0.0 }
+    let start_x = SWITCH_TRACK_H * 0.5
+    let end_x = SWITCH_TRACK_W - start_x
+    let raw = if rtl {
+        end_x - p * (end_x - start_x)
+    } else {
+        start_x + p * (end_x - start_x)
+    }
+    let margin = SWITCH_THUMB_PRESSED * 0.5
+    std.num.clamp<f32>(raw, margin, SWITCH_TRACK_W - margin)
+}
+
+/// Tri-state value for M3 Checkboxes (`Unchecked`, `Checked`, `Indeterminate`).
+@derive(Copy, Eq, Hash, Show)
+pub enum CheckState {
+    Unchecked
+    Checked
+    Indeterminate
+}
+
+/// Converts a boolean into `CheckState.Checked` or `CheckState.Unchecked`.
+@budget(max_heap_allocs: 0)
+pub fn CheckState.from_bool(checked: bool) -> CheckState {
+    if checked { .Checked } else { .Unchecked }
+}
+
+/// True only for `CheckState.Checked`.
+@budget(max_heap_allocs: 0)
+pub fn CheckState.is_checked(s: CheckState) -> bool {
+    s is .Checked
+}
+
+/// True only for `CheckState.Indeterminate`.
+@budget(max_heap_allocs: 0)
+pub fn CheckState.is_indeterminate(s: CheckState) -> bool {
+    s is .Indeterminate
+}
+
+/// Cycles `Unchecked -> Checked`, `Checked -> Unchecked`, and `Indeterminate -> Checked`
+/// per Material 3 parent-checkbox interaction guidelines.
+@budget(max_heap_allocs: 0)
+pub fn CheckState.toggle(s: CheckState) -> CheckState {
+    match s {
+        .Checked => .Unchecked
+        .Unchecked | .Indeterminate => .Checked
+    }
+}
+
+/// Configuration for `checkbox`, `press_checkbox`, `checkbox_row`, and `press_checkbox_row`.
+@derive(Copy, Eq)
+pub struct CheckboxStyle {
+    /// Applies M3 error tokens (`error` / `on_error`) when enabled.
+    pub error: bool = false
+    pub disabled: bool = false
+    /// Enforces M3's `48 × 48` pt minimum touch target (`true` by default; `false` uses `40 × 40`).
+    pub min_touch_target: bool = true
+}
+
+/// Configuration for `radio_button`, `press_radio_button`, `radio_row`, and `press_radio_row`.
+@derive(Copy, Eq)
+pub struct RadioStyle {
+    pub disabled: bool = false
+    /// Enforces M3's `48 × 48` pt minimum touch target (`true` by default; `false` uses `40 × 40`).
+    pub min_touch_target: bool = true
+}
+
+// ---------------------------------------------------------------------------
+// 3. Shared Private Helpers (Row Text, Circular State Layer, A11y)
+// ---------------------------------------------------------------------------
+
+/// Emits decorative label + optional supporting text column for `*_row` controls,
+/// aligned to logical start (`Left` in LTR, `Right` in RTL) using M3 BodyLarge / BodyMedium.
+priv fn draw_row_text<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    supporting: str,
+    disabled: bool,
+    c: material.color.ColorScheme,
+    ty: material.typography.Typography,
+) {
+    let align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let fg = if disabled { material.surface.disabled_content(c) } else { c.on_surface }
+    let sub_fg = if disabled { material.surface.disabled_content(c) } else { c.on_surface_variant }
+    let label_st = v.style(ui.Style {
+        font: ty.get(.BodyLarge).font_aligned(align)
+        text_align: .Some(align)
+        color: .Some(fg)
+    })
+    let has_sub = !supporting.is_empty()
+    let sub_st = if has_sub {
+        v.style(ui.Style {
+            font: ty.get(.BodyMedium).font_aligned(align)
+            text_align: .Some(align)
+            color: .Some(sub_fg)
+        })
+    } else {
+        ui.StyleId.none()
+    }
+    v.col("text_col", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.decorative()
+        v.text_box("label", label, .Fill, .Hug, label_st)
+        if has_sub {
+            v.text_box("supporting", supporting, .Fill, .Hug, sub_st)
+        }
+    }
+}
+
+/// Computes `hover_bg` / `pressed_bg` for a transparent `40 × 40` circular state layer while
+/// upholding M3's single-state-layer invariant (suppressed during disabled or active/fading ripple).
+@budget(max_heap_allocs: 0)
+priv fn halo_state_colors(
+    sl: ui.Color,
+    disabled: bool,
+    pressable: bool,
+    ripple_active: bool,
+) -> (Option<ui.Color>, Option<ui.Color>) {
+    if disabled {
+        return (.None, .None)
+    }
+    if pressable && ripple_active {
+        return (.Some(ui.Color.clear()), .Some(ui.Color.clear()))
+    }
+    let press_alpha = if pressable { material.surface.FOCUS_ALPHA } else { material.surface.PRESSED_ALPHA }
+    (
+        .Some(sl.with_alpha(material.surface.HOVER_ALPHA)),
+        .Some(sl.with_alpha(press_alpha)),
+    )
+}
+
+/// Translates outer hit-box pointer coordinates into the centered `40 × 40` circular halo box.
+/// For full-width rows, anchors the ripple cleanly at the halo center `(20, 20)`.
+@budget(max_heap_allocs: 0)
+priv fn halo_local_press(press: material.surface.Press, hit_size: f32, centered: bool) -> material.surface.Press {
+    if centered {
+        let mid = SELECTION_STATE_LAYER * 0.5
+        return material.surface.Press {
+            x: mid
+            y: mid
+            w: SELECTION_STATE_LAYER
+            h: SELECTION_STATE_LAYER
+            ..press
+        }
+    }
+    let offset = std.num.max<f32>((hit_size - SELECTION_STATE_LAYER) * 0.5, 0.0)
+    material.surface.Press {
+        x: std.num.clamp<f32>(press.x - offset, 0.0, SELECTION_STATE_LAYER)
+        y: std.num.clamp<f32>(press.y - offset, 0.0, SELECTION_STATE_LAYER)
+        w: SELECTION_STATE_LAYER
+        h: SELECTION_STATE_LAYER
+        ..press
+    }
+}
+
+priv linear struct HaloGroups {
+    halo: ui.Group
+    center: ui.Group
+}
+
+/// Opens the shared `40 × 40` circular state-layer + clipped ripple container used by
+/// Checkbox and Radio Button, paired with `defer close_circle_halo(mut v, move hg)`.
+priv fn open_circle_halo<Msg>(
+    mut v: ui.View<Msg>,
+    owner: ui.Id,
+    sl: ui.Color,
+    disabled: bool,
+    pressable: bool,
+    press: material.surface.Press,
+    ripple: material.surface.RippleState,
+    hit_size: f32,
+    centered_ripple: bool,
+) -> HaloGroups {
+    let (hover_bg, pressed_bg) = halo_state_colors(sl, disabled, pressable, ripple.active)
+    let halo_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg
+        pressed_bg
+        corners: .Circle
+        clip_children: true
+        inherit_hover: !disabled
+        focus_for: if disabled { ui.NO_KEY } else { owner }
+    })
+    let halo: ui.Group = v.open_stack("halo", ui.Box {
+        w: .Fixed { pt: SELECTION_STATE_LAYER }
+        h: .Fixed { pt: SELECTION_STATE_LAYER }
+        style: halo_st
+    })
+    v.decorative()
+    if pressable && !disabled {
+        let local_p = halo_local_press(press, hit_size, centered_ripple)
+        material.surface.paint_ripple(mut v, owner, local_p, ripple, sl)
+    }
+    let center: ui.Group = v.open_row("center", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Center
+        justify: .Center
+    })
+    HaloGroups { halo, center }
+}
+
+priv fn close_circle_halo<Msg>(mut v: ui.View<Msg>, move hg: HaloGroups) {
+    let HaloGroups { halo, center } = move hg
+    v.end(move center)
+    v.end(move halo)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Material 3 Expressive Switch
+// ---------------------------------------------------------------------------
+
+priv struct SwitchColors {
+    track_bg: ui.Color
+    track_border: Option<ui.Color>
+    track_border_w: f32
+    thumb_bg: ui.Color
+    thumb_hover: Option<ui.Color>
+    icon_fg: ui.Color
+    state_layer: ui.Color
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_switch_colors(
+    c: material.color.ColorScheme,
+    checked: bool,
+    disabled: bool,
+) -> SwitchColors {
+    if disabled {
+        if checked {
+            return SwitchColors {
+                track_bg: material.surface.disabled_container(c)
+                track_border: .None
+                track_border_w: 0.0
+                thumb_bg: c.surface
+                thumb_hover: .None
+                icon_fg: material.surface.disabled_content(c)
+                state_layer: ui.Color.clear()
+            }
+        }
+        return SwitchColors {
+            track_bg: c.surface_container_highest.with_alpha(material.surface.DISABLED_CONTAINER_ALPHA)
+            track_border: .Some(material.surface.disabled_container(c))
+            track_border_w: SWITCH_BORDER_W
+            thumb_bg: material.surface.disabled_content(c)
+            thumb_hover: .None
+            icon_fg: c.surface_container_highest.with_alpha(material.surface.DISABLED_CONTENT_ALPHA)
+            state_layer: ui.Color.clear()
+        }
+    }
+    if checked {
+        SwitchColors {
+            track_bg: c.primary
+            track_border: .None
+            track_border_w: 0.0
+            thumb_bg: c.on_primary
+            thumb_hover: .Some(c.primary_container)
+            icon_fg: c.on_primary_container
+            state_layer: c.primary
+        }
+    } else {
+        SwitchColors {
+            track_bg: c.surface_container_highest
+            track_border: .Some(c.outline)
+            track_border_w: SWITCH_BORDER_W
+            thumb_bg: c.outline
+            thumb_hover: .Some(c.on_surface_variant)
+            icon_fg: c.surface_container_highest
+            state_layer: c.on_surface
+        }
+    }
+}
+
+priv fn attach_switch_a11y<Msg>(mut v: ui.View<Msg>, label: str, checked: bool, disabled: bool) {
+    v.describe_label(label)
+    v.describe_switch(checked)
+    if disabled {
+        v.describe(ui.DISABLED, "")
+    }
+}
+
+priv fn sample_switch_springs<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    checked: bool,
+    pressed: bool,
+    spec: SwitchStyle,
+    mo: material.motion.MotionScheme,
+) -> (f32, f32) {
+    let target_t: f32 = if checked { 1.0 } else { 0.0 }
+    let target_d: f32 = switch_thumb_diameter(spec, checked, pressed)
+    let thumb_t: f32 = target_t
+    let thumb_d: f32 = target_d
+    let tok = mo.token(.FastSpatial)
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        thumb_t = sv.spring("thumb_t", target_t, tok)
+        thumb_d = sv.spring("thumb_d", target_d, tok)
+    }
+    (thumb_t, std.num.clamp<f32>(thumb_d, 12.0, 30.0))
+}
+
+/// Emits the decorative `52 × hit_h` M3 Switch visual (track + `40` pt thumb-centered
+/// halo/ripple + animated thumb with optional `Check`/`Close` icon).
+priv fn draw_switch_visual<Msg>(
+    mut v: ui.View<Msg>,
+    owner: ui.Id,
+    checked: bool,
+    spec: SwitchStyle,
+    hit_h: f32,
+    thumb_t: f32,
+    thumb_d: f32,
+    rtl: bool,
+    sc: SwitchColors,
+    pressable: bool,
+    press: material.surface.Press,
+    ripple: material.surface.RippleState,
+) {
+    let cx = switch_thumb_center_x(thumb_t, rtl)
+    let track_top = std.num.max<f32>((hit_h - SWITCH_TRACK_H) * 0.5, 0.0)
+    let halo_left = std.num.clamp<f32>(cx - SWITCH_HALO_BASE * 0.5, 0.0, SWITCH_TRACK_W - SWITCH_HALO_BASE)
+    let halo_top = std.num.max<f32>((hit_h - SWITCH_HALO_BASE) * 0.5, 0.0)
+    let thumb_left = std.num.clamp<f32>(cx - thumb_d * 0.5, 1.0, SWITCH_TRACK_W - thumb_d - 1.0)
+    let thumb_top = std.num.max<f32>((hit_h - thumb_d) * 0.5, 0.0)
+
+    let track_wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: 0.0, top: track_top, right: 0.0, bottom: 0.0, specified: true }
+        direction: .LeftToRight
+    })
+    let track_st = v.style(ui.Style {
+        bg: .Some(sc.track_bg)
+        border: sc.track_border
+        border_w: sc.track_border_w
+        corners: .Capsule
+        focus_for: if spec.disabled { ui.NO_KEY } else { owner }
+    })
+
+    let (halo_hover, halo_pressed) = halo_state_colors(sc.state_layer, spec.disabled, pressable, ripple.active)
+    let halo_pos_st = v.style(ui.Style {
+        pad: ui.Insets { left: halo_left, top: halo_top, right: 0.0, bottom: 0.0, specified: true }
+        direction: .LeftToRight
+    })
+    let halo_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: halo_hover
+        pressed_bg: halo_pressed
+        corners: .Circle
+        scale: SWITCH_HALO_SCALE
+        anchor_x: 0.5
+        anchor_y: 0.5
+        inherit_hover: !spec.disabled
+    })
+
+    let thumb_pos_st = v.style(ui.Style {
+        pad: ui.Insets { left: thumb_left, top: thumb_top, right: 0.0, bottom: 0.0, specified: true }
+        direction: .LeftToRight
+    })
+    let thumb_st = v.style(ui.Style {
+        bg: .Some(sc.thumb_bg)
+        hover_bg: sc.thumb_hover
+        pressed_bg: sc.thumb_hover
+        corners: .Circle
+        inherit_hover: !spec.disabled
+    })
+
+    let show_ripple = pressable && !spec.disabled && press.has_ripple(owner)
+        && ripple.alpha > RIPPLE_MIN_ALPHA && ripple.radius > 0.001
+    let ripple_st = if show_ripple {
+        let progress = std.num.clamp<f32>(ripple.radius, 0.0, 1.0)
+        v.style(ui.Style {
+            bg: .Some(sc.state_layer.with_alpha(ripple.alpha))
+            corners: .Circle
+            scale: SWITCH_HALO_SCALE * progress
+            anchor_x: 0.5
+            anchor_y: 0.5
+        })
+    } else {
+        ui.StyleId.none()
+    }
+
+    // 1. Track layer (52 × 32 capsule centered vertically inside hit_h)
+    v.col("track_wrap", ui.Box { w: .Fill, h: .Fill, style: track_wrap_st }) { mut v =>
+        v.decorative()
+        v.rect("track", ui.Box {
+            w: .Fixed { pt: SWITCH_TRACK_W }
+            h: .Fixed { pt: SWITCH_TRACK_H }
+            style: track_st
+        })
+    }
+
+    // 2. Thumb-centered 40 pt circular state layer and press ripple (behind thumb, over track)
+    v.col("halo_wrap", ui.Box { w: .Fill, h: .Fill, style: halo_pos_st }) { mut v =>
+        v.decorative()
+        v.rect("halo", ui.Box {
+            w: .Fixed { pt: SWITCH_HALO_BASE }
+            h: .Fixed { pt: SWITCH_HALO_BASE }
+            style: halo_st
+        })
+    }
+    if show_ripple {
+        v.col("ripple_wrap", ui.Box { w: .Fill, h: .Fill, style: halo_pos_st }) { mut v =>
+            v.decorative()
+            v.rect("ripple", ui.Box {
+                w: .Fixed { pt: SWITCH_HALO_BASE }
+                h: .Fixed { pt: SWITCH_HALO_BASE }
+                style: ripple_st
+            })
+        }
+    }
+
+    // 3. Animated circular thumb handle (16 -> 24 -> 28 pt) + optional Check/Close icon
+    v.col("thumb_wrap", ui.Box { w: .Fill, h: .Fill, style: thumb_pos_st }) { mut v =>
+        v.decorative()
+        v.row("thumb", ui.Box {
+            w: .Fixed { pt: thumb_d }
+            h: .Fixed { pt: thumb_d }
+            align: .Center
+            justify: .Center
+            style: thumb_st
+        }) { mut v =>
+            if spec.show_icons && thumb_d >= SWITCH_ICON_SIZE {
+                let ic: material.icon.Icon = if checked { .Check } else { .Close }
+                material.icon.draw(mut v, "icon", ic, SWITCH_ICON_SIZE, sc.icon_fg)
+            }
+        }
+    }
+}
+
+/// Emits a themed M3E Switch (`52 × 32` track inside a `52 × 48` default touch target)
+/// with smooth `FastSpatial` thumb travel and size animation, optional thumb icons,
+/// RTL mirroring, and `Role.Switch` accessibility. Zero extra model state required.
+pub fn switch<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    checked: bool,
+    spec: SwitchStyle,
+    move msg: Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let id = v.scope_id().child(key)
+    let rtl = v.rtl()
+    let hit_h = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SWITCH_TRACK_H }
+    let (thumb_t, thumb_d) = sample_switch_springs(mut v, key, checked, false, spec, mo)
+    let sc = resolve_switch_colors(c, checked, spec.disabled)
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fixed { pt: SWITCH_TRACK_W }
+            h: .Fixed { pt: hit_h }
+        })
+        defer v.end(move g)
+        draw_switch_visual(
+            mut v, id, checked, spec, hit_h, thumb_t, thumb_d, rtl, sc,
+            false, material.surface.Press {}, material.surface.RippleState {},
+        )
+    }
+    v.on_click(move msg)
+    attach_switch_a11y(mut v, label, checked, spec.disabled)
+}
+
+/// Emits an expressive M3E Switch with `28` pt pressed thumb expansion and a `40` pt
+/// thumb-centered circular press ripple via `material.surface.PressAction<A>`.
+pub fn press_switch<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    checked: bool,
+    spec: SwitchStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let id = v.scope_id().child(key)
+    let rtl = v.rtl()
+    let hit_h = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SWITCH_TRACK_H }
+    let eff_press = if spec.disabled { material.surface.Press {} } else { press }
+    let pressed = !spec.disabled && eff_press.is_pressed(id)
+    let ripple = material.surface.sample_ripple(mut v, key, eff_press)
+    let (thumb_t, thumb_d) = sample_switch_springs(mut v, key, checked, pressed, spec, mo)
+    let sc = resolve_switch_colors(c, checked, spec.disabled)
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fixed { pt: SWITCH_TRACK_W }
+            h: .Fixed { pt: hit_h }
+        })
+        defer v.end(move g)
+        draw_switch_visual(
+            mut v, id, checked, spec, hit_h, thumb_t, thumb_d, rtl, sc,
+            !spec.disabled, eff_press, ripple,
+        )
+    }
+    if spec.disabled {
+        v.on_click(on_action(.Activate(move action)))
+        attach_switch_a11y(mut v, label, checked, true)
+        return
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    attach_switch_a11y(mut v, label, checked, false)
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+/// Emits an RTL-aware labeled Switch row (`>= 48` pt tall, single accessible `Role.Switch`
+/// target with leading label + optional supporting text and trailing M3E Switch).
+pub fn switch_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    checked: bool,
+    spec: SwitchStyle,
+    move msg: Msg,
+    supporting: str = "",
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let ty = Theme.typography()
+    let id = v.scope_id().child(key)
+    let rtl = v.rtl()
+    let (thumb_t, thumb_d) = sample_switch_springs(mut v, key, checked, false, spec, mo)
+    let sc = resolve_switch_colors(c, checked, spec.disabled)
+    {
+        let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
+        defer v.end(move g)
+        draw_row_text(mut v, label, supporting, spec.disabled, c, ty)
+        let cg: ui.Group = v.open_stack("control", ui.Box {
+            w: .Fixed { pt: SWITCH_TRACK_W }
+            h: .Fixed { pt: MIN_TOUCH_TARGET }
+        })
+        defer v.end(move cg)
+        v.decorative()
+        draw_switch_visual(
+            mut v, id, checked, spec, MIN_TOUCH_TARGET, thumb_t, thumb_d, rtl, sc,
+            false, material.surface.Press {}, material.surface.RippleState {},
+        )
+    }
+    v.on_click(move msg)
+    attach_switch_a11y(mut v, label, checked, spec.disabled)
+}
+
+/// Emits an expressive pressable RTL-aware Switch row combining full-row activation with
+/// `28` pt thumb expansion and a `40` pt thumb-centered circular ripple.
+pub fn press_switch_row<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    checked: bool,
+    spec: SwitchStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+    supporting: str = "",
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let ty = Theme.typography()
+    let id = v.scope_id().child(key)
+    let rtl = v.rtl()
+    let eff_press = if spec.disabled { material.surface.Press {} } else { press }
+    let pressed = !spec.disabled && eff_press.is_pressed(id)
+    let ripple = material.surface.sample_ripple(mut v, key, eff_press)
+    let (thumb_t, thumb_d) = sample_switch_springs(mut v, key, checked, pressed, spec, mo)
+    let sc = resolve_switch_colors(c, checked, spec.disabled)
+    {
+        let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
+        defer v.end(move g)
+        draw_row_text(mut v, label, supporting, spec.disabled, c, ty)
+        let cg: ui.Group = v.open_stack("control", ui.Box {
+            w: .Fixed { pt: SWITCH_TRACK_W }
+            h: .Fixed { pt: MIN_TOUCH_TARGET }
+        })
+        defer v.end(move cg)
+        v.decorative()
+        draw_switch_visual(
+            mut v, id, checked, spec, MIN_TOUCH_TARGET, thumb_t, thumb_d, rtl, sc,
+            !spec.disabled, eff_press, ripple,
+        )
+    }
+    if spec.disabled {
+        v.on_click(on_action(.Activate(move action)))
+        attach_switch_a11y(mut v, label, checked, true)
+        return
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    attach_switch_a11y(mut v, label, checked, false)
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Material 3 Expressive Checkbox
+// ---------------------------------------------------------------------------
+
+priv struct CheckboxColors {
+    bg: ui.Color
+    border: Option<ui.Color>
+    hover_border: Option<ui.Color>
+    border_w: f32
+    mark_fg: ui.Color
+    state_layer: ui.Color
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_checkbox_colors(
+    c: material.color.ColorScheme,
+    state: CheckState,
+    error: bool,
+    disabled: bool,
+) -> CheckboxColors {
+    let active = !(state is .Unchecked)
+    if disabled {
+        let dis = material.surface.disabled_content(c)
+        if active {
+            return CheckboxColors {
+                bg: dis
+                border: .None
+                hover_border: .None
+                border_w: 0.0
+                mark_fg: c.surface
+                state_layer: ui.Color.clear()
+            }
+        }
+        return CheckboxColors {
+            bg: ui.Color.clear()
+            border: .Some(dis)
+            hover_border: .None
+            border_w: CHECKBOX_BORDER_W
+            mark_fg: ui.Color.clear()
+            state_layer: ui.Color.clear()
+        }
+    }
+    if error {
+        if active {
+            return CheckboxColors {
+                bg: c.error
+                border: .None
+                hover_border: .None
+                border_w: 0.0
+                mark_fg: c.on_error
+                state_layer: c.error
+            }
+        }
+        return CheckboxColors {
+            bg: ui.Color.clear()
+            border: .Some(c.error)
+            hover_border: .Some(c.error)
+            border_w: CHECKBOX_BORDER_W
+            mark_fg: ui.Color.clear()
+            state_layer: c.error
+        }
+    }
+    if active {
+        CheckboxColors {
+            bg: c.primary
+            border: .None
+            hover_border: .None
+            border_w: 0.0
+            mark_fg: c.on_primary
+            state_layer: c.primary
+        }
+    } else {
+        CheckboxColors {
+            bg: ui.Color.clear()
+            border: .Some(c.on_surface_variant)
+            hover_border: .Some(c.on_surface)
+            border_w: CHECKBOX_BORDER_W
+            mark_fg: ui.Color.clear()
+            state_layer: c.on_surface
+        }
+    }
+}
+
+/// Attaches M3 Checkbox accessibility: `Role.Switch` (`describe_switch`), `"mixed"` value
+/// for `Indeterminate` (which `ui.web` maps to `role="checkbox" aria-checked="mixed"`,
+/// Linux AT-SPI to `indeterminate`, and Windows UIA to `ToggleState_Indeterminate`),
+/// `"invalid"` description when `error` is set on non-mixed enabled checkboxes, and
+/// `ui.DISABLED` when disabled.
+priv fn attach_checkbox_a11y<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    state: CheckState,
+    error: bool,
+    disabled: bool,
+) {
+    v.describe_label(label)
+    v.describe_switch(state is .Checked)
+    let flags: u8 = if disabled { ui.DISABLED } else { 0u8 }
+    if state is .Indeterminate {
+        v.describe(flags, "mixed")
+    } else if error && !disabled {
+        v.describe(flags, "invalid")
+    } else if flags != 0u8 {
+        v.describe(flags, "")
+    }
+}
+
+priv fn sample_checkbox_spring<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: CheckState,
+    mo: material.motion.MotionScheme,
+) -> f32 {
+    let target: f32 = if state is .Unchecked { 0.0 } else { 1.0 }
+    let s: f32 = target
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        s = sv.spring("mark_s", target, mo.token(.FastEffects))
+    }
+    std.num.clamp<f32>(s, 0.0, 1.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_checkbox_mark(mut c: ui.canvas.Ctx, state: CheckState, ink: ui.Color) {
+    if !std.f32.is_finite(ink.a) || !(ink.a > 0.0) { return }
+    let st = ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }
+    match state {
+        .Checked => {
+            c.line(ui.canvas.Pt.new(4.0, 9.2), ui.canvas.Pt.new(7.5, 12.7), st)
+            c.line(ui.canvas.Pt.new(7.5, 12.7), ui.canvas.Pt.new(14.2, 5.5), st)
+        }
+        .Indeterminate => {
+            c.line(ui.canvas.Pt.new(4.0, 9.0), ui.canvas.Pt.new(14.0, 9.0), st)
+        }
+        .Unchecked => {}
+    }
+}
+
+priv fn draw_checkbox_visual<Msg>(
+    mut v: ui.View<Msg>,
+    owner: ui.Id,
+    state: CheckState,
+    spec: CheckboxStyle,
+    hit_size: f32,
+    mark_s: f32,
+    cc: CheckboxColors,
+    pressable: bool,
+    press: material.surface.Press,
+    ripple: material.surface.RippleState,
+    centered_ripple: bool,
+) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(cc.bg)
+        border: cc.border
+        hover_border: cc.hover_border
+        pressed_border: cc.hover_border
+        border_w: cc.border_w
+        radius: CHECKBOX_RADIUS
+        corners: .Rounded
+        inherit_hover: !spec.disabled && (state is .Unchecked)
+    })
+    let show_mark = !(state is .Unchecked) && mark_s > 0.01
+    let mark_wrap_st = if show_mark {
+        v.style(ui.Style { scale: mark_s, opacity: mark_s, anchor_x: 0.5, anchor_y: 0.5 })
+    } else {
+        ui.StyleId.none()
+    }
+    let ink = cc.mark_fg
+    let hg: HaloGroups = open_circle_halo(
+        mut v, owner, cc.state_layer, spec.disabled, pressable,
+        press, ripple, hit_size, centered_ripple,
+    )
+    defer close_circle_halo(mut v, move hg)
+    v.stack("box", ui.Box {
+        w: .Fixed { pt: CHECKBOX_SIZE }
+        h: .Fixed { pt: CHECKBOX_SIZE }
+        style: box_st
+    }) { mut v =>
+        if show_mark {
+            v.stack("mark_wrap", ui.Box { w: .Fill, h: .Fill, style: mark_wrap_st }) { mut v =>
+                v.canvas_static("mark", ui.Size { w: CHECKBOX_SIZE, h: CHECKBOX_SIZE }) { mut c =>
+                    paint_checkbox_mark(mut c, state, ink)
+                }
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// Emits a themed M3E Checkbox (`18 × 18` container with `2` pt radius centered inside a
+/// `40 × 40` circular state layer and `48 × 48` default touch target) supporting `Unchecked`,
+/// `Checked`, and `Indeterminate` states, error styling, and disabled tokens.
+pub fn checkbox<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    state: CheckState,
+    spec: CheckboxStyle,
+    move msg: Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let id = v.scope_id().child(key)
+    let hit = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SELECTION_STATE_LAYER }
+    let mark_s = sample_checkbox_spring(mut v, key, state, mo)
+    let cc = resolve_checkbox_colors(c, state, spec.error, spec.disabled)
+    {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: .Fixed { pt: hit }
+            h: .Fixed { pt: hit }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        draw_checkbox_visual(
+            mut v, id, state, spec, hit, mark_s, cc,
+            false, material.surface.Press {}, material.surface.RippleState {}, false,
+        )
+    }
+    v.on_click(move msg)
+    attach_checkbox_a11y(mut v, label, state, spec.error, spec.disabled)
+}
+
+/// Emits an expressive M3E Checkbox with a `40 × 40` clipped circular press ripple via
+/// `material.surface.PressAction<A>`.
+pub fn press_checkbox<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    state: CheckState,
+    spec: CheckboxStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let id = v.scope_id().child(key)
+    let hit = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SELECTION_STATE_LAYER }
+    let eff_press = if spec.disabled { material.surface.Press {} } else { press }
+    let ripple = material.surface.sample_ripple(mut v, key, eff_press)
+    let mark_s = sample_checkbox_spring(mut v, key, state, mo)
+    let cc = resolve_checkbox_colors(c, state, spec.error, spec.disabled)
+    {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: .Fixed { pt: hit }
+            h: .Fixed { pt: hit }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        draw_checkbox_visual(
+            mut v, id, state, spec, hit, mark_s, cc,
+            !spec.disabled, eff_press, ripple, false,
+        )
+    }
+    if spec.disabled {
+        v.on_click(on_action(.Activate(move action)))
+        attach_checkbox_a11y(mut v, label, state, spec.error, true)
+        return
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    attach_checkbox_a11y(mut v, label, state, spec.error, false)
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+/// Emits an RTL-aware labeled Checkbox row (`>= 48` pt tall, single accessible target
+/// with leading M3E Checkbox and trailing label + optional supporting text).
+pub fn checkbox_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    state: CheckState,
+    spec: CheckboxStyle,
+    move msg: Msg,
+    supporting: str = "",
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let ty = Theme.typography()
+    let id = v.scope_id().child(key)
+    let mark_s = sample_checkbox_spring(mut v, key, state, mo)
+    let cc = resolve_checkbox_colors(c, state, spec.error, spec.disabled)
+    {
+        let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
+        defer v.end(move g)
+        {
+            let cg: ui.Group = v.open_row("control", ui.Box {
+                w: .Fixed { pt: MIN_TOUCH_TARGET }
+                h: .Fixed { pt: MIN_TOUCH_TARGET }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move cg)
+            v.decorative()
+            draw_checkbox_visual(
+                mut v, id, state, spec, MIN_TOUCH_TARGET, mark_s, cc,
+                false, material.surface.Press {}, material.surface.RippleState {}, true,
+            )
+        }
+        draw_row_text(mut v, label, supporting, spec.disabled, c, ty)
+    }
+    v.on_click(move msg)
+    attach_checkbox_a11y(mut v, label, state, spec.error, spec.disabled)
+}
+
+/// Emits an expressive pressable RTL-aware Checkbox row with a centered `40 × 40` circular
+/// press ripple on the indicator whenever the row is pressed.
+pub fn press_checkbox_row<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    state: CheckState,
+    spec: CheckboxStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+    supporting: str = "",
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let ty = Theme.typography()
+    let id = v.scope_id().child(key)
+    let eff_press = if spec.disabled { material.surface.Press {} } else { press }
+    let ripple = material.surface.sample_ripple(mut v, key, eff_press)
+    let mark_s = sample_checkbox_spring(mut v, key, state, mo)
+    let cc = resolve_checkbox_colors(c, state, spec.error, spec.disabled)
+    {
+        let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
+        defer v.end(move g)
+        {
+            let cg: ui.Group = v.open_row("control", ui.Box {
+                w: .Fixed { pt: MIN_TOUCH_TARGET }
+                h: .Fixed { pt: MIN_TOUCH_TARGET }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move cg)
+            v.decorative()
+            draw_checkbox_visual(
+                mut v, id, state, spec, MIN_TOUCH_TARGET, mark_s, cc,
+                !spec.disabled, eff_press, ripple, true,
+            )
+        }
+        draw_row_text(mut v, label, supporting, spec.disabled, c, ty)
+    }
+    if spec.disabled {
+        v.on_click(on_action(.Activate(move action)))
+        attach_checkbox_a11y(mut v, label, state, spec.error, true)
+        return
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    attach_checkbox_a11y(mut v, label, state, spec.error, false)
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Material 3 Expressive Radio Button
+// ---------------------------------------------------------------------------
+
+priv struct RadioColors {
+    ring: ui.Color
+    hover_ring: Option<ui.Color>
+    dot: ui.Color
+    state_layer: ui.Color
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_radio_colors(
+    c: material.color.ColorScheme,
+    selected: bool,
+    disabled: bool,
+) -> RadioColors {
+    if disabled {
+        let dis = material.surface.disabled_content(c)
+        return RadioColors {
+            ring: dis
+            hover_ring: .None
+            dot: dis
+            state_layer: ui.Color.clear()
+        }
+    }
+    if selected {
+        RadioColors {
+            ring: c.primary
+            hover_ring: .Some(c.primary)
+            dot: c.primary
+            state_layer: c.primary
+        }
+    } else {
+        RadioColors {
+            ring: c.on_surface_variant
+            hover_ring: .Some(c.on_surface)
+            dot: c.primary
+            state_layer: c.on_surface
+        }
+    }
+}
+
+/// Attaches M3 Radio Button accessibility: `Role.Button` + `ui.SELECTABLE` / `ui.SELECTED`
+/// (`aria-pressed="true"/"false"` in `ui.web`) and `ui.DISABLED` when disabled.
+priv fn attach_radio_a11y<Msg>(mut v: ui.View<Msg>, label: str, selected: bool, disabled: bool) {
+    v.describe_label(label)
+    let flags: u8 = ui.SELECTABLE
+        | (if selected { ui.SELECTED } else { 0u8 })
+        | (if disabled { ui.DISABLED } else { 0u8 })
+    v.describe(flags, "")
+}
+
+priv fn sample_radio_spring<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    selected: bool,
+    mo: material.motion.MotionScheme,
+) -> f32 {
+    let target: f32 = if selected { RADIO_DOT_SIZE } else { 0.0 }
+    let d: f32 = target
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        d = sv.spring("dot_d", target, mo.token(.FastSpatial))
+    }
+    // Clamp below the 16 pt inner bore of the 20 pt / 2 pt-stroke ring during expressive overshoot.
+    std.num.clamp<f32>(d, 0.0, 12.0)
+}
+
+priv fn draw_radio_visual<Msg>(
+    mut v: ui.View<Msg>,
+    owner: ui.Id,
+    spec: RadioStyle,
+    hit_size: f32,
+    dot_d: f32,
+    rc: RadioColors,
+    pressable: bool,
+    press: material.surface.Press,
+    ripple: material.surface.RippleState,
+    centered_ripple: bool,
+) {
+    let ring_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        border: .Some(rc.ring)
+        hover_border: rc.hover_ring
+        pressed_border: rc.hover_ring
+        border_w: RADIO_BORDER_W
+        corners: .Circle
+        inherit_hover: !spec.disabled
+    })
+    let show_dot = dot_d > 0.25
+    let dot_st = if show_dot {
+        v.style(ui.Style { bg: .Some(rc.dot), corners: .Circle })
+    } else {
+        ui.StyleId.none()
+    }
+    let hg: HaloGroups = open_circle_halo(
+        mut v, owner, rc.state_layer, spec.disabled, pressable,
+        press, ripple, hit_size, centered_ripple,
+    )
+    defer close_circle_halo(mut v, move hg)
+    v.row("ring", ui.Box {
+        w: .Fixed { pt: RADIO_SIZE }
+        h: .Fixed { pt: RADIO_SIZE }
+        align: .Center
+        justify: .Center
+        style: ring_st
+    }) { mut v =>
+        if show_dot {
+            v.rect("dot", ui.Box {
+                w: .Fixed { pt: dot_d }
+                h: .Fixed { pt: dot_d }
+                style: dot_st
+            })
+        }
+    }
+}
+
+/// Emits a themed M3E Radio Button (`20 × 20` outer ring + `FastSpatial` `0 -> 10` pt
+/// inner dot centered inside a `40 × 40` circular state layer and `48 × 48` default touch
+/// target) with `Role.Button` + `SELECTABLE`/`SELECTED` accessibility.
+pub fn radio_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    selected: bool,
+    spec: RadioStyle,
+    move msg: Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let id = v.scope_id().child(key)
+    let hit = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SELECTION_STATE_LAYER }
+    let dot_d = sample_radio_spring(mut v, key, selected, mo)
+    let rc = resolve_radio_colors(c, selected, spec.disabled)
+    {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: .Fixed { pt: hit }
+            h: .Fixed { pt: hit }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        draw_radio_visual(
+            mut v, id, spec, hit, dot_d, rc,
+            false, material.surface.Press {}, material.surface.RippleState {}, false,
+        )
+    }
+    v.on_click(move msg)
+    attach_radio_a11y(mut v, label, selected, spec.disabled)
+}
+
+/// Emits an expressive M3E Radio Button with a `40 × 40` clipped circular press ripple via
+/// `material.surface.PressAction<A>`.
+pub fn press_radio_button<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    selected: bool,
+    spec: RadioStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let id = v.scope_id().child(key)
+    let hit = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SELECTION_STATE_LAYER }
+    let eff_press = if spec.disabled { material.surface.Press {} } else { press }
+    let ripple = material.surface.sample_ripple(mut v, key, eff_press)
+    let dot_d = sample_radio_spring(mut v, key, selected, mo)
+    let rc = resolve_radio_colors(c, selected, spec.disabled)
+    {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: .Fixed { pt: hit }
+            h: .Fixed { pt: hit }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        draw_radio_visual(
+            mut v, id, spec, hit, dot_d, rc,
+            !spec.disabled, eff_press, ripple, false,
+        )
+    }
+    if spec.disabled {
+        v.on_click(on_action(.Activate(move action)))
+        attach_radio_a11y(mut v, label, selected, true)
+        return
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    attach_radio_a11y(mut v, label, selected, false)
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+/// Emits an RTL-aware labeled Radio Button row (`>= 48` pt tall, single accessible target
+/// with leading M3E Radio Button and trailing label + optional supporting text).
+pub fn radio_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    selected: bool,
+    spec: RadioStyle,
+    move msg: Msg,
+    supporting: str = "",
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let ty = Theme.typography()
+    let id = v.scope_id().child(key)
+    let dot_d = sample_radio_spring(mut v, key, selected, mo)
+    let rc = resolve_radio_colors(c, selected, spec.disabled)
+    {
+        let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
+        defer v.end(move g)
+        {
+            let cg: ui.Group = v.open_row("control", ui.Box {
+                w: .Fixed { pt: MIN_TOUCH_TARGET }
+                h: .Fixed { pt: MIN_TOUCH_TARGET }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move cg)
+            v.decorative()
+            draw_radio_visual(
+                mut v, id, spec, MIN_TOUCH_TARGET, dot_d, rc,
+                false, material.surface.Press {}, material.surface.RippleState {}, true,
+            )
+        }
+        draw_row_text(mut v, label, supporting, spec.disabled, c, ty)
+    }
+    v.on_click(move msg)
+    attach_radio_a11y(mut v, label, selected, spec.disabled)
+}
+
+/// Emits an expressive pressable RTL-aware Radio Button row with a centered `40 × 40`
+/// circular press ripple on the indicator whenever the row is pressed.
+pub fn press_radio_row<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    selected: bool,
+    spec: RadioStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+    supporting: str = "",
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let ty = Theme.typography()
+    let id = v.scope_id().child(key)
+    let eff_press = if spec.disabled { material.surface.Press {} } else { press }
+    let ripple = material.surface.sample_ripple(mut v, key, eff_press)
+    let dot_d = sample_radio_spring(mut v, key, selected, mo)
+    let rc = resolve_radio_colors(c, selected, spec.disabled)
+    {
+        let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
+        defer v.end(move g)
+        {
+            let cg: ui.Group = v.open_row("control", ui.Box {
+                w: .Fixed { pt: MIN_TOUCH_TARGET }
+                h: .Fixed { pt: MIN_TOUCH_TARGET }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move cg)
+            v.decorative()
+            draw_radio_visual(
+                mut v, id, spec, MIN_TOUCH_TARGET, dot_d, rc,
+                !spec.disabled, eff_press, ripple, true,
+            )
+        }
+        draw_row_text(mut v, label, supporting, spec.disabled, c, ty)
+    }
+    if spec.disabled {
+        v.on_click(on_action(.Activate(move action)))
+        attach_radio_a11y(mut v, label, selected, true)
+        return
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    attach_radio_a11y(mut v, label, selected, false)
+    material.surface.attach_press(mut v, id, on_action, move action)
+}

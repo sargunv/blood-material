@@ -1,0 +1,905 @@
+namespace material.fab_tests
+
+@derive(Copy, Eq)
+enum Action {
+    Fab { tag: u64 }
+    Ext { tag: u64 }
+    ToggleExt
+    Disabled
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Direct(Action)
+    Interact(material.surface.PressAction<Action>)
+    Menu(material.FabMenuEvent)
+    PressMenu(material.surface.PressAction<material.FabMenuEvent>)
+    OverlayMenu(material.FabMenuEvent)
+    BgClick
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+fn wrap_menu(ev: material.FabMenuEvent) -> Msg {
+    .Menu(ev)
+}
+
+fn wrap_press_menu(move act: material.surface.PressAction<material.FabMenuEvent>) -> Msg {
+    .PressMenu(move act)
+}
+
+fn wrap_overlay_menu(ev: material.FabMenuEvent) -> Msg {
+    .OverlayMenu(ev)
+}
+
+struct Harness {
+    dark: bool = true
+    ext_expanded: bool = true
+    menu_open: bool = false
+    press_menu_open: bool = false
+    clicks: u64 = 0
+    last_tag: u64 = 0
+    disabled_hits: u64 = 0
+    menu_toggles: u64 = 0
+    menu_dismisses: u64 = 0
+    last_menu_item: u64 = 999
+    menu_selects: u64 = 0
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 16.0, style: root_st }) { mut v =>
+        v.row("sizes", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            material.fab(
+                mut v, "sm", .Add, "Small add",
+                material.FabStyle { size: .Small, tone: .PrimaryContainer },
+                .Direct(.Fab { tag: 1 }),
+            )
+            material.fab(
+                mut v, "std", .Add, "Standard add",
+                material.FabStyle { size: .Standard, tone: .PrimaryContainer },
+                .Direct(.Fab { tag: 2 }),
+            )
+            material.fab(
+                mut v, "md", .Sparkles, "Medium create",
+                material.FabStyle { size: .Medium, tone: .Primary },
+                .Direct(.Fab { tag: 3 }),
+            )
+            material.fab(
+                mut v, "lg", .Palette, "Large studio",
+                material.FabStyle { size: .Large, tone: .Tertiary },
+                .Direct(.Fab { tag: 4 }),
+            )
+            material.fab(
+                mut v, "dis", .Add, "Disabled fab",
+                material.FabStyle { size: .Standard, tone: .Primary, disabled: true },
+                .Direct(.Disabled),
+            )
+        }
+        v.row("tones", ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            material.fab(mut v, "t_pri", .Add, "Primary", material.FabStyle { tone: .Primary }, .Direct(.Fab { tag: 10 }))
+            material.fab(mut v, "t_sec", .Star, "Secondary", material.FabStyle { tone: .Secondary }, .Direct(.Fab { tag: 11 }))
+            material.fab(mut v, "t_ter", .Sparkles, "Tertiary", material.FabStyle { tone: .Tertiary }, .Direct(.Fab { tag: 12 }))
+            material.fab(mut v, "t_pc", .Add, "Primary container", material.FabStyle { tone: .PrimaryContainer }, .Direct(.Fab { tag: 13 }))
+            material.fab(mut v, "t_sc", .Search, "Secondary container", material.FabStyle { tone: .SecondaryContainer }, .Direct(.Fab { tag: 14 }))
+            material.fab(mut v, "t_tc", .Refresh, "Tertiary container", material.FabStyle { tone: .TertiaryContainer }, .Direct(.Fab { tag: 15 }))
+            material.fab(mut v, "t_surf", .Palette, "Surface", material.FabStyle { tone: .Surface }, .Direct(.Fab { tag: 16 }))
+            material.fab(mut v, "t_surf_low", .Palette, "Lowered surface", material.FabStyle { tone: .Surface, lowered: true }, .Direct(.Fab { tag: 17 }))
+        }
+        v.row("extended", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            material.extended_fab(
+                mut v, "ext_std", .Add, "Compose",
+                material.ExtendedFabStyle { size: .Standard, tone: .PrimaryContainer, expanded: s.ext_expanded },
+                .Direct(.ToggleExt),
+            )
+            material.extended_fab(
+                mut v, "ext_md", .Sparkles, "Create",
+                material.ExtendedFabStyle { size: .Medium, tone: .Primary, expanded: s.ext_expanded },
+                .Direct(.Ext { tag: 21 }),
+            )
+            material.extended_fab(
+                mut v, "ext_lg", .Palette, "New theme",
+                material.ExtendedFabStyle { size: .Large, tone: .Secondary, expanded: s.ext_expanded },
+                .Direct(.Ext { tag: 22 }),
+            )
+            material.extended_fab(
+                mut v, "ext_dis", .Add, "Locked",
+                material.ExtendedFabStyle { size: .Standard, disabled: true },
+                .Direct(.Disabled),
+            )
+        }
+        v.row("pressable", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            material.press_fab(
+                mut v, "pf_std", .Add, "Press add",
+                material.FabStyle { size: .Standard, tone: .Primary },
+                s.press, wrap_interact, .Fab { tag: 30 },
+            )
+            material.press_fab(
+                mut v, "pf_sm", .Star, "Press small",
+                material.FabStyle { size: .Small, tone: .SecondaryContainer },
+                s.press, wrap_interact, .Fab { tag: 31 },
+            )
+            material.press_extended_fab(
+                mut v, "pef", .Sparkles, "Generate",
+                material.ExtendedFabStyle { size: .Standard, tone: .Tertiary, expanded: s.ext_expanded },
+                s.press, wrap_interact, .Ext { tag: 32 },
+            )
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_action(mut s: Harness, action: Action) {
+    match action {
+        .Fab { tag } => {
+            s.clicks += 1
+            s.last_tag = tag
+        }
+        .Ext { tag } => {
+            s.clicks += 1
+            s.last_tag = tag
+        }
+        .ToggleExt => {
+            s.ext_expanded = !s.ext_expanded
+        }
+        .Disabled => {
+            s.disabled_hits += 1
+        }
+    }
+}
+
+priv fn apply_menu_event(mut s: Harness, ev: material.FabMenuEvent, is_press: bool) {
+    match ev {
+        .Toggle => {
+            s.menu_toggles += 1
+            if is_press {
+                s.press_menu_open = !s.press_menu_open
+            } else {
+                s.menu_open = !s.menu_open
+            }
+        }
+        .Dismiss => {
+            s.menu_dismisses += 1
+            if is_press {
+                s.press_menu_open = false
+            } else {
+                s.menu_open = false
+            }
+        }
+        .Select { index } => {
+            s.menu_selects += 1
+            s.last_menu_item = index
+            if is_press {
+                s.press_menu_open = false
+            } else {
+                s.menu_open = false
+            }
+        }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(action) => apply_action(mut s, action)
+        .Interact(pa) => {
+            if s.press.route(move pa) is .Some(action) {
+                apply_action(mut s, action)
+            }
+        }
+        .Menu(ev) => apply_menu_event(mut s, ev, false)
+        .PressMenu(pa) => {
+            if s.press.route(move pa) is .Some(ev) {
+                apply_menu_event(mut s, ev, true)
+            }
+        }
+        .OverlayMenu(ev) => apply_menu_event(mut s, ev, false)
+        .BgClick => s.clicks += 1
+    }
+    move cmds
+}
+
+test "M3E FAB and Extended FAB size metrics, shape tokens, and typography roles match spec" {
+    let sm = material.FabSize.Small.metrics()
+    let st = material.FabSize.Standard.metrics()
+    let md = material.FabSize.Medium.metrics()
+    let lg = material.FabSize.Large.metrics()
+    assert sm.size == 40.0 && sm.icon_size == 24.0 && sm.radius == 12.0 && sm.pressed_radius == 8.0
+    assert st.size == 56.0 && st.icon_size == 24.0 && st.radius == 16.0 && st.pressed_radius == 12.0
+    assert md.size == 80.0 && md.icon_size == 28.0 && md.radius == 20.0 && md.pressed_radius == 16.0
+    assert lg.size == 96.0 && lg.icon_size == 36.0 && lg.radius == 28.0 && lg.pressed_radius == 20.0
+
+    assert material.FabSize.Small.resting_radius() == 12.0
+    assert material.FabSize.Standard.resting_radius() == 16.0
+    assert material.FabSize.Medium.resting_radius() == 20.0
+    assert material.FabSize.Large.resting_radius() == 28.0
+    assert material.FabSize.Small.pressed_radius() == 8.0
+    assert material.FabSize.Standard.pressed_radius() == 12.0
+    assert material.FabSize.Medium.pressed_radius() == 16.0
+    assert material.FabSize.Large.pressed_radius() == 20.0
+
+    let esm = material.FabSize.Small.extended_metrics()
+    let est = material.FabSize.Standard.extended_metrics()
+    let emd = material.FabSize.Medium.extended_metrics()
+    let elg = material.FabSize.Large.extended_metrics()
+    assert esm.height == 56.0 && est.height == 56.0 && est.icon_size == 24.0 && est.lead_pad == 16.0
+    assert emd.height == 80.0 && emd.icon_size == 28.0 && emd.lead_pad == 26.0
+    assert elg.height == 96.0 && elg.icon_size == 36.0 && elg.lead_pad == 30.0
+    assert material.FabSize.Standard.extended_type_role() == .TitleMedium
+    assert material.FabSize.Medium.extended_type_role() == .TitleLarge
+    assert material.FabSize.Large.extended_type_role() == .HeadlineSmall
+}
+
+test "all 4 sizes, 7 tones, lowered vs standard elevation, and extended sizes pass strict lint in dark and light" {
+    let polarities = [true, false]
+    for dark in polarities {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(512, 1100.0, 560.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 1100.0, 560.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0
+
+        let root = ui.key("root")
+        let sizes = root.child("sizes")
+        let .Some(r_sm_hit) = rect_of(w.slab.shown, sizes.child("sm")) else { assert false; return }
+        let .Some(r_sm) = rect_of(w.slab.shown, sizes.child("sm").child("pill")) else { assert false; return }
+        let .Some(r_std) = rect_of(w.slab.shown, sizes.child("std")) else { assert false; return }
+        let .Some(r_md) = rect_of(w.slab.shown, sizes.child("md")) else { assert false; return }
+        let .Some(r_lg) = rect_of(w.slab.shown, sizes.child("lg")) else { assert false; return }
+        // Small FAB gets 48x48 touch target around a crisp 40x40 rounded square.
+        assert r_sm_hit.w == 48.0 && r_sm_hit.h == 48.0
+        assert r_sm.w == 40.0 && r_sm.h == 40.0
+        assert r_std.w == 56.0 && r_std.h == 56.0
+        assert r_md.w == 80.0 && r_md.h == 80.0
+        assert r_lg.w == 96.0 && r_lg.h == 96.0
+
+        // Accessible labels exposed on icon-only FABs.
+        assert w.a11y.speak(sizes.child("sm")) == "Small add, button"
+        assert w.a11y.speak(sizes.child("md")) == "Medium create, button"
+
+        // All 7 tones + lowered vs standard elevation colors & shadows.
+        let scheme = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let tones = root.child("tones")
+        let .Some(i_pri) = w.slab.shown.find(tones.child("t_pri")) else { assert false; return }
+        let .Some(i_sec) = w.slab.shown.find(tones.child("t_sec")) else { assert false; return }
+        let .Some(i_ter) = w.slab.shown.find(tones.child("t_ter")) else { assert false; return }
+        let .Some(i_pc) = w.slab.shown.find(tones.child("t_pc")) else { assert false; return }
+        let .Some(i_sc) = w.slab.shown.find(tones.child("t_sc")) else { assert false; return }
+        let .Some(i_tc) = w.slab.shown.find(tones.child("t_tc")) else { assert false; return }
+        let .Some(i_sf) = w.slab.shown.find(tones.child("t_surf")) else { assert false; return }
+        let .Some(i_sl) = w.slab.shown.find(tones.child("t_surf_low")) else { assert false; return }
+
+        assert w.slab.shown.style[i_pri].bg == .Some(scheme.primary)
+        assert w.slab.shown.style[i_pri].color == .Some(scheme.on_primary)
+        assert w.slab.shown.style[i_sec].bg == .Some(scheme.secondary)
+        assert w.slab.shown.style[i_ter].bg == .Some(scheme.tertiary)
+        assert w.slab.shown.style[i_pc].bg == .Some(scheme.primary_container)
+        assert w.slab.shown.style[i_sc].bg == .Some(scheme.secondary_container)
+        assert w.slab.shown.style[i_tc].bg == .Some(scheme.tertiary_container)
+        assert w.slab.shown.style[i_sf].bg == .Some(scheme.surface_container_high)
+        assert w.slab.shown.style[i_sf].color == .Some(scheme.primary)
+        assert w.slab.shown.style[i_sl].bg == .Some(scheme.surface_container_low)
+        // Standard Level3 shadow > Lowered Level1 shadow.
+        assert w.slab.shown.style[i_sf].shadow_blur > w.slab.shown.style[i_sl].shadow_blur
+        assert w.slab.shown.style[i_sl].shadow_alpha > 0.0
+        assert w.slab.shown.style[i_pri].transition is .Inherit
+
+        // Disabled FAB is shadowless and exposes ui.DISABLED with Role.Button.
+        let dis_id = sizes.child("dis")
+        let .Some(i_dis) = w.slab.shown.find(dis_id) else { assert false; return }
+        assert w.slab.shown.style[i_dis].shadow_alpha == 0.0
+        let .Some(dis_sem) = w.a11y.node(dis_id) else { assert false; return }
+        assert dis_sem.role is .Button && (dis_sem.flags & ui.DISABLED) != 0u8
+
+        // Extended FAB sizes: 56, 80, 96 pt heights and strictly wider than square when expanded.
+        let ext = root.child("extended")
+        let .Some(re_std) = rect_of(w.slab.shown, ext.child("ext_std")) else { assert false; return }
+        let .Some(re_md) = rect_of(w.slab.shown, ext.child("ext_md")) else { assert false; return }
+        let .Some(re_lg) = rect_of(w.slab.shown, ext.child("ext_lg")) else { assert false; return }
+        assert re_std.h == 56.0 && re_std.w > 56.0
+        assert re_md.h == 80.0 && re_md.w > 80.0
+        assert re_lg.h == 96.0 && re_lg.w > 96.0
+        // Label box reserves explicit horizontal headroom above OutlineText line width for wider browser fonts.
+        let std_lbl_id = ext.child("ext_std").child("anchor").child("content").child("label")
+        let .Some(std_lbl_ix) = w.slab.shown.find(std_lbl_id) else { assert false; return }
+        assert w.slab.shown.presented[std_lbl_ix].w > w.slab.laid.line[std_lbl_ix] + 8.0
+    }
+}
+
+test "press_fab morphs corner radius, clips circular ripple, preserves single-state-layer invariant, and drops disabled routes" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 1100.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let root = ui.key("root")
+    let pf_id = root.child("pressable").child("pf_std")
+    let ripple_id = pf_id.child("ripple_wrap").child("ripple")
+    let .Some(ix0) = w.slab.shown.find(pf_id) else { assert false; return }
+    let r0 = w.slab.shown.presented[ix0]
+    assert r0.w == 56.0 && r0.h == 56.0
+    assert w.slab.shown.style[ix0].radius == 16.0
+    assert w.slab.shown.style[ix0].clip_children
+    assert w.slab.shown.style[ix0].transition is .Inherit
+    assert w.slab.shown.find(ripple_id) is .None
+
+    let cx = r0.x + r0.w * 0.5
+    let cy = r0.y + r0.h * 0.5
+    let scheme = material.color.ColorScheme.baseline_dark()
+
+    // Pointer down starts press morph (16 -> 12) + circular ripple and suppresses hover_bg.
+    w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+    assert s.press.is_pressed(pf_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix_down) = w.slab.shown.find(pf_id) else { assert false; return }
+    assert w.slab.shown.style[ix_down].hover_bg == .Some(scheme.primary)
+    assert w.slab.shown.style[ix_down].pressed_bg == .Some(scheme.primary)
+
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix_mid) = w.slab.shown.find(pf_id) else { assert false; return }
+    assert w.slab.shown.style[ix_mid].radius < 16.0
+    let .Some(rip_ix) = w.slab.shown.find(ripple_id) else { assert false; return }
+    assert w.slab.shown.style[rip_ix].corners == ui.CornerShape.Circle
+    assert w.slab.shown.style[rip_ix].scale > 1.0
+
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix_settled) = w.slab.shown.find(pf_id) else { assert false; return }
+    assert std.f32.abs(w.slab.shown.style[ix_settled].radius - 12.0) < 0.05
+
+    // Pointer up inside fires click and auto-releases press via Press.route.
+    w.input_with(mut s, .Up { x: cx, y: cy }, draw_harness, on_harness)
+    assert !s.press.is_pressed(pf_id)
+    assert s.clicks == 1 && s.last_tag == 30
+
+    // During fade-out, hover_bg stays suppressed; after fade-out completes, hover_bg restores.
+    w.input_with(mut s, .Tick { now_ns: 632_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix_fade) = w.slab.shown.find(pf_id) else { assert false; return }
+    assert w.slab.shown.style[ix_fade].hover_bg == .Some(scheme.primary)
+    assert w.slab.shown.find(ripple_id) is .Some(_)
+
+    w.input_with(mut s, .Tick { now_ns: 2_200_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix_rest) = w.slab.shown.find(pf_id) else { assert false; return }
+    let expected_hover = material.surface.state_layer(scheme.primary, scheme.on_primary, material.surface.HOVER_ALPHA)
+    assert w.slab.shown.style[ix_rest].hover_bg == .Some(expected_hover)
+    assert w.slab.shown.find(ripple_id) is .None
+
+    // Small press_fab activates and ripples cleanly from its outer 4pt 48x48 touch margin.
+    let sm_id = root.child("pressable").child("pf_sm")
+    let .Some(sm_hit) = rect_of(w.slab.shown, sm_id) else { assert false; return }
+    let .Some(sm_pill) = rect_of(w.slab.shown, sm_id.child("pill")) else { assert false; return }
+    assert sm_hit.w == 48.0 && sm_hit.h == 48.0 && sm_pill.w == 40.0 && sm_pill.h == 40.0
+    w.input_with(mut s, .Down { x: sm_hit.x + 2.0, y: sm_hit.y + 2.0 }, draw_harness, on_harness)
+    assert s.press.is_pressed(sm_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 2_232_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(sm_id.child("pill").child("ripple_wrap").child("ripple")) is .Some(_)
+    let sm_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 1100.0, 560.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert sm_findings.len() == 0
+    w.input_with(mut s, .Up { x: sm_hit.x + 2.0, y: sm_hit.y + 2.0 }, draw_harness, on_harness)
+    assert s.clicks == 2 && s.last_tag == 31
+
+    // Disabled FAB and disabled Extended FAB drop clicks and Activate.
+    let dis_fab = root.child("sizes").child("dis")
+    let dis_ext = root.child("extended").child("ext_dis")
+    w.input_with(mut s, .Activate { id: dis_fab }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: dis_ext }, draw_harness, on_harness)
+    assert s.disabled_hits == 0
+}
+
+test "extended_fab smoothly springs width between expanded and collapsed states with clip_children" {
+    let s = Harness { ext_expanded: true }
+    let w = ui.Scene.open<Msg>(512, 1100.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let ext_id = ui.key("root").child("extended").child("ext_std")
+    let pef_id = ui.key("root").child("pressable").child("pef")
+    let .Some(r_open) = rect_of(w.slab.shown, ext_id) else { assert false; return }
+    let .Some(p_open) = rect_of(w.slab.shown, pef_id) else { assert false; return }
+    let .Some(ext_ix0) = w.slab.shown.find(ext_id) else { assert false; return }
+    assert w.slab.shown.style[ext_ix0].clip_children
+    assert r_open.h == 56.0 && r_open.w > 90.0
+    assert p_open.h == 56.0 && p_open.w > 90.0
+    assert w.slab.shown.find(ext_id.child("anchor").child("content").child("label")) is .Some(_)
+
+    // Collapse Extended FABs -> mid-flight width shrinks smoothly between expanded_w and 56.0.
+    w.input_with(mut s, .Activate { id: ext_id }, draw_harness, on_harness)
+    assert !s.ext_expanded
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(r_mid) = rect_of(w.slab.shown, ext_id) else { assert false; return }
+    assert r_mid.w < r_open.w && r_mid.w > 56.0
+
+    // Settled collapsed: width reaches exact 56x56 square, label unmounts cleanly, 0 lint findings.
+    w.input_with(mut s, .Tick { now_ns: 1_200_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(r_closed) = rect_of(w.slab.shown, ext_id) else { assert false; return }
+    let .Some(p_closed) = rect_of(w.slab.shown, pef_id) else { assert false; return }
+    assert std.f32.abs(r_closed.w - 56.0) < 0.5 && r_closed.h == 56.0
+    assert std.f32.abs(p_closed.w - 56.0) < 0.5 && p_closed.h == 56.0
+    assert w.slab.shown.find(ext_id.child("anchor").child("content").child("label")) is .None
+    assert w.a11y.speak(ext_id) == "Compose, button"
+
+    let closed_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 1100.0, 560.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert closed_findings.len() == 0
+
+    // Re-expand -> springs back to full expanded width with 0 lint findings.
+    w.input_with(mut s, .Activate { id: ext_id }, draw_harness, on_harness)
+    assert s.ext_expanded
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 2_600_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(r_reopen) = rect_of(w.slab.shown, ext_id) else { assert false; return }
+    assert std.f32.abs(r_reopen.w - r_open.w) < 0.5
+    let reopen_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 1100.0, 560.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert reopen_findings.len() == 0
+}
+
+priv fn draw_inline_menus(s: Harness, mut v: ui.View<Msg>) {
+    let items: [material.FabMenuItem; 4] = [
+        material.FabMenuItem { key: "spark", label: "Generate", icon: .Sparkles },
+        material.FabMenuItem { key: "pal", label: "Theme", icon: .Palette },
+        material.FabMenuItem { key: "star", label: "Favorite", icon: .Star },
+        material.FabMenuItem { key: "lock", label: "Locked", icon: .Search, disabled: true },
+    ]
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(20.0) })
+        v.row("root", ui.Box { w: .Fill, h: .Fill, gap: 40.0, align: .End, justify: .End, style: root_st }) { mut v =>
+            material.fab_menu(
+                mut v, "stateless_menu", s.menu_open, items,
+                material.FabMenuStyle {
+                    size: .Medium
+                    tone: .PrimaryContainer
+                    icon: .Add
+                    close_icon: .Close
+                },
+                wrap_menu,
+            )
+            material.press_fab_menu(
+                mut v, "press_menu", s.press_menu_open, items,
+                material.FabMenuStyle {
+                    size: .Small
+                    tone: .Tertiary
+                    icon: .Sparkles
+                    close_icon: .Close
+                },
+                s.press, wrap_press_menu,
+            )
+        }
+    }
+}
+
+test "fab_menu and press_fab_menu morph toggle to circular 56x56 Close button, mount pill items, activate, and dismiss on Escape" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 720.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+
+    let root = ui.key("root")
+    let sm_root = root.child("stateless_menu")
+    let sm_toggle = sm_root.child("toggle")
+    let pm_root = root.child("press_menu")
+    let pm_toggle = pm_root.child("toggle")
+    let pm_pill = pm_toggle.child("pill")
+
+    // Collapsed state: Medium toggle is 80x80 radius 20, Small toggle is 48x48 hit around 40x40 radius 12.
+    let .Some(st0) = rect_of(w.slab.shown, sm_toggle) else { assert false; return }
+    assert st0.w == 80.0 && st0.h == 80.0
+    let .Some(sti0) = w.slab.shown.find(sm_toggle) else { assert false; return }
+    assert w.slab.shown.style[sti0].radius == 20.0
+    let .Some(st_sem0) = w.a11y.node(sm_toggle) else { assert false; return }
+    assert st_sem0.role is .Button
+    assert (st_sem0.flags & ui.SELECTABLE) != 0u8
+    assert (st_sem0.flags & ui.SELECTED) == 0u8
+    assert (st_sem0.flags & ui.EXPANDED) == 0u8
+    assert w.slab.shown.find(sm_root.child("items")) is .None
+
+    let .Some(pm_hit0) = rect_of(w.slab.shown, pm_toggle) else { assert false; return }
+    let .Some(pm_p0) = rect_of(w.slab.shown, pm_pill) else { assert false; return }
+    assert pm_hit0.w == 48.0 && pm_hit0.h == 48.0 && pm_p0.w == 40.0 && pm_p0.h == 40.0
+
+    // Click stateless toggle -> opens menu!
+    w.input_with(mut s, .Down { x: st0.x + 40.0, y: st0.y + 40.0 }, draw_inline_menus, on_harness)
+    w.input_with(mut s, .Up { x: st0.x + 40.0, y: st0.y + 40.0 }, draw_inline_menus, on_harness)
+    assert s.menu_open && s.menu_toggles == 1
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+
+    // Let springs and fade_enter settle.
+    w.input_with(mut s, .Tick { now_ns: 900_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+
+    // Expanded toggle morphed to circular 56x56 (radius 28), swapped tone to vibrant Primary, and sets EXPANDED + SELECTED.
+    let .Some(st1) = rect_of(w.slab.shown, sm_toggle) else { assert false; return }
+    assert std.f32.abs(st1.w - 56.0) < 0.5 && std.f32.abs(st1.h - 56.0) < 0.5
+    let .Some(sti1) = w.slab.shown.find(sm_toggle) else { assert false; return }
+    let scheme = material.color.ColorScheme.baseline_dark()
+    assert std.f32.abs(w.slab.shown.style[sti1].radius - 28.0) < 0.5
+    assert w.slab.shown.style[sti1].bg == .Some(scheme.primary)
+    let .Some(st_sem1) = w.a11y.node(sm_toggle) else { assert false; return }
+    assert (st_sem1.flags & ui.SELECTABLE) != 0u8
+    assert (st_sem1.flags & ui.SELECTED) != 0u8
+    assert (st_sem1.flags & ui.EXPANDED) != 0u8
+    assert w.a11y.speak(sm_toggle) == "Close menu, button, expanded, selected"
+
+    // Menu items mounted above toggle: 56pt height, Full capsule radius (28), fade_enter/fade_exit/enter_dy=8.
+    let items_id = sm_root.child("items")
+    let it0 = items_id.child("spark")
+    let it1 = items_id.child("pal")
+    let it3 = items_id.child("lock")
+    let .Some(ir0) = rect_of(w.slab.shown, it0) else { assert false; return }
+    let .Some(ir1) = rect_of(w.slab.shown, it1) else { assert false; return }
+    assert ir0.h == 56.0 && ir1.h == 56.0
+    assert ir1.bottom() < st1.y
+    assert std.f32.abs(ir0.right() - st1.right()) < 1.0
+    let .Some(iix0) = w.slab.shown.find(it0) else { assert false; return }
+    assert w.slab.shown.style[iix0].radius == 28.0
+    assert w.slab.shown.style[iix0].fade_enter && w.slab.shown.style[iix0].fade_exit
+    assert w.slab.shown.style[iix0].enter_dy == 8.0
+    assert w.slab.shown.style[iix0].bg == .Some(scheme.primary_container)
+    let it0_lbl = it0.child("content").child("label")
+    let .Some(it0_lbl_ix) = w.slab.shown.find(it0_lbl) else { assert false; return }
+    assert w.slab.shown.presented[it0_lbl_ix].w > w.slab.laid.line[it0_lbl_ix] + 8.0
+
+    let open_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 720.0, 480.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert open_findings.len() == 0
+
+    // Disabled menu item exposes ui.DISABLED, is shadowless, and drops Activate.
+    let .Some(dis_ix) = w.slab.shown.find(it3) else { assert false; return }
+    assert w.slab.shown.style[dis_ix].shadow_alpha == 0.0
+    let .Some(dis_it_sem) = w.a11y.node(it3) else { assert false; return }
+    assert dis_it_sem.role is .Button && (dis_it_sem.flags & ui.DISABLED) != 0u8
+    w.input_with(mut s, .Activate { id: it3 }, draw_inline_menus, on_harness)
+    assert s.menu_selects == 0 && s.menu_open
+
+    // Pressing Escape dismisses the open menu!
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_inline_menus, on_harness)
+    assert !s.menu_open && s.menu_dismisses == 1
+
+    // Open press_fab_menu (Small 40pt -> circular 56pt Close), ripple & select item 1 ("Theme").
+    w.input_with(mut s, .Activate { id: pm_toggle }, draw_inline_menus, on_harness)
+    assert s.press_menu_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    w.input_with(mut s, .Tick { now_ns: 1_900_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    let .Some(pm_p1) = rect_of(w.slab.shown, pm_pill) else { assert false; return }
+    assert std.f32.abs(pm_p1.w - 56.0) < 0.5 && std.f32.abs(pm_p1.h - 56.0) < 0.5
+
+    let pm_it1 = pm_root.child("items").child("pal")
+    let .Some(pm_r1) = rect_of(w.slab.shown, pm_it1) else { assert false; return }
+    w.input_with(mut s, .Down { x: pm_r1.x + pm_r1.w * 0.5, y: pm_r1.y + pm_r1.h * 0.5 }, draw_inline_menus, on_harness)
+    assert s.press.is_pressed(pm_it1)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    w.input_with(mut s, .Tick { now_ns: 1_932_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    assert w.slab.shown.find(pm_it1.child("ripple_wrap").child("ripple")) is .Some(_)
+    w.input_with(mut s, .Up { x: pm_r1.x + pm_r1.w * 0.5, y: pm_r1.y + pm_r1.h * 0.5 }, draw_inline_menus, on_harness)
+    assert !s.press.is_pressed(pm_it1)
+    assert !s.press_menu_open && s.menu_selects == 1 && s.last_menu_item == 1
+}
+
+priv fn draw_scrim_menu(s: Harness, mut v: ui.View<Msg>) {
+    let items: [material.FabMenuItem; 3] = [
+        material.FabMenuItem { key: "a", label: "New note", icon: .Sparkles },
+        material.FabMenuItem { key: "b", label: "Palette", icon: .Palette },
+        material.FabMenuItem { key: "c", label: "Refresh", icon: .Refresh },
+    ]
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface) })
+        v.stack("screen", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            v.col("bg_content", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
+                material.filled_button(mut v, "bg_btn", "Background", .BgClick)
+            }
+            material.fab_menu(
+                mut v, "fab_overlay", s.menu_open, items,
+                material.FabMenuStyle {
+                    size: .Standard
+                    tone: .SecondaryContainer
+                    scrim: true
+                    margin: 16.0
+                },
+                wrap_overlay_menu,
+            )
+        }
+    }
+}
+
+test "fab_menu with scrim passes background clicks when closed and dismisses via scrim click or Escape when open" {
+    let s = Harness { menu_open: false }
+    let w = ui.Scene.open<Msg>(512, 480.0, 520.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+
+    // Closed: background button is clickable and passes strict layout lint.
+    let bg_id = ui.key("screen").child("bg_content").child("bg_btn")
+    let .Some(bg_r) = rect_of(w.slab.shown, bg_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: bg_r.x + bg_r.w * 0.5, y: bg_r.y + bg_r.h * 0.5 }, draw_scrim_menu, on_harness)
+    w.input_with(mut s, .Up { x: bg_r.x + bg_r.w * 0.5, y: bg_r.y + bg_r.h * 0.5 }, draw_scrim_menu, on_harness)
+    assert s.clicks == 1
+
+    let closed_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 520.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert closed_findings.len() == 0
+
+    // Open menu via toggle FAB anchored at bottom-end (480 - 16 = 464 right, 520 - 16 = 504 bottom).
+    let toggle_id = ui.key("screen").child("fab_overlay").child("anchor").child("bottom_row").child("menu").child("toggle")
+    let .Some(tr) = rect_of(w.slab.shown, toggle_id) else { assert false; return }
+    assert std.f32.abs(tr.right() - 464.0) < 0.5 && std.f32.abs(tr.bottom() - 504.0) < 0.5
+    w.input_with(mut s, .Down { x: tr.x + 28.0, y: tr.y + 28.0 }, draw_scrim_menu, on_harness)
+    w.input_with(mut s, .Up { x: tr.x + 28.0, y: tr.y + 28.0 }, draw_scrim_menu, on_harness)
+    assert s.menu_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_scrim_menu, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+
+    let open_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 520.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert open_findings.len() == 0
+
+    // Click scrim area away from menu (top-left) -> dismisses menu without hitting background button!
+    w.input_with(mut s, .Down { x: 40.0, y: 40.0 }, draw_scrim_menu, on_harness)
+    w.input_with(mut s, .Up { x: 40.0, y: 40.0 }, draw_scrim_menu, on_harness)
+    assert !s.menu_open && s.menu_dismisses == 1 && s.clicks == 1
+
+    // Re-open and dismiss with Escape.
+    s.menu_open = true
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+    w.input_with(mut s, .Tick { now_ns: 1_200_000_000u64 }, draw_scrim_menu, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_scrim_menu, on_harness)
+    assert !s.menu_open && s.menu_dismisses == 2
+}
+
+priv fn draw_press_scrim_and_edge_menus(s: Harness, mut v: ui.View<Msg>) {
+    let items: [material.FabMenuItem; 2] = [
+        material.FabMenuItem { key: "x", label: "Sparkle", icon: .Sparkles },
+        material.FabMenuItem { key: "y", label: "Search", icon: .Search },
+    ]
+    let empty: [material.FabMenuItem; 0] = []
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface) })
+        v.stack("screen", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            v.row("edge", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.all(16.0), gap: 16.0 }) { mut v =>
+                material.fab_menu(
+                    mut v, "disabled_menu", true, items,
+                    material.FabMenuStyle { size: .Standard, disabled: true },
+                    wrap_menu,
+                )
+                material.fab_menu(
+                    mut v, "empty_menu", true, empty,
+                    material.FabMenuStyle { size: .Standard },
+                    wrap_menu,
+                )
+            }
+            material.press_fab_menu(
+                mut v, "press_overlay", s.press_menu_open, items,
+                material.FabMenuStyle { size: .Standard, tone: .Primary, scrim: true },
+                s.press, wrap_press_menu,
+            )
+        }
+    }
+}
+
+test "press_fab_menu scrim dismisses cleanly and disabled/empty FAB menus stay safe" {
+    let s = Harness { press_menu_open: true }
+    let w = ui.Scene.open<Msg>(512, 480.0, 460.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_press_scrim_and_edge_menus)
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_press_scrim_and_edge_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_press_scrim_and_edge_menus)
+
+    let root = ui.key("screen")
+    // Disabled menu never mounts items even if expanded=true is passed; empty menu mounts no items.
+    assert w.slab.shown.find(root.child("edge").child("disabled_menu").child("items")) is .None
+    assert w.slab.shown.find(root.child("edge").child("empty_menu").child("items")) is .None
+    let dis_t = root.child("edge").child("disabled_menu").child("toggle")
+    // While the modal scrim is open, background nodes are pruned from the a11y tree.
+    assert w.a11y.node(dis_t) is .None
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 460.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    // Click scrim on press_fab_menu -> dismisses cleanly via Press.route, exposing background a11y again.
+    w.input_with(mut s, .Down { x: 24.0, y: 200.0 }, draw_press_scrim_and_edge_menus, on_harness)
+    w.input_with(mut s, .Up { x: 24.0, y: 200.0 }, draw_press_scrim_and_edge_menus, on_harness)
+    assert !s.press_menu_open && s.menu_dismisses == 1
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_press_scrim_and_edge_menus)
+    let .Some(dis_sem) = w.a11y.node(dis_t) else { assert false; return }
+    assert (dis_sem.flags & ui.DISABLED) != 0u8 && (dis_sem.flags & ui.EXPANDED) == 0u8
+}
+
+priv fn draw_custom_theme_and_rtl(s: Harness, mut v: ui.View<Msg>) {
+    let custom_shapes = material.shape.Shapes {
+        medium: material.shape.Shape.rounded(6.0)
+        large: material.shape.Shape.rounded(10.0)
+        ..material.shape.Shapes.baseline()
+    }
+    let custom_ty = material.typography.Typography {
+        title_medium: material.typography.TextStyle.new(17.0, 24.0, 0.1, ui.FACE_BOLD)
+        ..material.typography.Typography.baseline()
+    }
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let mo = material.motion.MotionScheme.expressive()
+    let items: [material.FabMenuItem; 2] = [
+        material.FabMenuItem { key: "one", label: "Sparkle", icon: .Sparkles },
+        material.FabMenuItem { key: "two", label: "Search", icon: .Search },
+    ]
+    provide { material.Theme.Custom(scheme, mo, custom_shapes, custom_ty) } {
+        let root_st = v.style(ui.Style { bg: .Some(scheme.surface), pad: ui.Insets.all(16.0) })
+        v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: root_st }) { mut v =>
+            v.row("custom", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                material.press_fab(
+                    mut v, "cfab", .Add, "Custom fab",
+                    material.FabStyle { size: .Standard, tone: .Primary },
+                    s.press, wrap_interact, .Fab { tag: 1 },
+                )
+                material.fab(
+                    mut v, "sm_optout", .Add, "Dense small",
+                    material.FabStyle { size: .Small, min_touch_target: false },
+                    .Direct(.Fab { tag: 2 }),
+                )
+            }
+            let rtl_st = v.style(ui.Style { direction: .RightToLeft })
+            v.row("rtl_row", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .End, style: rtl_st }) { mut v =>
+                material.press_extended_fab(
+                    mut v, "rtl_ext", .Star, "Favorite",
+                    material.ExtendedFabStyle { size: .Standard, tone: .PrimaryContainer, expanded: s.ext_expanded },
+                    s.press, wrap_interact, .Ext { tag: 3 },
+                )
+                material.fab_menu(
+                    mut v, "rtl_menu", s.menu_open, items,
+                    material.FabMenuStyle { size: .Standard, tone: .Primary },
+                    wrap_menu,
+                )
+            }
+        }
+    }
+}
+
+test "FABs resolve shapes via Theme.shapes(), opt out of min_touch_target, and mirror cleanly in RTL" {
+    let s = Harness { ext_expanded: true, menu_open: true }
+    let w = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme_and_rtl)
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_custom_theme_and_rtl, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme_and_rtl)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 640.0, 400.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    let root = ui.key("root")
+    // Custom Theme.shapes(): Standard FAB uses .Large (10.0) resting and .Medium (6.0) pressed.
+    let cfab = root.child("custom").child("cfab")
+    let .Some(cix0) = w.slab.shown.find(cfab) else { assert false; return }
+    assert w.slab.shown.style[cix0].radius == 10.0
+    let cr = w.slab.shown.presented[cix0]
+    w.input_with(mut s, .Down { x: cr.x + 28.0, y: cr.y + 28.0 }, draw_custom_theme_and_rtl, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme_and_rtl)
+    w.input_with(mut s, .Tick { now_ns: 1_500_000_000u64 }, draw_custom_theme_and_rtl, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme_and_rtl)
+    let .Some(cix1) = w.slab.shown.find(cfab) else { assert false; return }
+    assert std.f32.abs(w.slab.shown.style[cix1].radius - 6.0) < 0.05
+
+    // min_touch_target: false on Small FAB keeps exact 40x40 bounds with no pill wrapper.
+    let opt = root.child("custom").child("sm_optout")
+    let .Some(or0) = rect_of(w.slab.shown, opt) else { assert false; return }
+    assert or0.w == 40.0 && or0.h == 40.0
+    assert w.slab.shown.find(opt.child("pill")) is .None
+
+    // RTL Extended FAB reflects icon to right of label, and physical left press centers ripple on left side.
+    let rtl_ext = root.child("rtl_row").child("rtl_ext")
+    let rtl_content = rtl_ext.child("anchor").child("content")
+    let .Some(ic_r) = rect_of(w.slab.shown, rtl_content.child("icon")) else { assert false; return }
+    let .Some(lb_r) = rect_of(w.slab.shown, rtl_content.child("label")) else { assert false; return }
+    assert ic_r.x > lb_r.x
+
+    let .Some(ext_r) = rect_of(w.slab.shown, rtl_ext) else { assert false; return }
+    w.input_with(mut s, .Down { x: ext_r.x + 10.0, y: ext_r.y + 28.0 }, draw_custom_theme_and_rtl, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme_and_rtl)
+    w.input_with(mut s, .Tick { now_ns: 1_564_000_000u64 }, draw_custom_theme_and_rtl, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_theme_and_rtl)
+    let .Some(rip_r) = rect_of(w.slab.shown, rtl_ext.child("ripple_wrap").child("ripple")) else { assert false; return }
+    assert rip_r.x + rip_r.w * 0.5 < ext_r.x + ext_r.w * 0.45
+
+    // RTL FAB Menu items also reflect icon to right of label.
+    let rtl_it = root.child("rtl_row").child("rtl_menu").child("items").child("one").child("content")
+    let .Some(mic) = rect_of(w.slab.shown, rtl_it.child("icon")) else { assert false; return }
+    let .Some(mlb) = rect_of(w.slab.shown, rtl_it.child("label")) else { assert false; return }
+    assert mic.x > mlb.x
+}
+
+test "warm-frame FAB, Extended FAB, and expanded FAB Menu draw allocates zero heap memory" {
+    let s = Harness { menu_open: true, press_menu_open: true }
+    let w = ui.Scene.open<Msg>(512, 1100.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+
+    // Also verify zero warm-frame heap allocs on expanded stateless & pressable FAB Menus.
+    let wm = ui.Scene.open<Msg>(512, 720.0, 480.0)
+    let _ = wm.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    let _ = wm.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    wm.input_with(mut s, .Tick { now_ns: 900_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = wm.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+
+    let before_m = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        wm.input_with(mut s, .Tick { now_ns: 900_000_000u64 + i * 16_000_000u64 }, draw_inline_menus, on_harness)
+        let _ = wm.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    }
+    let after_m = std.perf.heap_allocs()
+    assert after_m == before_m
+}

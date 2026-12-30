@@ -1,0 +1,174 @@
+/// Selection page: M3E Switch, Checkbox (tri-state & error), and Radio Button controls.
+namespace material.demo
+
+@budget(max_heap_allocs: 0)
+priv fn parent_check_state(items: [bool; 3]) -> material.CheckState {
+    let count: u64 = (if items[0] { 1u64 } else { 0u64 })
+        + (if items[1] { 1u64 } else { 0u64 })
+        + (if items[2] { 1u64 } else { 0u64 })
+    if count == 0u64 {
+        .Unchecked
+    } else if count == 3u64 {
+        .Checked
+    } else {
+        .Indeterminate
+    }
+}
+
+pub fn draw_page_selection(
+    s: Model,
+    wc: material.layout.WidthClass,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let is_compact = wc is .Compact
+
+    let card_spec = material.surface.SurfaceSpec {
+        tonal: .Level0
+        shape: sh.extra_large
+        border_w: 1.0
+        border: .Some(c.outline_variant)
+    }
+    let card_pad = s.density.adjust_pad(ui.Insets.all(18.0))
+    let card_title_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(c.on_surface) }))
+    let card_sub_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+
+    draw_section_heading(
+        mut v, "sel_hdr",
+        "Selection Controls",
+        if is_compact {
+            "Switch, Checkbox & Radio controls."
+        } else {
+            "M3E Switch (16/24/28 pt thumb springs), Tri-State Checkbox, and Radio Button with 48 pt targets."
+        },
+    )
+
+    // 1. M3E Switches
+    material.surface.surface(mut v, "sw_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("swc", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Switch" } else { "Switch (52×32 pt Track & Thumb Springs)" }, .Fill, .Hug, card_title_st)
+            let sw_sub = if is_compact {
+                "16 -> 24 -> 28 pt thumb with 40 pt halo."
+            } else {
+                "Thumb springs 16 -> 24 pt on toggle and 28 pt on press with optional Check/Close icons and RTL travel."
+            }
+            v.text_box("s", sw_sub, .Fill, .Hug, card_sub_st)
+
+            material.press_switch_row(
+                mut v, "sw_row_0", "Show thumb icons", s.sel_switches[0],
+                material.SwitchStyle { show_icons: true },
+                s.press, wrap_interact, .ToggleSelectionSwitch { index: 0 },
+                if is_compact { "Check & Close icons" } else { "Displays Check and Close icons inside the thumb" },
+            )
+            material.press_switch_row(
+                mut v, "sw_row_1", if is_compact { "Adaptive haptics" } else { "Adaptive haptic feedback" }, s.sel_switches[1],
+                material.SwitchStyle { show_icons: s.sel_switches[0] },
+                s.press, wrap_interact, .ToggleSelectionSwitch { index: 1 },
+                if is_compact { "FastSpatial spring physics" } else { "Uses FastSpatial spring physics on toggle" },
+            )
+            material.press_switch_row(
+                mut v, "sw_row_2", if is_compact { "Auto dark schedule" } else { "Automatic dark schedule" }, s.sel_switches[2],
+                material.SwitchStyle { show_icons: s.sel_switches[0] },
+                s.press, wrap_interact, .ToggleSelectionSwitch { index: 2 },
+                if is_compact { "Switches at sunset" } else { "Switches polarity at sunset" },
+            )
+            material.switch_row(
+                mut v, "sw_row_dis", if is_compact { "Policy lock (disabled)" } else { "Managed by policy (disabled)" }, true,
+                material.SwitchStyle { show_icons: true, disabled: true },
+                .Direct(.ToggleSelectionSwitch { index: 99 }),
+                if is_compact { "12% fill · 38% ink" } else { "12% container · 38% disabled ink" },
+            )
+        }
+    }
+
+    // 2. M3E Checkboxes (Tri-State Parent-Child + Error + Disabled)
+    material.surface.surface(mut v, "cb_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        let parent_st = parent_check_state(s.sel_checks)
+        v.col("cbc", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Checkbox (Tri-State)" } else { "Checkbox (Tri-State & Error)" }, .Fill, .Hug, card_title_st)
+            let cb_sub = if is_compact {
+                "Parent shows mixed when partial."
+            } else {
+                "18×18 pt container in 48×48 pt target; parent row emits aria-checked=\"mixed\" when partially selected."
+            }
+            v.text_box("s", cb_sub, .Fill, .Hug, card_sub_st)
+
+            material.press_checkbox_row(
+                mut v, "cb_parent", if is_compact { "Select all foundations" } else { "Select all M3E foundations" }, parent_st,
+                material.CheckboxStyle {},
+                s.press, wrap_interact, .ToggleAllChecks,
+            )
+            v.col("cb_children", ui.Box { w: .Fill, pad: ui.Insets { left: if is_compact { 12.0 } else { 20.0 }, top: 0.0, right: 0.0, bottom: 0.0, specified: true }, gap: 2.0 }) { mut v =>
+                material.press_checkbox_row(
+                    mut v, "cb_c0", "Dynamic HCT Color",
+                    material.CheckState.from_bool(s.sel_checks[0]),
+                    material.CheckboxStyle {},
+                    s.press, wrap_interact, .ToggleSelectionCheck { index: 0 },
+                )
+                material.press_checkbox_row(
+                    mut v, "cb_c1", if is_compact { "Expressive Springs" } else { "Expressive Spring Motion" },
+                    material.CheckState.from_bool(s.sel_checks[1]),
+                    material.CheckboxStyle {},
+                    s.press, wrap_interact, .ToggleSelectionCheck { index: 1 },
+                )
+                material.press_checkbox_row(
+                    mut v, "cb_c2", if is_compact { "Adaptive Scaffold" } else { "Adaptive RTL Scaffold" },
+                    material.CheckState.from_bool(s.sel_checks[2]),
+                    material.CheckboxStyle {},
+                    s.press, wrap_interact, .ToggleSelectionCheck { index: 2 },
+                )
+            }
+            material.press_checkbox_row(
+                mut v, "cb_err", if is_compact { "Required (error)" } else { "Required acknowledgment (error)" },
+                material.CheckState.from_bool(s.sel_check_error),
+                material.CheckboxStyle { error: !s.sel_check_error },
+                s.press, wrap_interact, .ToggleSelectionCheckError,
+                if s.sel_check_error { "Accepted" } else if is_compact { "Tap to clear error" } else { "Check to clear error state" },
+            )
+            material.checkbox_row(
+                mut v, "cb_dis", if is_compact { "Locked (disabled)" } else { "Locked option (disabled)" }, .Checked,
+                material.CheckboxStyle { disabled: true },
+                .Direct(.ToggleSelectionCheck { index: 99 }),
+            )
+        }
+    }
+
+    // 3. M3E Radio Buttons
+    material.surface.surface(mut v, "rd_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("rdc", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Radio Button" } else { "Radio Button (20 pt Ring & Dot Spring)" }, .Fill, .Hug, card_title_st)
+            let rd_sub = if is_compact {
+                "10 pt dot springs on select."
+            } else {
+                "20×20 pt ring with FastSpatial 0 -> 10 pt dot scale inside a 48×48 pt touch target."
+            }
+            v.text_box("s", rd_sub, .Fill, .Hug, card_sub_st)
+
+            material.press_radio_row(
+                mut v, "rd_0", "Expressive (Default)", s.sel_radio == 0u64,
+                material.RadioStyle {},
+                s.press, wrap_interact, .SelectRadio { index: 0 },
+                if is_compact { "Spring overshoot & morphs" } else { "Playful spatial overshoot and dynamic shape morphs" },
+            )
+            material.press_radio_row(
+                mut v, "rd_1", "Standard", s.sel_radio == 1u64,
+                material.RadioStyle {},
+                s.press, wrap_interact, .SelectRadio { index: 1 },
+                if is_compact { "Subtle utility transitions" } else { "Subtle overshoot for utility-focused workflows" },
+            )
+            material.press_radio_row(
+                mut v, "rd_2", "High Efficiency", s.sel_radio == 2u64,
+                material.RadioStyle {},
+                s.press, wrap_interact, .SelectRadio { index: 2 },
+                if is_compact { "Compact spacing & fades" } else { "Compact spacing with fast effects transitions" },
+            )
+            material.radio_row(
+                mut v, "rd_dis", if is_compact { "Legacy (disabled)" } else { "Legacy preset (disabled)" }, false,
+                material.RadioStyle { disabled: true },
+                .Direct(.SelectRadio { index: 99 }),
+            )
+        }
+    }
+}

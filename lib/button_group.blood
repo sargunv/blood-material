@@ -1,0 +1,1123 @@
+/// Material 3 Expressive Button Groups (Connected & Standard) built on `material.Theme`,
+/// `material.button`, `material.typography`, `material.surface`, `material.icon`,
+/// `material.motion`, and `material.shape`.
+///
+/// - **Connected Button Group** (`connected_button_group`, `press_connected_button_group`):
+///   Replaces legacy M3 segmented buttons with a `2` pt gap, pill/square outer end-caps,
+///   tight inner corners (`4` pt on XS, `8` pt on S/M, `16` pt on L, `20` pt on XL), smooth
+///   spring morphing of checked segments to a full pill on all 4 corners, single- and
+///   multi-select support via `ButtonGroupItem.checked`, RTL-safe corner mirroring via
+///   `Shape.mirrored`, `Role.Button` + `aria-pressed` (`ui.SELECTABLE`/`ui.SELECTED`), and
+///   `48×48` pt minimum touch targets.
+/// - **Standard Button Group** (`standard_button_group`, `press_standard_button_group`):
+///   Expressive M3E sibling width-expansion on press (`+15%` width expansion via `v.spring`
+///   on `FastSpatial` while direct neighbors compress proportionally to keep total group width
+///   balanced across every mid-flight and settled frame), `8` pt gap, round/square toggle or
+///   push-button support, clipped circular ripples preserving the single-state-layer invariant,
+///   and zero warm-frame heap allocations.
+namespace material
+
+/// Uniform M3E horizontal gap (pt) between adjacent segments in a Connected Button Group.
+pub const CONNECTED_GROUP_GAP: f32 = 2.0
+
+/// Default M3E horizontal gap (pt) between adjacent buttons in a Standard Button Group.
+pub const STANDARD_GROUP_GAP: f32 = 8.0
+
+/// Default M3E fractional width expansion ratio (`+15%`) for a pressed button in a Standard
+/// Button Group, matching Compose `ButtonGroupDefaults.ExpandedRatio`.
+pub const STANDARD_EXPAND_RATIO: f32 = 0.15
+
+/// One button item in a Material 3 Expressive Connected or Standard Button Group.
+@derive(Eq)
+pub struct ButtonGroupItem {
+    pub label: str
+    /// Optional leading Material Symbol icon (`material.icon.Icon`).
+    pub icon: Option<material.icon.Icon> = .None
+    /// When `true` and `icon` is `.Some`, renders an icon-only button while preserving
+    /// `label` as the accessible screen-reader name.
+    pub icon_only: bool = false
+    pub checked: bool = false
+    pub disabled: bool = false
+}
+
+/// Configuration for `material.connected_button_group` and `material.press_connected_button_group`.
+@derive(Copy, Eq)
+pub struct ConnectedButtonGroupStyle {
+    pub variant: ToggleVariant = .Tonal
+    pub size: ButtonSize = .Small
+    /// Outer end-cap shape of the connected group (`Round` pill ends by default, or `Square`).
+    pub shape: ButtonShape = .Round
+    /// When `true`, segments expand equally to fill the enclosing horizontal space.
+    pub fill: bool = false
+    /// Enforces M3's 48×48 pt minimum touch target on `ExtraSmall` and `Small` items (`true` by default).
+    pub min_touch_target: bool = true
+}
+
+/// Configuration for `material.standard_button_group` and `material.press_standard_button_group`.
+@derive(Copy, Eq)
+pub struct StandardButtonGroupStyle {
+    pub variant: ToggleVariant = .Tonal
+    pub size: ButtonSize = .Small
+    pub shape: ButtonShape = .Round
+    /// When `true`, buttons behave as M3E toggle buttons (morphing `Round <-> Square`, swapping
+    /// checked colors, and exposing `aria-pressed`); when `false`, buttons act as push actions.
+    pub toggle: bool = true
+    /// Fractional width expansion applied to the pressed button (`0.15` = +15% per M3E spec,
+    /// clamped to `[0.0, 0.35]`). Direct neighbors compress proportionally to keep total width balanced.
+    pub expand_ratio: f32 = STANDARD_EXPAND_RATIO
+    /// Horizontal gap between buttons in logical points (`8.0` pt default per M3E spec).
+    pub gap: f32 = STANDARD_GROUP_GAP
+    /// Enforces M3's 48×48 pt minimum touch target on `ExtraSmall` and `Small` items (`true` by default).
+    pub min_touch_target: bool = true
+}
+
+/// Zero-allocation deterministic key for button group item `index`.
+@budget(max_heap_allocs: 0)
+priv fn group_item_key(index: u64) -> str {
+    match index {
+        0u64 => "0"
+        1u64 => "1"
+        2u64 => "2"
+        3u64 => "3"
+        4u64 => "4"
+        5u64 => "5"
+        6u64 => "6"
+        7u64 => "7"
+        8u64 => "8"
+        9u64 => "9"
+        10u64 => "10"
+        11u64 => "11"
+        12u64 => "12"
+        13u64 => "13"
+        14u64 => "14"
+        15u64 => "15"
+        _ => "$index"
+    }
+}
+
+/// Returns the deterministic `ui.Id` of item `index` inside a button group whose container ID is `group_id`.
+@budget(max_heap_allocs: 0)
+pub fn button_group_item_id(group_id: ui.Id, index: u64) -> ui.Id {
+    group_id.child(group_item_key(index))
+}
+
+/// M3E shape scale token for the resting inner corners of a Connected Button Group at `size`
+/// (`ExtraSmall`: 4 pt, `Small`/`Medium`: 8 pt, `Large`: 16 pt, `ExtraLarge`: 20 pt).
+@budget(max_heap_allocs: 0)
+pub fn connected_inner_token(size: ButtonSize) -> material.shape.ShapeToken {
+    match size {
+        .ExtraSmall => .ExtraSmall
+        .Small | .Medium => .Small
+        .Large => .Large
+        .ExtraLarge => .LargeIncreased
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn connected_inner_radius_for(size: ButtonSize, shapes: material.shape.Shapes) -> f32 {
+    let h = size.metrics().height
+    shapes.get(connected_inner_token(size)).resolve(h, h).tl
+}
+
+@budget(max_heap_allocs: 0)
+priv fn connected_pressed_inner_radius_for(size: ButtonSize, shapes: material.shape.Shapes) -> f32 {
+    let h = size.metrics().height
+    match size {
+        .ExtraSmall => std.num.min<f32>(connected_inner_radius_for(size, shapes) * 0.5, 2.0)
+        .Small | .Medium => shapes.get(.ExtraSmall).resolve(h, h).tl
+        .Large => shapes.get(.Small).resolve(h, h).tl
+        .ExtraLarge => shapes.get(.Medium).resolve(h, h).tl
+    }
+}
+
+/// Computes the logical `(start_radius, end_radius)` pair for item `index` of `count` in a
+/// Connected Button Group, resolving outer/inner/checked/pressed M3E shape tokens.
+@budget(max_heap_allocs: 0)
+priv fn connected_logical_radii(
+    index: u64,
+    count: u64,
+    size: ButtonSize,
+    shape: ButtonShape,
+    checked: bool,
+    pressed: bool,
+    shapes: material.shape.Shapes,
+) -> (f32, f32) {
+    let h = size.metrics().height
+    let full_r = shapes.get(.Full).resolve(h, h).tl
+    let outer_r = size.resting_radius_for(shape, shapes)
+    let inner_r = connected_inner_radius_for(size, shapes)
+    if checked {
+        let r = if pressed {
+            std.num.max<f32>(inner_r, full_r * 0.6)
+        } else {
+            full_r
+        }
+        return (r, r)
+    }
+    let eff_inner = if pressed { connected_pressed_inner_radius_for(size, shapes) } else { inner_r }
+    let eff_outer = if pressed {
+        std.num.min<f32>(outer_r, std.num.max<f32>(size.pressed_radius_for(shapes), eff_inner))
+    } else {
+        outer_r
+    }
+    if count <= 1u64 {
+        (eff_outer, eff_outer)
+    } else if index == 0u64 {
+        (eff_outer, eff_inner)
+    } else if index + 1u64 >= count {
+        (eff_inner, eff_outer)
+    } else {
+        (eff_inner, eff_inner)
+    }
+}
+
+/// Interaction and selection state for one item in a Connected Button Group.
+@derive(Copy, Eq, Hash, Show)
+pub enum ConnectedItemState {
+    Unchecked
+    UncheckedPressed
+    Checked
+    CheckedPressed
+}
+
+/// Resolves the logical LTR `Shape` for item `index` of `count` in a Connected Button Group:
+/// outer ends use `shape` (`Round` pill or `Square`), facing inner edges use tight connected
+/// corners (`4` pt XS / `8` pt S–M / `16` pt L / `20` pt XL), and checked items morph all 4
+/// corners to Full pill. Call `.mirrored()` under RTL (`v.rtl()`).
+@budget(max_heap_allocs: 0)
+pub fn connected_item_shape(
+    index: u64,
+    count: u64,
+    size: ButtonSize,
+    shape: ButtonShape,
+    state: ConnectedItemState,
+    shapes: material.shape.Shapes,
+) -> material.shape.Shape {
+    let checked = match state {
+        .Checked | .CheckedPressed => true
+        .Unchecked | .UncheckedPressed => false
+    }
+    let pressed = match state {
+        .UncheckedPressed | .CheckedPressed => true
+        .Unchecked | .Checked => false
+    }
+    let (r_start, r_end) = connected_logical_radii(index, count, size, shape, checked, pressed, shapes)
+    let cs_s = material.shape.CornerSize.pt(r_start)
+    let cs_e = material.shape.CornerSize.pt(r_end)
+    material.shape.Shape.corners(cs_s, cs_e, cs_e, cs_s)
+}
+
+priv struct GroupColors {
+    bg: ui.Color
+    fg: ui.Color
+    state_layer: ui.Color
+    border: ui.Color
+    border_w: f32
+    elevation: material.surface.Elevation
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_group_colors(
+    c: material.color.ColorScheme,
+    variant: ToggleVariant,
+    is_toggle: bool,
+    checked: bool,
+    outline_w: f32,
+    disabled: bool,
+) -> GroupColors {
+    if disabled {
+        let dis_fg = material.surface.disabled_content(c)
+        let dis_bg = material.surface.disabled_container(c)
+        return match variant {
+            .Outlined if !checked || !is_toggle => GroupColors {
+                bg: ui.Color.clear(), fg: dis_fg, state_layer: ui.Color.clear(),
+                border: dis_bg, border_w: outline_w, elevation: .Level0,
+            }
+            .Outlined | .Filled | .Tonal | .Elevated => GroupColors {
+                bg: dis_bg, fg: dis_fg, state_layer: ui.Color.clear(),
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
+            }
+        }
+    }
+    if !is_toggle {
+        return match variant {
+            .Filled => GroupColors {
+                bg: c.primary, fg: c.on_primary, state_layer: c.on_primary,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
+            }
+            .Tonal => GroupColors {
+                bg: c.secondary_container, fg: c.on_secondary_container,
+                state_layer: c.on_secondary_container,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
+            }
+            .Elevated => GroupColors {
+                bg: material.surface.surface_at(c, .Level1), fg: c.primary, state_layer: c.primary,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level1,
+            }
+            .Outlined => GroupColors {
+                bg: ui.Color.clear(), fg: c.on_surface_variant,
+                state_layer: c.on_surface_variant,
+                border: c.outline_variant, border_w: outline_w, elevation: .Level0,
+            }
+        }
+    }
+    match variant {
+        .Filled => if checked {
+            GroupColors {
+                bg: c.primary, fg: c.on_primary, state_layer: c.on_primary,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
+            }
+        } else {
+            GroupColors {
+                bg: material.surface.surface_at(c, .Level2), fg: c.on_surface_variant,
+                state_layer: c.on_surface_variant,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
+            }
+        }
+        .Tonal => if checked {
+            GroupColors {
+                bg: c.secondary, fg: c.on_secondary, state_layer: c.on_secondary,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
+            }
+        } else {
+            GroupColors {
+                bg: c.secondary_container, fg: c.on_secondary_container,
+                state_layer: c.on_secondary_container,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
+            }
+        }
+        .Elevated => if checked {
+            GroupColors {
+                bg: c.primary, fg: c.on_primary, state_layer: c.on_primary,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level1,
+            }
+        } else {
+            GroupColors {
+                bg: material.surface.surface_at(c, .Level1), fg: c.primary, state_layer: c.primary,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level1,
+            }
+        }
+        .Outlined => if checked {
+            GroupColors {
+                bg: c.inverse_surface, fg: c.inverse_on_surface,
+                state_layer: c.inverse_on_surface,
+                border: ui.Color.clear(), border_w: 0.0, elevation: .Level0,
+            }
+        } else {
+            GroupColors {
+                bg: ui.Color.clear(), fg: c.on_surface_variant,
+                state_layer: c.on_surface_variant,
+                border: c.outline_variant, border_w: outline_w, elevation: .Level0,
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn group_a11y_flags(is_toggle: bool, checked: bool, disabled: bool) -> u8 {
+    let dis: u8 = if disabled { ui.DISABLED } else { 0u8 }
+    let tog: u8 = if is_toggle {
+        if checked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    } else {
+        0u8
+    }
+    dis | tog
+}
+
+@derive(Copy)
+priv struct GroupItemMeasure {
+    vis_w: f32
+    hit_w: f32
+    min_safe_w: f32
+    text_w: f32
+    lead_pad: f32
+    icon_gap: f32
+}
+
+priv fn measure_group_item<Msg>(
+    mut v: ui.View<Msg>,
+    item: ButtonGroupItem,
+    font: ui.Font,
+    m: ButtonMetrics,
+    min_touch_target: bool,
+    connected: bool,
+) -> GroupItemMeasure {
+    let min_vis_w = if connected && min_touch_target {
+        std.num.max<f32>(m.height, MIN_TOUCH_TARGET)
+    } else {
+        m.height
+    }
+    if item.icon is .Some(_) && item.icon_only {
+        let vis_w = min_vis_w
+        let hit_w = if min_touch_target { std.num.max<f32>(vis_w, MIN_TOUCH_TARGET) } else { vis_w }
+        let min_safe_w = std.num.max<f32>(m.icon_size + 8.0, m.height * 0.8)
+        return GroupItemMeasure {
+            vis_w, hit_w, min_safe_w, text_w: 0.0, lead_pad: 0.0, icon_gap: 0.0,
+        }
+    }
+    match item.icon {
+        .Some(_) => {
+            let raw_w = v.measure_text(item.label, font)
+            let text_w = std.f32.ceil(raw_w * 1.08 + 4.0)
+            let lead_pad = std.num.max<f32>((text_w - raw_w * 0.94) * 0.5, 0.0)
+            let gap = std.num.max<f32>(m.icon_gap - lead_pad, 2.0)
+            let natural = lead_pad + m.icon_size + gap + text_w + 2.0 * m.pad_x
+            let vis_w = std.f32.ceil(std.num.max<f32>(natural, min_vis_w))
+            let hit_w = if min_touch_target { std.num.max<f32>(vis_w, MIN_TOUCH_TARGET) } else { vis_w }
+            let min_safe_w = std.f32.ceil(lead_pad + m.icon_size + gap + text_w + 8.0)
+            GroupItemMeasure { vis_w, hit_w, min_safe_w, text_w, lead_pad, icon_gap: gap }
+        }
+        .None => {
+            let raw_w = v.measure_text(item.label, font)
+            let text_w = std.f32.ceil(raw_w * 1.08 + 4.0)
+            let natural = raw_w * 1.16 + 2.0 * m.pad_x
+            let vis_w = std.f32.ceil(std.num.max<f32>(natural, min_vis_w))
+            let hit_w = if min_touch_target { std.num.max<f32>(vis_w, MIN_TOUCH_TARGET) } else { vis_w }
+            let min_safe_w = std.f32.ceil(raw_w * 1.04 + 10.0)
+            GroupItemMeasure { vis_w, hit_w, min_safe_w, text_w, lead_pad: 0.0, icon_gap: 0.0 }
+        }
+    }
+}
+
+priv fn draw_group_item_content<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    icon: Option<material.icon.Icon>,
+    icon_only: bool,
+    font: ui.Font,
+    m: ButtonMetrics,
+    meas: GroupItemMeasure,
+) needs { material.surface.ContentColor } {
+    let fg = material.surface.ContentColor.color()
+    let label_st = v.style(ui.Style { font, color: .Some(fg) })
+    match icon {
+        .Some(ic) if icon_only => {
+            v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                material.icon.draw(mut v, "icon", ic, m.icon_size, fg)
+            }
+        }
+        .Some(ic) => {
+            let row_st = v.style(ui.Style {
+                pad: ui.Insets { left: meas.lead_pad, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+            })
+            v.row("content", ui.Box {
+                w: .Fill
+                h: .Fill
+                style: row_st
+                gap: meas.icon_gap
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                v.decorative()
+                material.icon.draw(mut v, "icon", ic, m.icon_size, fg)
+                v.text_box("label", label, .Fixed { pt: meas.text_w }, .Hug, label_st)
+                v.decorative()
+            }
+        }
+        .None => {
+            v.text_box("label", label, .Fill, .Fill, label_st)
+            v.decorative()
+        }
+    }
+}
+
+priv struct GroupBtnSpec {
+    font: ui.Font
+    m: ButtonMetrics
+    meas: GroupItemMeasure
+    vis_w: ui.Sizing
+    hit_w: ui.Sizing
+    vis_w_pt: f32
+    fill: bool
+    needs_wrap: bool
+    phys_shape: material.shape.Shape
+    rc: GroupColors
+    dark: bool
+    is_toggle: bool
+    icon: Option<material.icon.Icon>
+    icon_only: bool
+    checked: bool
+    disabled: bool
+}
+
+priv fn emit_group_button_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    bs: GroupBtnSpec,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let flags = group_a11y_flags(bs.is_toggle, bs.checked, bs.disabled)
+    let sh = if bs.disabled {
+        material.surface.Shadow.none()
+    } else {
+        material.surface.Shadow.for_level(bs.rc.elevation, bs.dark)
+    }
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if bs.disabled {
+        (.None, .None)
+    } else {
+        (
+            .Some(material.surface.state_layer(bs.rc.bg, bs.rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(bs.rc.bg, bs.rc.state_layer, material.surface.PRESSED_ALPHA)),
+        )
+    }
+    let base_st = sh.apply(ui.Style {
+        bg: .Some(bs.rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(bs.rc.fg)
+        border_w: bs.rc.border_w
+        border: if bs.rc.border_w > 0.0 { .Some(bs.rc.border) } else { .None }
+        pad: ui.Insets.zero()
+        inherit_hover: bs.needs_wrap && !bs.disabled
+        focus_for: if bs.disabled { ui.NO_KEY } else { id }
+    })
+    let box_st = v.style(bs.phys_shape.apply_for(base_st, bs.vis_w_pt, bs.m.height))
+    let vis_h: ui.Sizing = .Fixed { pt: bs.m.height }
+    if bs.needs_wrap {
+        let hit_h: ui.Sizing = .Fixed { pt: std.num.max<f32>(bs.m.height, MIN_TOUCH_TARGET) }
+        {
+            let g: ui.Group = v.open_row(key, ui.Box { w: bs.hit_w, h: hit_h, align: .Center, justify: .Center })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box { w: bs.vis_w, h: vis_h, style: box_st })
+            defer v.end(move pg)
+            v.decorative()
+            provide { material.surface.ContentColor.Of(bs.rc.fg) } {
+                draw_group_item_content(mut v, label, bs.icon, bs.icon_only, bs.font, bs.m, bs.meas)
+            }
+        }
+    } else {
+        let g: ui.Group = v.open_stack(key, ui.Box { w: bs.vis_w, h: vis_h, style: box_st })
+        defer v.end(move g)
+        provide { material.surface.ContentColor.Of(bs.rc.fg) } {
+            draw_group_item_content(mut v, label, bs.icon, bs.icon_only, bs.font, bs.m, bs.meas)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    if flags != 0u8 { v.describe(flags, "") }
+}
+
+priv fn emit_group_button_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    bs: GroupBtnSpec,
+    press: material.surface.Press,
+    ripple: material.surface.RippleState,
+    on_action: fn(move material.surface.PressAction<u64>) -> Msg,
+    index: u64,
+) {
+    if bs.disabled {
+        emit_group_button_stateless(mut v, key, label, bs, on_action(.Activate(index)))
+        return
+    }
+    let id = v.scope_id().child(key)
+    let flags = group_a11y_flags(bs.is_toggle, bs.checked, false)
+    let sh = material.surface.Shadow.for_level(bs.rc.elevation, bs.dark)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(bs.rc.bg), .Some(bs.rc.bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(bs.rc.bg, bs.rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(bs.rc.bg, bs.rc.state_layer, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let base_st = sh.apply(ui.Style {
+        bg: .Some(bs.rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(bs.rc.fg)
+        border_w: bs.rc.border_w
+        border: if bs.rc.border_w > 0.0 { .Some(bs.rc.border) } else { .None }
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: bs.needs_wrap
+        focus_for: id
+    })
+    let box_st = v.style(bs.phys_shape.apply_for(base_st, bs.vis_w_pt, bs.m.height))
+    let vis_h: ui.Sizing = .Fixed { pt: bs.m.height }
+    if bs.needs_wrap {
+        let pw = if bs.fill { press.w } else { bs.vis_w_pt }
+        let dx = if bs.fill { 0.0 } else { std.num.max<f32>((press.w - bs.vis_w_pt) * 0.5, 0.0) }
+        let dy = std.num.max<f32>((press.h - bs.m.height) * 0.5, 0.0)
+        let local_press = material.surface.Press {
+            x: std.num.clamp<f32>(press.x - dx, 0.0, pw)
+            y: std.num.clamp<f32>(press.y - dy, 0.0, bs.m.height)
+            w: pw
+            h: bs.m.height
+            ..press
+        }
+        let hit_h: ui.Sizing = .Fixed { pt: std.num.max<f32>(bs.m.height, MIN_TOUCH_TARGET) }
+        {
+            let g: ui.Group = v.open_row(key, ui.Box { w: bs.hit_w, h: hit_h, align: .Center, justify: .Center })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box { w: bs.vis_w, h: vis_h, style: box_st })
+            defer v.end(move pg)
+            v.decorative()
+            material.surface.paint_ripple(mut v, id, local_press, ripple, bs.rc.state_layer)
+            provide { material.surface.ContentColor.Of(bs.rc.fg) } {
+                draw_group_item_content(mut v, label, bs.icon, bs.icon_only, bs.font, bs.m, bs.meas)
+            }
+        }
+    } else {
+        let g: ui.Group = v.open_stack(key, ui.Box { w: bs.vis_w, h: vis_h, style: box_st })
+        defer v.end(move g)
+        material.surface.paint_ripple(mut v, id, press, ripple, bs.rc.state_layer)
+        provide { material.surface.ContentColor.Of(bs.rc.fg) } {
+            draw_group_item_content(mut v, label, bs.icon, bs.icon_only, bs.font, bs.m, bs.meas)
+        }
+    }
+    v.on_click(on_action(.Activate(index)))
+    v.describe_label(label)
+    if flags != 0u8 { v.describe(flags, "") }
+    material.surface.attach_press(mut v, id, on_action, index)
+}
+
+// ---------------------------------------------------------------------------
+// 1. Connected Button Group
+// ---------------------------------------------------------------------------
+
+/// Emits a stateless M3E Connected Button Group supporting single- and multi-select via
+/// `ButtonGroupItem.checked`.
+///
+/// Outer items keep pill/square outer corners and tight inner corners (`4` pt on XS, `8` pt
+/// on S/M, `16` pt on L, `20` pt on XL); checked items smoothly spring-morph all 4 corners to
+/// Full (`FastSpatial`). Mirrors corners cleanly under RTL (`v.rtl()`).
+pub fn connected_button_group<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ButtonGroupItem],
+    spec: ConnectedButtonGroupStyle,
+    on_select: (u64) -> Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let dark = c.is_dark()
+    let m = spec.size.metrics()
+    let font = spec.size.text_style_for(ty).font_aligned(.Center)
+    let rtl = v.rtl()
+    let n = items.len
+    let row_w: ui.Sizing = if spec.fill { .Fill } else { .Hug }
+
+    let g: ui.Group = v.open_row(key, ui.Box {
+        w: row_w
+        h: .Hug
+        gap: CONNECTED_GROUP_GAP
+        align: .Center
+    })
+    defer v.end(move g)
+
+    let needs_wrap = spec.min_touch_target && m.height < MIN_TOUCH_TARGET
+    for i in 0u64..n {
+        let item = items[i]
+        let ik = group_item_key(i)
+        let meas = measure_group_item(mut v, item, font, m, spec.min_touch_target, true)
+        let (target_s, target_e) = connected_logical_radii(
+            i, n, spec.size, spec.shape, item.checked, false, sh,
+        )
+        let cur_s: f32 = target_s
+        let cur_e: f32 = target_e
+        v.scope(ik, |move msg: Msg| -> Msg { move msg }) { mut sv =>
+            cur_s = std.num.max<f32>(sv.spring("rs", target_s, mo.token(.FastSpatial)), 0.0)
+            cur_e = std.num.max<f32>(sv.spring("re", target_e, mo.token(.FastSpatial)), 0.0)
+        }
+        let logical = material.shape.Shape.corners(
+            material.shape.CornerSize.pt(cur_s),
+            material.shape.CornerSize.pt(cur_e),
+            material.shape.CornerSize.pt(cur_e),
+            material.shape.CornerSize.pt(cur_s),
+        )
+        let phys_shape = if rtl { logical.mirrored() } else { logical }
+        let rc = resolve_group_colors(c, spec.variant, true, item.checked, m.outline_w, item.disabled)
+        let vis_w: ui.Sizing = if spec.fill { .Fill } else { .Fixed { pt: meas.vis_w } }
+        let hit_w: ui.Sizing = if spec.fill { .Fill } else { .Fixed { pt: meas.hit_w } }
+        let shape_w = std.num.max<f32>(meas.vis_w, m.height)
+        let bs = GroupBtnSpec {
+            font, m, meas, vis_w, hit_w, vis_w_pt: shape_w, fill: spec.fill, needs_wrap,
+            phys_shape, rc, dark, is_toggle: true,
+            icon: item.icon, icon_only: item.icon_only, checked: item.checked, disabled: item.disabled,
+        }
+        emit_group_button_stateless(mut v, ik, item.label, bs, on_select(i))
+    }
+}
+
+/// Emits an expressive M3E Connected Button Group with spring-morphed checked and pressed
+/// corners, clipped circular press ripples (`material.surface.sample_ripple` / `paint_ripple`),
+/// RTL-safe corner mirroring, and automatic press-release via `Press.route`.
+pub fn press_connected_button_group<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ButtonGroupItem],
+    spec: ConnectedButtonGroupStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<u64>) -> Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let dark = c.is_dark()
+    let m = spec.size.metrics()
+    let font = spec.size.text_style_for(ty).font_aligned(.Center)
+    let rtl = v.rtl()
+    let n = items.len
+    let row_w: ui.Sizing = if spec.fill { .Fill } else { .Hug }
+
+    let g: ui.Group = v.open_row(key, ui.Box {
+        w: row_w
+        h: .Hug
+        gap: CONNECTED_GROUP_GAP
+        align: .Center
+    })
+    defer v.end(move g)
+
+    let needs_wrap = spec.min_touch_target && m.height < MIN_TOUCH_TARGET
+    for i in 0u64..n {
+        let item = items[i]
+        let ik = group_item_key(i)
+        let id = v.scope_id().child(ik)
+        let pressed = !item.disabled && press.is_pressed(id)
+        let ripple = material.surface.sample_ripple(
+            mut v, ik, if item.disabled { material.surface.Press {} } else { press },
+        )
+        let meas = measure_group_item(mut v, item, font, m, spec.min_touch_target, true)
+        let (target_s, target_e) = connected_logical_radii(
+            i, n, spec.size, spec.shape, item.checked, pressed, sh,
+        )
+        let cur_s: f32 = target_s
+        let cur_e: f32 = target_e
+        v.scope(ik, |move msg: Msg| -> Msg { move msg }) { mut sv =>
+            cur_s = std.num.max<f32>(sv.spring("rs", target_s, mo.token(.FastSpatial)), 0.0)
+            cur_e = std.num.max<f32>(sv.spring("re", target_e, mo.token(.FastSpatial)), 0.0)
+        }
+        let logical = material.shape.Shape.corners(
+            material.shape.CornerSize.pt(cur_s),
+            material.shape.CornerSize.pt(cur_e),
+            material.shape.CornerSize.pt(cur_e),
+            material.shape.CornerSize.pt(cur_s),
+        )
+        let phys_shape = if rtl { logical.mirrored() } else { logical }
+        let rc = resolve_group_colors(c, spec.variant, true, item.checked, m.outline_w, item.disabled)
+        let vis_w: ui.Sizing = if spec.fill { .Fill } else { .Fixed { pt: meas.vis_w } }
+        let hit_w: ui.Sizing = if spec.fill { .Fill } else { .Fixed { pt: meas.hit_w } }
+        let shape_w = std.num.max<f32>(meas.vis_w, m.height)
+        let bs = GroupBtnSpec {
+            font, m, meas, vis_w, hit_w, vis_w_pt: shape_w, fill: spec.fill, needs_wrap,
+            phys_shape, rc, dark, is_toggle: true,
+            icon: item.icon, icon_only: item.icon_only, checked: item.checked, disabled: item.disabled,
+        }
+        emit_group_button_pressable(mut v, ik, item.label, bs, press, ripple, on_action, i)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Standard Button Group (with Expressive Sibling Width-Expansion Physics)
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_expand_ratio(ratio: f32) -> f32 {
+    if !std.f32.is_finite(ratio) || !(ratio > 0.0) {
+        0.0
+    } else if ratio > 0.35 {
+        0.35
+    } else {
+        ratio
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_group_gap(gap: f32) -> f32 {
+    if !std.f32.is_finite(gap) || !(gap >= 0.0) { STANDARD_GROUP_GAP } else { gap }
+}
+
+/// Conservative peak step-overshoot multiplier for `s` (`1.0` for critically/overdamped
+/// springs, `1.0 + exp(-pi*zeta/sqrt(1-zeta^2)) + 0.02` for underdamped springs like M3E
+/// `FastSpatial` at `zeta = 0.6` -> `~1.115`) so neighbor hit targets never dip below
+/// `MIN_TOUCH_TARGET` (or clip text) even at the peak of expressive spring bounce.
+@budget(max_heap_allocs: 0)
+priv fn spring_overshoot_factor(s: motion.Spring) -> f32 {
+    let z = motion.zeta(s)
+    if !std.f32.is_finite(z) || z >= 1.0 { return 1.0 }
+    if z <= 0.05 { return 2.0 }
+    let denom = std.f32.sqrt(1.0 - z * z)
+    let mp = std.f32.exp((-3.1415927 * z) / denom)
+    1.0 + mp + 0.02
+}
+
+@budget(max_heap_allocs: 0)
+priv fn neighbor_compress_cap(
+    nm: GroupItemMeasure,
+    min_touch_target: bool,
+    peak_factor: f32,
+) -> f32 {
+    let vis_headroom = std.num.max<f32>(nm.vis_w - nm.min_safe_w, 0.0)
+    let hit_headroom = if min_touch_target {
+        std.num.max<f32>(nm.hit_w - MIN_TOUCH_TARGET, 0.0)
+    } else {
+        vis_headroom
+    }
+    let raw_cap = std.num.min<f32>(vis_headroom, hit_headroom)
+    raw_cap / peak_factor
+}
+
+/// Computes the balanced width deltas `(left_delta, pressed_delta, right_delta)` for a pressed
+/// item `p` in a group of `n` items so `left_delta + pressed_delta + right_delta == 0.0` (keeping
+/// total group width strictly balanced while preventing neighbor text clipping or `< 48` pt touch targets).
+@budget(max_heap_allocs: 0)
+priv fn balanced_press_deltas(
+    p: u64,
+    n: u64,
+    p_base: f32,
+    left_max_compress: f32,
+    right_max_compress: f32,
+    ratio: f32,
+) -> (f32, f32, f32) {
+    if n < 2u64 || !(ratio > 0.0) || !(p_base > 0.0) {
+        return (0.0, 0.0, 0.0)
+    }
+    let want = p_base * ratio
+    let has_left = p > 0u64
+    let has_right = p + 1u64 < n
+    if has_left && has_right {
+        let half = want * 0.5
+        let lc = std.num.min<f32>(half, left_max_compress)
+        let rc = std.num.min<f32>(half, right_max_compress)
+        return (-lc, lc + rc, -rc)
+    }
+    if has_left {
+        let lc = std.num.min<f32>(want, left_max_compress)
+        return (-lc, lc, 0.0)
+    }
+    if has_right {
+        let rc = std.num.min<f32>(want, right_max_compress)
+        return (0.0, rc, -rc)
+    }
+    (0.0, 0.0, 0.0)
+}
+
+/// Computes the zero-allocation target width delta for item `i` given optional pressed index `p`.
+priv fn standard_item_target_dw<Msg>(
+    mut v: ui.View<Msg>,
+    items: [ButtonGroupItem],
+    i: u64,
+    pressed_ix: Option<u64>,
+    font: ui.Font,
+    m: ButtonMetrics,
+    min_touch_target: bool,
+    ratio: f32,
+    peak_factor: f32,
+) -> f32 {
+    let .Some(p) = pressed_ix else { return 0.0 }
+    let n = items.len
+    if n < 2u64 || !(ratio > 0.0) { return 0.0 }
+    let relevant = i == p || (i + 1u64 == p) || (p + 1u64 == i)
+    if !relevant { return 0.0 }
+
+    let pm = measure_group_item(mut v, items[p], font, m, min_touch_target, false)
+    let left_cap: f32 = if p > 0u64 {
+        let lm = measure_group_item(mut v, items[p - 1u64], font, m, min_touch_target, false)
+        neighbor_compress_cap(lm, min_touch_target, peak_factor)
+    } else {
+        0.0
+    }
+    let right_cap: f32 = if p + 1u64 < n {
+        let rm = measure_group_item(mut v, items[p + 1u64], font, m, min_touch_target, false)
+        neighbor_compress_cap(rm, min_touch_target, peak_factor)
+    } else {
+        0.0
+    }
+    let (dl, dp, dr) = balanced_press_deltas(p, n, pm.vis_w, left_cap, right_cap, ratio)
+    if i == p {
+        dp
+    } else if i + 1u64 == p {
+        dl
+    } else {
+        dr
+    }
+}
+
+/// Emits a stateless M3E Standard Button Group with `8` pt default spacing, optional toggle
+/// shape morphing (`Round <-> Square`), and `48×48` pt minimum touch targets.
+///
+/// Use [[press_standard_button_group]] to enable M3E's expressive sibling width-expansion on
+/// press and clipped circular ripples.
+pub fn standard_button_group<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ButtonGroupItem],
+    spec: StandardButtonGroupStyle,
+    on_select: (u64) -> Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let dark = c.is_dark()
+    let m = spec.size.metrics()
+    let font = spec.size.text_style_for(ty).font_aligned(.Center)
+    let n = items.len
+    let gap = sanitize_group_gap(spec.gap)
+
+    let g: ui.Group = v.open_row(key, ui.Box {
+        w: .Hug
+        h: .Hug
+        gap
+        align: .Center
+    })
+    defer v.end(move g)
+
+    for i in 0u64..n {
+        let item = items[i]
+        let ik = group_item_key(i)
+        let meas = measure_group_item(mut v, item, font, m, spec.min_touch_target, false)
+        let target_r = if spec.toggle {
+            spec.size.toggle_radius_for(spec.shape, item.checked, sh)
+        } else {
+            spec.size.resting_radius_for(spec.shape, sh)
+        }
+        let cur_r: f32 = target_r
+        if spec.toggle {
+            v.scope(ik, |move msg: Msg| -> Msg { move msg }) { mut sv =>
+                cur_r = std.num.max<f32>(sv.spring("radius", target_r, mo.token(.FastSpatial)), 0.0)
+            }
+        }
+        let phys_shape = material.shape.Shape.rounded(cur_r)
+        let rc = resolve_group_colors(c, spec.variant, spec.toggle, item.checked, m.outline_w, item.disabled)
+        let needs_wrap = spec.min_touch_target && (m.height < MIN_TOUCH_TARGET || meas.vis_w < MIN_TOUCH_TARGET)
+        let vis_w: ui.Sizing = .Fixed { pt: meas.vis_w }
+        let hit_w: ui.Sizing = .Fixed { pt: meas.hit_w }
+        let bs = GroupBtnSpec {
+            font, m, meas, vis_w, hit_w, vis_w_pt: meas.vis_w, fill: false, needs_wrap,
+            phys_shape, rc, dark, is_toggle: spec.toggle,
+            icon: item.icon, icon_only: item.icon_only, checked: item.checked, disabled: item.disabled,
+        }
+        emit_group_button_stateless(mut v, ik, item.label, bs, on_select(i))
+    }
+}
+
+priv const STD_BALANCE_CAP: u64 = 32u64
+
+/// Absorbs any residual width `sum(eff_hit[0..n]) - sum(base_hit[0..n])` created by floor
+/// clamping (e.g. a returning `48` pt icon-only neighbor hitting its touch-target floor
+/// during release overshoot or rapid retargeting) across siblings with slack above their
+/// `min_hit` floor, prioritizing actively expanding items first. Guarantees both
+/// `eff_hit[i] >= min_hit[i]` and `|sum(eff_hit) - sum(base_hit)| < 1e-4` unconditionally
+/// for any group length `n`.
+@budget(max_heap_allocs: 0)
+priv fn balance_clamped_widths(
+    n: u64,
+    base_hit: [f32],
+    min_hit: [f32],
+    mut eff_hit: [f32],
+) {
+    if n == 0u64 || n > base_hit.len || n > min_hit.len || n > eff_hit.len { return }
+    let base_sum: f32 = 0.0
+    let cur_sum: f32 = 0.0
+    for i in 0u64..n {
+        base_sum += base_hit[i]
+        cur_sum += eff_hit[i]
+    }
+    let excess = cur_sum - base_sum
+    if excess > 1.0e-5 {
+        // Phase 1: trim proportionally from items currently expanded above their resting width.
+        let pos_total: f32 = 0.0
+        for i in 0u64..n {
+            let over = eff_hit[i] - base_hit[i]
+            let floor_slack = eff_hit[i] - min_hit[i]
+            let s = std.num.min<f32>(over, floor_slack)
+            if s > 0.0 { pos_total += s }
+        }
+        if pos_total > 1.0e-5 {
+            let take = std.num.min<f32>(excess, pos_total)
+            let k = take / pos_total
+            for i in 0u64..n {
+                let over = eff_hit[i] - base_hit[i]
+                let floor_slack = eff_hit[i] - min_hit[i]
+                let s = std.num.min<f32>(over, floor_slack)
+                if s > 0.0 {
+                    eff_hit[i] = std.num.max<f32>(eff_hit[i] - s * k, min_hit[i])
+                }
+            }
+            excess -= take
+        }
+        // Phase 2: absorb any remaining excess across all items with slack above `min_hit`.
+        if excess > 1.0e-5 {
+            let rem_total: f32 = 0.0
+            for i in 0u64..n {
+                let s = eff_hit[i] - min_hit[i]
+                if s > 0.0 { rem_total += s }
+            }
+            if rem_total > 1.0e-5 {
+                let take = std.num.min<f32>(excess, rem_total)
+                let k = take / rem_total
+                for i in 0u64..n {
+                    let s = eff_hit[i] - min_hit[i]
+                    if s > 0.0 {
+                        eff_hit[i] = std.num.max<f32>(eff_hit[i] - s * k, min_hit[i])
+                    }
+                }
+            }
+        }
+    } else if excess < -1.0e-5 {
+        let add = (-excess) / n.to_f32()
+        for i in 0u64..n {
+            eff_hit[i] += add
+        }
+    }
+}
+
+priv fn emit_press_standard_items<Msg>(
+    mut v: ui.View<Msg>,
+    items: [ButtonGroupItem],
+    spec: StandardButtonGroupStyle,
+    c: material.color.ColorScheme,
+    mo: material.motion.MotionScheme,
+    sh: material.shape.Shapes,
+    font: ui.Font,
+    m: ButtonMetrics,
+    ratio: f32,
+    peak_factor: f32,
+    pressed_r: f32,
+    pressed_ix: Option<u64>,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<u64>) -> Msg,
+    mut base_hit: [f32],
+    mut min_hit: [f32],
+    mut eff_hit: [f32],
+    mut cur_radii: [f32],
+) needs { Theme } {
+    let n = items.len
+    let dark = c.is_dark()
+    for i in 0u64..n {
+        let item = items[i]
+        let ik = group_item_key(i)
+        let id = v.scope_id().child(ik)
+        let pressed = !item.disabled && press.is_pressed(id)
+        let meas = measure_group_item(mut v, item, font, m, spec.min_touch_target, false)
+        let target_dw = standard_item_target_dw(
+            mut v, items, i, pressed_ix, font, m, spec.min_touch_target, ratio, peak_factor,
+        )
+        let resting_r = if spec.toggle {
+            spec.size.toggle_radius_for(spec.shape, item.checked, sh)
+        } else {
+            spec.size.resting_radius_for(spec.shape, sh)
+        }
+        let target_r = if pressed { pressed_r } else { resting_r }
+        let cur_dw: f32 = 0.0
+        let cur_r: f32 = target_r
+        v.scope(ik, |move msg: Msg| -> Msg { move msg }) { mut sv =>
+            cur_dw = sv.spring("expand", target_dw, mo.token(.FastSpatial))
+            cur_r = std.num.max<f32>(sv.spring("radius", target_r, mo.token(.FastSpatial)), 0.0)
+        }
+        let min_vis_w = meas.min_safe_w * 0.85
+        let min_h_w = if spec.min_touch_target {
+            std.num.max<f32>(min_vis_w, MIN_TOUCH_TARGET)
+        } else {
+            min_vis_w
+        }
+        base_hit[i] = meas.hit_w
+        min_hit[i] = min_h_w
+        eff_hit[i] = std.num.max<f32>(meas.hit_w + cur_dw, min_h_w)
+        cur_radii[i] = cur_r
+    }
+    balance_clamped_widths(n, base_hit, min_hit, mut eff_hit)
+
+    for i in 0u64..n {
+        let item = items[i]
+        let ik = group_item_key(i)
+        let ripple = material.surface.sample_ripple(
+            mut v, ik, if item.disabled { material.surface.Press {} } else { press },
+        )
+        let meas = measure_group_item(mut v, item, font, m, spec.min_touch_target, false)
+        let eff_hit_w = eff_hit[i]
+        let dw = eff_hit_w - meas.hit_w
+        let min_vis_w = meas.min_safe_w * 0.85
+        let eff_vis_w = std.num.min<f32>(std.num.max<f32>(meas.vis_w + dw, min_vis_w), eff_hit_w)
+        let cur_r = cur_radii[i]
+        let needs_wrap = spec.min_touch_target && (m.height < MIN_TOUCH_TARGET || meas.vis_w < MIN_TOUCH_TARGET)
+        let phys_shape = material.shape.Shape.rounded(cur_r)
+        let rc = resolve_group_colors(c, spec.variant, spec.toggle, item.checked, m.outline_w, item.disabled)
+        let bs = GroupBtnSpec {
+            font, m, meas,
+            vis_w: .Fixed { pt: eff_vis_w }, hit_w: .Fixed { pt: eff_hit_w },
+            vis_w_pt: eff_vis_w, fill: false, needs_wrap,
+            phys_shape, rc, dark, is_toggle: spec.toggle,
+            icon: item.icon, icon_only: item.icon_only, checked: item.checked, disabled: item.disabled,
+        }
+        emit_group_button_pressable(mut v, ik, item.label, bs, press, ripple, on_action, i)
+    }
+}
+
+/// Emits an expressive M3E Standard Button Group with sibling width-expansion physics on press
+/// (`+15%` width expansion via `v.spring("expand", ..., mo.token(.FastSpatial))` while direct
+/// neighbors compress proportionally so total group width remains balanced), springy corner-radius
+/// morphing, clipped circular press ripples, and zero warm-frame heap allocations for groups
+/// up to 32 items (with exact slice-based rebalancing for larger groups too).
+pub fn press_standard_button_group<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ButtonGroupItem],
+    spec: StandardButtonGroupStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<u64>) -> Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let m = spec.size.metrics()
+    let font = spec.size.text_style_for(ty).font_aligned(.Center)
+    let n = items.len
+    let gap = sanitize_group_gap(spec.gap)
+    let ratio = sanitize_expand_ratio(spec.expand_ratio)
+    let peak_factor = spring_overshoot_factor(mo.fast_spatial)
+    let pressed_r = spec.size.pressed_radius_for(sh)
+
+    let g: ui.Group = v.open_row(key, ui.Box {
+        w: .Hug
+        h: .Hug
+        gap
+        align: .Center
+    })
+    defer v.end(move g)
+
+    // Detect if any enabled item in this group is actively pointer-pressed.
+    let pressed_ix: Option<u64> = .None
+    for j in 0u64..n {
+        if !items[j].disabled {
+            let jid = v.scope_id().child(group_item_key(j))
+            if press.is_pressed(jid) {
+                pressed_ix = .Some(j)
+            }
+        }
+    }
+
+    if n <= STD_BALANCE_CAP {
+        let base_hit: [f32; 32] = [0.0; 32]
+        let min_hit: [f32; 32] = [0.0; 32]
+        let eff_hit: [f32; 32] = [0.0; 32]
+        let cur_radii: [f32; 32] = [0.0; 32]
+        emit_press_standard_items(
+            mut v, items, spec, c, mo, sh, font, m, ratio, peak_factor, pressed_r,
+            pressed_ix, press, on_action, mut base_hit, mut min_hit, mut eff_hit, mut cur_radii,
+        )
+    } else {
+        let base_v = Vec.filled<f32>(n, 0.0)
+        let min_v = Vec.filled<f32>(n, 0.0)
+        let eff_v = Vec.filled<f32>(n, 0.0)
+        let rad_v = Vec.filled<f32>(n, 0.0)
+        emit_press_standard_items(
+            mut v, items, spec, c, mo, sh, font, m, ratio, peak_factor, pressed_r,
+            pressed_ix, press, on_action,
+            mut base_v.items.slice_mut(0u64, n),
+            mut min_v.items.slice_mut(0u64, n),
+            mut eff_v.items.slice_mut(0u64, n),
+            mut rad_v.items.slice_mut(0u64, n),
+        )
+    }
+}

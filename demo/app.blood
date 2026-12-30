@@ -30,18 +30,30 @@ pub enum Page {
     Surfaces
     Icons
     Buttons
+    Actions
+    Progress
+    Selection
 }
 
 @budget(max_heap_allocs: 0)
-pub fn Page.all() -> [Page; 7] {
-    [.Home, .Color, .Typography, .MotionShapes, .Surfaces, .Icons, .Buttons]
+pub fn Page.all() -> [Page; 10] {
+    [.Home, .Color, .Typography, .MotionShapes, .Surfaces, .Icons, .Buttons, .Actions, .Progress, .Selection]
 }
 
 /// Five primary destinations for the Compact bottom Navigation Bar per M3's 3–5 item rule
-/// (`MotionShapes` and `Icons` remain directly reachable from Home's overview cards).
+/// (all remaining pages remain 1-tap reachable from Home's overview cards, Compact modal
+/// `More Sections`, global `'1'`..`'0'` shortcuts, and `?page=<slug>` deep links).
 @budget(max_heap_allocs: 0)
 pub fn Page.bar_pages() -> [Page; 5] {
-    [.Home, .Color, .Typography, .Surfaces, .Buttons]
+    [.Home, .Color, .Buttons, .Progress, .Selection]
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Page.in_bar(p: Page) -> bool {
+    match p {
+        .Home | .Color | .Buttons | .Progress | .Selection => true
+        .Typography | .MotionShapes | .Surfaces | .Icons | .Actions => false
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -54,6 +66,9 @@ pub fn Page.label(p: Page) -> str {
         .Surfaces => "Elevation & Surfaces"
         .Icons => "Icons"
         .Buttons => "Buttons"
+        .Actions => "Actions & FABs"
+        .Progress => "Progress"
+        .Selection => "Selection"
     }
 }
 
@@ -67,6 +82,27 @@ pub fn Page.short_label(p: Page) -> str {
         .Surfaces => "Surface"
         .Icons => "Icons"
         .Buttons => "Buttons"
+        .Actions => "Actions"
+        .Progress => "Progress"
+        .Selection => "Select"
+    }
+}
+
+/// Ultra-compact top-bar title used only on narrow (`< 350` pt) screens so titles never clip
+/// beside back + brightness + Theme icon buttons at 320 px width.
+@budget(max_heap_allocs: 0)
+pub fn Page.compact_title(p: Page) -> str {
+    match p {
+        .Home => "Home"
+        .Color => "Color"
+        .Typography => "Type"
+        .MotionShapes => "Shapes"
+        .Surfaces => "Surfaces"
+        .Icons => "Icons"
+        .Buttons => "Buttons"
+        .Actions => "Actions"
+        .Progress => "Progress"
+        .Selection => "Selection"
     }
 }
 
@@ -80,6 +116,9 @@ pub fn Page.key(p: Page) -> str {
         .Surfaces => "nav_surfaces"
         .Icons => "nav_icons"
         .Buttons => "nav_buttons"
+        .Actions => "nav_actions"
+        .Progress => "nav_progress"
+        .Selection => "nav_selection"
     }
 }
 
@@ -93,6 +132,9 @@ pub fn Page.wrap_key(p: Page) -> str {
         .Surfaces => "nav_surfaces_wrap"
         .Icons => "nav_icons_wrap"
         .Buttons => "nav_buttons_wrap"
+        .Actions => "nav_actions_wrap"
+        .Progress => "nav_progress_wrap"
+        .Selection => "nav_selection_wrap"
     }
 }
 
@@ -106,6 +148,9 @@ pub fn Page.page_key(p: Page) -> str {
         .Surfaces => "page_surfaces"
         .Icons => "page_icons"
         .Buttons => "page_buttons"
+        .Actions => "page_actions"
+        .Progress => "page_progress"
+        .Selection => "page_selection"
     }
 }
 
@@ -121,6 +166,9 @@ pub fn Page.body_key(p: Page) -> str {
         .Surfaces => "body_surfaces"
         .Icons => "body_icons"
         .Buttons => "body_buttons"
+        .Actions => "body_actions"
+        .Progress => "body_progress"
+        .Selection => "body_selection"
     }
 }
 
@@ -134,6 +182,9 @@ pub fn Page.icon(p: Page) -> material.icon.Icon {
         .Surfaces => .Layers
         .Icons => .Sparkles
         .Buttons => .Buttons
+        .Actions => .Add
+        .Progress => .Motion
+        .Selection => .Check
     }
 }
 
@@ -172,6 +223,25 @@ pub enum Action {
     ToggleButtonShape
     TapButton { tag: u64 }
     ToggleButtonDemo { index: u64 }
+    ToggleIconBtn
+    TapAction { tag: u64 }
+    ToggleSplit { index: u64 }
+    SelectConnectedSingle { index: u64 }
+    ToggleConnectedMulti { index: u64 }
+    ToggleStandardGroup { index: u64 }
+    SetFabTone { index: u64 }
+    ToggleFabLowered
+    ToggleExtendedFab
+    FabMenu { ev: material.FabMenuEvent }
+    ToggleProgressAnim
+    StepProgress
+    ProgressTick { gen: u64 }
+    SetProgressValue { pct: u64 }
+    ToggleSelectionSwitch { index: u64 }
+    ToggleAllChecks
+    ToggleSelectionCheck { index: u64 }
+    ToggleSelectionCheckError
+    SelectRadio { index: u64 }
 }
 
 @derive(Copy, Eq)
@@ -333,8 +403,28 @@ pub struct Model {
     pub selected_icon: u64 = 0u64
     pub button_shape: material.ButtonShape = .Round
     pub toggles: [bool; 4] = [true, false, false, true]
+    pub icon_toggle_on: bool = true
     pub tap_count: u64 = 0u64
     pub last_action: u64 = 0u64
+    pub action_count: u64 = 0u64
+    pub split_expanded: [bool; 4] = [false, false, false, false]
+    pub conn_single: u64 = 1u64
+    pub conn_multi: [bool; 3] = [true, false, true]
+    pub std_group: [bool; 3] = [false, true, false]
+    pub fab_tone_index: u64 = 0u64
+    pub fab_lowered: bool = false
+    pub ext_fab_expanded: bool = true
+    pub fab_menu_open: bool = false
+    pub last_fab_menu: u64 = 99u64
+    pub loading_state: material.LoadingIndicatorState = material.LoadingIndicatorState.new()
+    pub progress_value: f32 = 0.68
+    pub progress_phase: f32 = 0.25
+    pub progress_animating: bool = false
+    pub progress_timer_gen: u64 = 0u64
+    pub sel_switches: [bool; 3] = [true, true, false]
+    pub sel_checks: [bool; 3] = [true, true, false]
+    pub sel_check_error: bool = false
+    pub sel_radio: u64 = 0u64
     pub press: material.surface.Press = material.surface.Press {}
     pub scheme: material.color.ColorScheme = material.color.ColorScheme.from_seed(
         material.color.BASELINE_SEED,
@@ -613,7 +703,7 @@ priv fn draw_navigation(
                 align: .Center
             }) { mut v =>
                 for p in bar_pages {
-                    let active = s.page == p || (p is .Home && (s.page is .MotionShapes || s.page is .Icons))
+                    let active = s.page == p || (p is .Home && !s.page.in_bar())
                     draw_nav_item(mut v, p, active, .Bar, s.density, s.press)
                 }
             }
@@ -729,12 +819,12 @@ priv fn draw_top_bar(
     let is_compact = wc is .Compact
     let narrow_bar = is_compact || main_w < 500.0
     let is_dark = s.brightness is .Dark
-    let show_back = is_compact && (s.page is .MotionShapes || s.page is .Icons)
+    let show_back = is_compact && !s.page.in_bar()
     let bar_h = s.density.adjust_height(if is_compact { 56.0 } else { 64.0 }, 48.0)
     let pad_x = material.layout.pane_margin(wc)
 
-    // Register global '1'..'7' page shortcuts (always mounted in the top bar so they work
-    // across all viewport sizes, including short 680x320 rails and Compact 390x728).
+    // Register global '1'..'9' + '0' page shortcuts (always mounted in the top bar so they work
+    // across all viewport sizes, including short 680x320 rails and Compact 320/390x728).
     v.key(.Char { ch: '1' }, ui.Mods {}, .Direct(.SetPage { page: .Home }))
     v.key(.Char { ch: '2' }, ui.Mods {}, .Direct(.SetPage { page: .Color }))
     v.key(.Char { ch: '3' }, ui.Mods {}, .Direct(.SetPage { page: .Typography }))
@@ -742,18 +832,22 @@ priv fn draw_top_bar(
     v.key(.Char { ch: '5' }, ui.Mods {}, .Direct(.SetPage { page: .Surfaces }))
     v.key(.Char { ch: '6' }, ui.Mods {}, .Direct(.SetPage { page: .Icons }))
     v.key(.Char { ch: '7' }, ui.Mods {}, .Direct(.SetPage { page: .Buttons }))
+    v.key(.Char { ch: '8' }, ui.Mods {}, .Direct(.SetPage { page: .Actions }))
+    v.key(.Char { ch: '9' }, ui.Mods {}, .Direct(.SetPage { page: .Progress }))
+    v.key(.Char { ch: '0' }, ui.Mods {}, .Direct(.SetPage { page: .Selection }))
 
     let bar_st = v.style(ui.Style { bg: .Some(c.surface) })
     let div_st = v.style(ui.Style { bg: .Some(c.outline_variant) })
     let title_role: material.typography.TypeRole = if narrow_bar { .TitleMedium } else { .TitleLarge }
     let title_font = ty.emphasized(title_role).font()
     let title_st = v.style(ty.emphasized(title_role).apply(ui.Style { color: .Some(c.on_surface) }))
+    let display_title = if main_w < 350.0 { s.page.compact_title() } else { s.page.label() }
 
     // Measure exact title, summary pill, and action-button widths so `theme_pill` is shown
     // only when `main_w` has comfortable headroom and long titles ("Elevation & Surfaces")
-    // never clip at any viewport (717x730, 840x700, 1280x800).
+    // never clip at any viewport (320x728, 717x730, 840x700, 1280x800).
     let back_w: f32 = if show_back { material.MIN_TOUCH_TARGET + 10.0 } else { 0.0 }
-    let title_w = std.f32.ceil(v.measure_text(s.page.label(), title_font) * 1.24) + back_w
+    let title_w = std.f32.ceil(v.measure_text(display_title, title_font) * 1.24) + back_w
     let mode_s = if is_dark { "Dark" } else { "Light" }
     let summary = "${seed_name(s.seed_index)} · ${variant_name(s.variant)} · $mode_s"
     let pill_font = ty.get(.LabelMedium).font_aligned(.Center)
@@ -793,7 +887,7 @@ priv fn draw_top_bar(
                         s.press, wrap_interact, .SetPage { page: .Home },
                     )
                 }
-                v.text_box("page_title", s.page.label(), .Fill, .Hug, title_st)
+                v.text_box("page_title", display_title, .Fill, .Hug, title_st)
                 v.describe_heading()
                 if show_pill {
                     draw_pill_badge(mut v, "theme_pill", summary, c.surface_container_high, c.on_surface_variant)
@@ -921,20 +1015,35 @@ priv fn draw_settings_pane(
             v.describe(0u8, theme_desc)
         }
 
-        // On Compact (5-tab bottom bar), expose secondary pages cleanly from any screen.
+        // On Compact (5-tab bottom bar), expose all remaining sections cleanly from any screen.
         if is_compact {
             v.col("sec_more_pages", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
                 draw_setting_label(mut v, "lbl_more_pages", "More Sections")
                 v.grid("more_pages_grid", ui.Box { w: .Fill, gap: 8.0 }, two_cols) { mut v =>
+                    material.press_toggle_button(
+                        mut v, "mp_typo", "Type", s.page is .Typography,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.TextFields), fill: true, min_touch_target: true },
+                        s.press, wrap_interact, .OpenPageFromDrawer { page: .Typography },
+                    )
                     material.press_toggle_button(
                         mut v, "mp_shapes", "Shapes", s.page is .MotionShapes,
                         material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Shapes), fill: true, min_touch_target: true },
                         s.press, wrap_interact, .OpenPageFromDrawer { page: .MotionShapes },
                     )
                     material.press_toggle_button(
+                        mut v, "mp_surfaces", "Surfaces", s.page is .Surfaces,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Layers), fill: true, min_touch_target: true },
+                        s.press, wrap_interact, .OpenPageFromDrawer { page: .Surfaces },
+                    )
+                    material.press_toggle_button(
                         mut v, "mp_icons", "Icons", s.page is .Icons,
                         material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Sparkles), fill: true, min_touch_target: true },
                         s.press, wrap_interact, .OpenPageFromDrawer { page: .Icons },
+                    )
+                    material.press_toggle_button(
+                        mut v, "mp_actions", "FABs", s.page is .Actions,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Add), fill: true, min_touch_target: true },
+                        s.press, wrap_interact, .OpenPageFromDrawer { page: .Actions },
                     )
                 }
             }
@@ -1109,6 +1218,9 @@ priv fn draw_active_page(
         .Surfaces => draw_page_surfaces(s, content_wc, mut v)
         .Icons => draw_page_icons(s, content_wc, mut v)
         .Buttons => draw_page_buttons(s, content_wc, mut v)
+        .Actions => draw_page_actions(s, content_wc, mut v)
+        .Progress => draw_page_progress(s, content_wc, mut v)
+        .Selection => draw_page_selection(s, content_wc, mut v)
     }
 }
 
@@ -1176,14 +1288,26 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn apply_action(mut s: Model, action: Action) {
+priv fn apply_action(mut s: Model, action: Action, mut cmds: ui.Cmds<Msg>) {
     match action {
         .SetPage { page } => {
             s.page = page
+            if !(page is .Progress) {
+                if s.progress_animating {
+                    s.progress_animating = false
+                }
+                s.progress_timer_gen += 1u64
+            }
         }
         .OpenPageFromDrawer { page } => {
             s.page = page
             s.settings_open = false
+            if !(page is .Progress) {
+                if s.progress_animating {
+                    s.progress_animating = false
+                }
+                s.progress_timer_gen += 1u64
+            }
         }
         .ToggleSettings => {
             s.settings_open = !s.settings_open
@@ -1271,15 +1395,105 @@ priv fn apply_action(mut s: Model, action: Action) {
             let ix = index % 4u64
             s.toggles[ix] = !s.toggles[ix]
         }
+        .ToggleIconBtn => {
+            s.icon_toggle_on = !s.icon_toggle_on
+        }
+        .TapAction { .. } => {
+            s.action_count += 1u64
+        }
+        .ToggleSplit { index } => {
+            let ix = index % 4u64
+            s.split_expanded[ix] = !s.split_expanded[ix]
+        }
+        .SelectConnectedSingle { index } => {
+            s.conn_single = index % 3u64
+        }
+        .ToggleConnectedMulti { index } => {
+            let ix = index % 3u64
+            s.conn_multi[ix] = !s.conn_multi[ix]
+        }
+        .ToggleStandardGroup { index } => {
+            let ix = index % 3u64
+            s.std_group[ix] = !s.std_group[ix]
+        }
+        .SetFabTone { index } => {
+            s.fab_tone_index = index % 7u64
+        }
+        .ToggleFabLowered => {
+            s.fab_lowered = !s.fab_lowered
+        }
+        .ToggleExtendedFab => {
+            s.ext_fab_expanded = !s.ext_fab_expanded
+        }
+        .FabMenu { ev } => {
+            match ev {
+                .Toggle => { s.fab_menu_open = !s.fab_menu_open }
+                .Dismiss => { s.fab_menu_open = false }
+                .Select { index } => {
+                    s.last_fab_menu = index
+                    s.action_count += 1u64
+                    s.fab_menu_open = false
+                }
+            }
+        }
+        .ToggleProgressAnim => {
+            s.progress_animating = !s.progress_animating
+            s.progress_timer_gen += 1u64
+            if s.progress_animating && s.page is .Progress {
+                cmds.after(std.time.millis(33), .Direct(.ProgressTick { gen: s.progress_timer_gen }))
+            }
+        }
+        .StepProgress => {
+            s.loading_state.advance(325u64)
+            s.progress_phase += 0.125
+            if s.progress_phase >= 1.0 { s.progress_phase -= 1.0 }
+        }
+        .ProgressTick { gen } => {
+            if s.progress_animating && s.page is .Progress && gen == s.progress_timer_gen {
+                s.loading_state.advance(33u64)
+                s.progress_phase += 0.025
+                if s.progress_phase >= 1.0 { s.progress_phase -= 1.0 }
+                cmds.after(std.time.millis(33), .Direct(.ProgressTick { gen }))
+            }
+        }
+        .SetProgressValue { pct } => {
+            let clamped = if pct > 100u64 { 100u64 } else { pct }
+            s.progress_value = clamped.to_f32() / 100.0
+        }
+        .ToggleSelectionSwitch { index } => {
+            if index < 3u64 {
+                s.sel_switches[index] = !s.sel_switches[index]
+            }
+        }
+        .ToggleAllChecks => {
+            let all_on = s.sel_checks[0] && s.sel_checks[1] && s.sel_checks[2]
+            let next = !all_on
+            s.sel_checks[0] = next
+            s.sel_checks[1] = next
+            s.sel_checks[2] = next
+        }
+        .ToggleSelectionCheck { index } => {
+            if index < 3u64 {
+                s.sel_checks[index] = !s.sel_checks[index]
+            }
+        }
+        .ToggleSelectionCheckError => {
+            s.sel_check_error = !s.sel_check_error
+        }
+        .SelectRadio { index } => {
+            if index < 3u64 {
+                s.sel_radio = index
+            }
+        }
     }
 }
 
 pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
-        .Direct(action) => apply_action(mut s, action)
+        .Direct(action) => apply_action(mut s, action, mut cmds)
         .Interact(pa) => {
             if s.press.route(move pa) is .Some(action) {
-                apply_action(mut s, action)
+                apply_action(mut s, action, mut cmds)
             }
         }
     }

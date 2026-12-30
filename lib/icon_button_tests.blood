@@ -1,0 +1,860 @@
+namespace material.icon_button_tests
+
+@derive(Copy, Eq)
+enum Action {
+    Click { tag: u64 }
+    Toggle { tag: u64 }
+    Disabled
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Direct(Action)
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+@derive(Copy)
+struct Harness {
+    dark: bool = true
+    checked_std: bool = false
+    checked_filled: bool = false
+    checked_tonal: bool = true
+    checked_outlined: bool = false
+    clicks: u64 = 0
+    last_tag: u64 = 0
+    disabled_hits: u64 = 0
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        v.row("variants", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            material.standard_icon_button(mut v, "std", .Tune, "Settings", .Direct(.Click { tag: 1 }))
+            material.filled_icon_button(mut v, "filled", .Add, "Add item", .Direct(.Click { tag: 2 }))
+            material.tonal_icon_button(mut v, "tonal", .Favorite, "Favorite", .Direct(.Click { tag: 3 }))
+            material.outlined_icon_button(mut v, "outlined", .Search, "Search", .Direct(.Click { tag: 4 }))
+            material.icon_button(
+                mut v, "dis_std", .Info, "Disabled info",
+                material.IconButtonStyle { variant: .Standard, disabled: true },
+                .Direct(.Disabled),
+            )
+            material.icon_button(
+                mut v, "dis_filled", .Close, "Disabled close",
+                material.IconButtonStyle { variant: .Filled, disabled: true },
+                .Direct(.Disabled),
+            )
+            material.icon_button(
+                mut v, "dis_tonal", .Refresh, "Disabled refresh",
+                material.IconButtonStyle { variant: .Tonal, disabled: true },
+                .Direct(.Disabled),
+            )
+            material.icon_button(
+                mut v, "dis_outlined", .Menu, "Disabled menu",
+                material.IconButtonStyle { variant: .Outlined, disabled: true },
+                .Direct(.Disabled),
+            )
+        }
+        v.row("sizes_widths", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            material.icon_button(
+                mut v, "xs_n", .Star, "XS narrow",
+                material.IconButtonStyle { variant: .Filled, size: .ExtraSmall, width: .Narrow },
+                .Direct(.Click { tag: 10 }),
+            )
+            material.icon_button(
+                mut v, "xs_d", .Star, "XS default",
+                material.IconButtonStyle { variant: .Filled, size: .ExtraSmall, width: .Default },
+                .Direct(.Click { tag: 11 }),
+            )
+            material.icon_button(
+                mut v, "xs_w", .Star, "XS wide",
+                material.IconButtonStyle { variant: .Filled, size: .ExtraSmall, width: .Wide },
+                .Direct(.Click { tag: 12 }),
+            )
+            material.icon_button(
+                mut v, "sm_n", .Star, "SM narrow",
+                material.IconButtonStyle { variant: .Tonal, size: .Small, width: .Narrow },
+                .Direct(.Click { tag: 13 }),
+            )
+            material.icon_button(
+                mut v, "sm_d", .Star, "SM default",
+                material.IconButtonStyle { variant: .Tonal, size: .Small, width: .Default },
+                .Direct(.Click { tag: 14 }),
+            )
+            material.icon_button(
+                mut v, "sm_w", .Star, "SM wide",
+                material.IconButtonStyle { variant: .Tonal, size: .Small, width: .Wide },
+                .Direct(.Click { tag: 15 }),
+            )
+            material.icon_button(
+                mut v, "md_n", .Star, "MD narrow",
+                material.IconButtonStyle { variant: .Outlined, size: .Medium, width: .Narrow },
+                .Direct(.Click { tag: 16 }),
+            )
+            material.icon_button(
+                mut v, "md_d", .Star, "MD default",
+                material.IconButtonStyle { variant: .Outlined, size: .Medium, width: .Default },
+                .Direct(.Click { tag: 17 }),
+            )
+            material.icon_button(
+                mut v, "md_w", .Star, "MD wide",
+                material.IconButtonStyle { variant: .Outlined, size: .Medium, width: .Wide },
+                .Direct(.Click { tag: 18 }),
+            )
+        }
+        v.row("large_xl", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            material.icon_button(
+                mut v, "lg_n", .Sparkles, "LG narrow",
+                material.IconButtonStyle { variant: .Outlined, size: .Large, width: .Narrow },
+                .Direct(.Click { tag: 19 }),
+            )
+            material.icon_button(
+                mut v, "lg_d", .Sparkles, "LG default",
+                material.IconButtonStyle { variant: .Outlined, size: .Large, width: .Default },
+                .Direct(.Click { tag: 20 }),
+            )
+            material.icon_button(
+                mut v, "lg_w", .Sparkles, "LG wide",
+                material.IconButtonStyle { variant: .Outlined, size: .Large, width: .Wide },
+                .Direct(.Click { tag: 21 }),
+            )
+            material.icon_button(
+                mut v, "xl_n", .Sparkles, "XL narrow",
+                material.IconButtonStyle { variant: .Outlined, size: .ExtraLarge, width: .Narrow },
+                .Direct(.Click { tag: 22 }),
+            )
+            material.icon_button(
+                mut v, "xl_d", .Sparkles, "XL default",
+                material.IconButtonStyle { variant: .Outlined, size: .ExtraLarge, width: .Default },
+                .Direct(.Click { tag: 23 }),
+            )
+            material.icon_button(
+                mut v, "xl_w", .Sparkles, "XL wide",
+                material.IconButtonStyle { variant: .Outlined, size: .ExtraLarge, width: .Wide },
+                .Direct(.Click { tag: 24 }),
+            )
+        }
+        v.row("toggles", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            material.icon_toggle_button(
+                mut v, "tg_std", .DarkMode, "Theme mode", s.checked_std,
+                material.IconToggleButtonStyle {
+                    variant: .Standard
+                    shape: .Round
+                    selected_icon: .Some(.LightMode)
+                },
+                .Direct(.Toggle { tag: 1 }),
+            )
+            material.icon_toggle_button(
+                mut v, "tg_filled", .Star, "Bookmark", s.checked_filled,
+                material.IconToggleButtonStyle { variant: .Filled, shape: .Round },
+                .Direct(.Toggle { tag: 2 }),
+            )
+            material.icon_toggle_button(
+                mut v, "tg_tonal", .Favorite, "Like", s.checked_tonal,
+                material.IconToggleButtonStyle { variant: .Tonal, shape: .Square },
+                .Direct(.Toggle { tag: 3 }),
+            )
+            material.icon_toggle_button(
+                mut v, "tg_outlined", .Check, "Pin", s.checked_outlined,
+                material.IconToggleButtonStyle { variant: .Outlined, shape: .Round },
+                .Direct(.Toggle { tag: 4 }),
+            )
+            material.icon_toggle_button(
+                mut v, "tg_dis_std", .Info, "Locked info", true,
+                material.IconToggleButtonStyle { variant: .Standard, disabled: true },
+                .Direct(.Disabled),
+            )
+            material.icon_toggle_button(
+                mut v, "tg_dis_filled", .Star, "Locked star", true,
+                material.IconToggleButtonStyle { variant: .Filled, disabled: true },
+                .Direct(.Disabled),
+            )
+            material.icon_toggle_button(
+                mut v, "tg_dis_out_on", .Check, "Locked out on", true,
+                material.IconToggleButtonStyle { variant: .Outlined, disabled: true },
+                .Direct(.Disabled),
+            )
+            material.icon_toggle_button(
+                mut v, "tg_dis_out_off", .Check, "Locked out off", false,
+                material.IconToggleButtonStyle { variant: .Outlined, disabled: true },
+                .Direct(.Disabled),
+            )
+        }
+        v.row("pressable", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            material.press_icon_button(
+                mut v, "pb_md", .Add, "Create",
+                material.IconButtonStyle { variant: .Filled, size: .Medium, width: .Default, shape: .Round },
+                s.press, wrap_interact, .Click { tag: 30 },
+            )
+            material.press_icon_button(
+                mut v, "pb_std", .Search, "Quick search",
+                material.IconButtonStyle { variant: .Standard, size: .Medium, width: .Wide, shape: .Round },
+                s.press, wrap_interact, .Click { tag: 31 },
+            )
+            material.press_icon_toggle_button(
+                mut v, "pt_filled", .Star, "Expressive star", s.checked_filled,
+                material.IconToggleButtonStyle {
+                    variant: .Filled
+                    size: .Small
+                    width: .Wide
+                    shape: .Round
+                    selected_icon: .Some(.Sparkles)
+                },
+                s.press, wrap_interact, .Toggle { tag: 2 },
+            )
+            material.press_icon_button(
+                mut v, "pb_dis", .Close, "Disabled press",
+                material.IconButtonStyle { variant: .Outlined, size: .Medium, disabled: true },
+                s.press, wrap_interact, .Disabled,
+            )
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_action(mut s: Harness, action: Action) {
+    match action {
+        .Click { tag } => {
+            s.clicks += 1
+            s.last_tag = tag
+        }
+        .Toggle { tag } => {
+            if tag == 1 { s.checked_std = !s.checked_std }
+            if tag == 2 { s.checked_filled = !s.checked_filled }
+            if tag == 3 { s.checked_tonal = !s.checked_tonal }
+            if tag == 4 { s.checked_outlined = !s.checked_outlined }
+        }
+        .Disabled => {
+            s.disabled_hits += 1
+        }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(action) => apply_action(mut s, action)
+        .Interact(pa) => {
+            if s.press.route(move pa) is .Some(action) {
+                apply_action(mut s, action)
+            }
+        }
+    }
+    move cmds
+}
+
+test "M3E icon button 5 sizes x 3 widths metrics, icon sizes, outline widths, and corner radii match spec" {
+    // Heights
+    assert material.IconButtonSize.ExtraSmall.metrics().height == 32.0
+    assert material.IconButtonSize.Small.metrics().height == 40.0
+    assert material.IconButtonSize.Medium.metrics().height == 56.0
+    assert material.IconButtonSize.Large.metrics().height == 96.0
+    assert material.IconButtonSize.ExtraLarge.metrics().height == 136.0
+
+    // Widths (Narrow / Default / Wide per AOSP IconButton{XSmall..XLarge}Tokens)
+    assert material.IconButtonSize.ExtraSmall.width_for(.Narrow) == 28.0
+    assert material.IconButtonSize.ExtraSmall.width_for(.Default) == 32.0
+    assert material.IconButtonSize.ExtraSmall.width_for(.Wide) == 40.0
+
+    assert material.IconButtonSize.Small.width_for(.Narrow) == 32.0
+    assert material.IconButtonSize.Small.width_for(.Default) == 40.0
+    assert material.IconButtonSize.Small.width_for(.Wide) == 52.0
+
+    assert material.IconButtonSize.Medium.width_for(.Narrow) == 48.0
+    assert material.IconButtonSize.Medium.width_for(.Default) == 56.0
+    assert material.IconButtonSize.Medium.width_for(.Wide) == 72.0
+
+    assert material.IconButtonSize.Large.width_for(.Narrow) == 64.0
+    assert material.IconButtonSize.Large.width_for(.Default) == 96.0
+    assert material.IconButtonSize.Large.width_for(.Wide) == 128.0
+
+    assert material.IconButtonSize.ExtraLarge.width_for(.Narrow) == 104.0
+    assert material.IconButtonSize.ExtraLarge.width_for(.Default) == 136.0
+    assert material.IconButtonSize.ExtraLarge.width_for(.Wide) == 184.0
+
+    // Icon sizes & outline widths
+    assert material.IconButtonSize.ExtraSmall.metrics().icon_size == 20.0
+    assert material.IconButtonSize.Small.metrics().icon_size == 24.0
+    assert material.IconButtonSize.Medium.metrics().icon_size == 24.0
+    assert material.IconButtonSize.Large.metrics().icon_size == 32.0
+    assert material.IconButtonSize.ExtraLarge.metrics().icon_size == 40.0
+
+    assert material.IconButtonSize.ExtraSmall.metrics().outline_w == 1.0
+    assert material.IconButtonSize.Small.metrics().outline_w == 1.0
+    assert material.IconButtonSize.Medium.metrics().outline_w == 1.0
+    assert material.IconButtonSize.Large.metrics().outline_w == 2.0
+    assert material.IconButtonSize.ExtraLarge.metrics().outline_w == 3.0
+
+    // Corner radii: Narrow Round clamps cleanly to min(w, h) * 0.5; Square & Pressed use M3E tokens.
+    assert material.IconButtonSize.ExtraSmall.resting_radius(.Narrow, .Round) == 14.0
+    assert material.IconButtonSize.ExtraSmall.resting_radius(.Default, .Round) == 16.0
+    assert material.IconButtonSize.ExtraSmall.resting_radius(.Wide, .Round) == 16.0
+    assert material.IconButtonSize.ExtraSmall.resting_radius(.Default, .Square) == 12.0
+    assert material.IconButtonSize.ExtraSmall.metrics().pressed_radius == 8.0
+
+    assert material.IconButtonSize.Small.resting_radius(.Narrow, .Round) == 16.0
+    assert material.IconButtonSize.Small.resting_radius(.Default, .Round) == 20.0
+    assert material.IconButtonSize.Small.resting_radius(.Wide, .Round) == 20.0
+    assert material.IconButtonSize.Small.resting_radius(.Default, .Square) == 12.0
+    assert material.IconButtonSize.Small.metrics().pressed_radius == 8.0
+
+    assert material.IconButtonSize.Medium.resting_radius(.Narrow, .Round) == 24.0
+    assert material.IconButtonSize.Medium.resting_radius(.Default, .Round) == 28.0
+    assert material.IconButtonSize.Medium.resting_radius(.Default, .Square) == 16.0
+    assert material.IconButtonSize.Medium.metrics().pressed_radius == 12.0
+
+    assert material.IconButtonSize.Large.resting_radius(.Narrow, .Round) == 32.0
+    assert material.IconButtonSize.Large.resting_radius(.Default, .Round) == 48.0
+    assert material.IconButtonSize.Large.resting_radius(.Default, .Square) == 28.0
+    assert material.IconButtonSize.Large.metrics().pressed_radius == 16.0
+
+    assert material.IconButtonSize.ExtraLarge.resting_radius(.Narrow, .Round) == 52.0
+    assert material.IconButtonSize.ExtraLarge.resting_radius(.Default, .Round) == 68.0
+    assert material.IconButtonSize.ExtraLarge.resting_radius(.Default, .Square) == 28.0
+    assert material.IconButtonSize.ExtraLarge.metrics().pressed_radius == 16.0
+
+    // Toggle morphs Round <-> Square when checked (respecting Narrow Round radius).
+    assert material.IconButtonSize.Small.toggle_radius(.Default, .Round, false) == 20.0
+    assert material.IconButtonSize.Small.toggle_radius(.Default, .Round, true) == 12.0
+    assert material.IconButtonSize.Small.toggle_radius(.Narrow, .Square, false) == 12.0
+    assert material.IconButtonSize.Small.toggle_radius(.Narrow, .Square, true) == 16.0
+}
+
+test "all 4 variants, 5 sizes x 3 widths lay out cleanly with exact tokens and zero lint findings in dark and light" {
+    let polarities = [true, false]
+    for dark in polarities {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(1024, 1200.0, 560.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 1200.0, 560.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0
+
+        let root = ui.key("root")
+        let sw = root.child("sizes_widths")
+        let lx = root.child("large_xl")
+
+        // XS (32pt) & Small (40pt) wrap in >= 48x48 hit target while preserving exact visual pill dims.
+        let .Some(xs_n_hit) = rect_of(w.slab.shown, sw.child("xs_n")) else { assert false; return }
+        let .Some(xs_n_pill) = rect_of(w.slab.shown, sw.child("xs_n").child("pill")) else { assert false; return }
+        let .Some(xs_d_pill) = rect_of(w.slab.shown, sw.child("xs_d").child("pill")) else { assert false; return }
+        let .Some(xs_w_pill) = rect_of(w.slab.shown, sw.child("xs_w").child("pill")) else { assert false; return }
+        assert xs_n_hit.w == 48.0 && xs_n_hit.h == 48.0
+        assert xs_n_pill.w == 28.0 && xs_n_pill.h == 32.0
+        assert xs_d_pill.w == 32.0 && xs_d_pill.h == 32.0
+        assert xs_w_pill.w == 40.0 && xs_w_pill.h == 32.0
+
+        let .Some(sm_n_hit) = rect_of(w.slab.shown, sw.child("sm_n")) else { assert false; return }
+        let .Some(sm_n_pill) = rect_of(w.slab.shown, sw.child("sm_n").child("pill")) else { assert false; return }
+        let .Some(sm_d_pill) = rect_of(w.slab.shown, sw.child("sm_d").child("pill")) else { assert false; return }
+        let .Some(sm_w_hit) = rect_of(w.slab.shown, sw.child("sm_w")) else { assert false; return }
+        let .Some(sm_w_pill) = rect_of(w.slab.shown, sw.child("sm_w").child("pill")) else { assert false; return }
+        assert sm_n_hit.w == 48.0 && sm_n_hit.h == 48.0
+        assert sm_n_pill.w == 32.0 && sm_n_pill.h == 40.0
+        assert sm_d_pill.w == 40.0 && sm_d_pill.h == 40.0
+        assert sm_w_hit.w == 52.0 && sm_w_hit.h == 48.0
+        assert sm_w_pill.w == 52.0 && sm_w_pill.h == 40.0
+
+        // Medium, Large, and ExtraLarge already satisfy >= 48x48 and emit direct containers without wrappers.
+        let .Some(md_n) = rect_of(w.slab.shown, sw.child("md_n")) else { assert false; return }
+        let .Some(md_d) = rect_of(w.slab.shown, sw.child("md_d")) else { assert false; return }
+        let .Some(md_w) = rect_of(w.slab.shown, sw.child("md_w")) else { assert false; return }
+        assert w.slab.shown.find(sw.child("md_n").child("pill")) is .None
+        assert md_n.w == 48.0 && md_n.h == 56.0
+        assert md_d.w == 56.0 && md_d.h == 56.0
+        assert md_w.w == 72.0 && md_w.h == 56.0
+
+        let .Some(lg_n) = rect_of(w.slab.shown, lx.child("lg_n")) else { assert false; return }
+        let .Some(lg_d) = rect_of(w.slab.shown, lx.child("lg_d")) else { assert false; return }
+        let .Some(lg_w) = rect_of(w.slab.shown, lx.child("lg_w")) else { assert false; return }
+        let .Some(xl_n) = rect_of(w.slab.shown, lx.child("xl_n")) else { assert false; return }
+        let .Some(xl_d) = rect_of(w.slab.shown, lx.child("xl_d")) else { assert false; return }
+        let .Some(xl_w) = rect_of(w.slab.shown, lx.child("xl_w")) else { assert false; return }
+        assert lg_n.w == 64.0 && lg_n.h == 96.0
+        assert lg_d.w == 96.0 && lg_d.h == 96.0
+        assert lg_w.w == 128.0 && lg_w.h == 96.0
+        assert xl_n.w == 104.0 && xl_n.h == 136.0
+        assert xl_d.w == 136.0 && xl_d.h == 136.0
+        assert xl_w.w == 184.0 && xl_w.h == 136.0
+
+        // Outline widths scale 1 / 2 / 3 pt across Medium / Large / ExtraLarge.
+        let .Some(md_ix) = w.slab.shown.find(sw.child("md_d")) else { assert false; return }
+        let .Some(lg_ix) = w.slab.shown.find(lx.child("lg_d")) else { assert false; return }
+        let .Some(xl_ix) = w.slab.shown.find(lx.child("xl_d")) else { assert false; return }
+        assert w.slab.shown.style[md_ix].border_w == 1.0
+        assert w.slab.shown.style[lg_ix].border_w == 2.0
+        assert w.slab.shown.style[xl_ix].border_w == 3.0
+
+        // Verify exact color tokens and accessibility labels on all 4 variants.
+        let scheme = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let variants = root.child("variants")
+        let .Some(si) = w.slab.shown.find(variants.child("std").child("pill")) else { assert false; return }
+        let .Some(fi) = w.slab.shown.find(variants.child("filled").child("pill")) else { assert false; return }
+        let .Some(ti) = w.slab.shown.find(variants.child("tonal").child("pill")) else { assert false; return }
+        let .Some(oi) = w.slab.shown.find(variants.child("outlined").child("pill")) else { assert false; return }
+
+        assert w.slab.shown.style[si].bg == .Some(ui.Color.clear())
+        assert w.slab.shown.style[si].color == .Some(scheme.on_surface_variant)
+        assert w.slab.shown.style[si].border_w == 0.0
+        assert w.slab.shown.style[si].hover_bg is .Some(_)
+        assert w.slab.shown.style[si].transition is .Inherit
+        assert w.slab.shown.style[si].inherit_hover
+
+        assert w.slab.shown.style[fi].bg == .Some(scheme.primary)
+        assert w.slab.shown.style[fi].color == .Some(scheme.on_primary)
+
+        assert w.slab.shown.style[ti].bg == .Some(scheme.secondary_container)
+        assert w.slab.shown.style[ti].color == .Some(scheme.on_secondary_container)
+
+        assert w.slab.shown.style[oi].bg == .Some(ui.Color.clear())
+        assert w.slab.shown.style[oi].color == .Some(scheme.on_surface_variant)
+        assert w.slab.shown.style[oi].border == .Some(scheme.outline_variant)
+        assert w.slab.shown.style[oi].border_w == 1.0
+
+        assert w.a11y.speak(variants.child("std")) == "Settings, button"
+        assert w.a11y.speak(variants.child("filled")) == "Add item, button"
+        assert w.a11y.speak(variants.child("tonal")) == "Favorite, button"
+        assert w.a11y.speak(variants.child("outlined")) == "Search, button"
+        assert w.slab.v.decl.strokes.len() > 0u64
+    }
+}
+
+test "icon toggle buttons check/uncheck tokens, morph Round<->Square via spring, expose aria-pressed, and handle disabled" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(1024, 1200.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let root = ui.key("root")
+    let toggles = root.child("toggles")
+    let tg_std = toggles.child("tg_std")
+    let tg_filled = toggles.child("tg_filled")
+    let tg_tonal = toggles.child("tg_tonal")
+    let tg_outlined = toggles.child("tg_outlined")
+
+    // Initial unchecked tokens:
+    // - Standard unchecked: clear bg, on_surface_variant fg, Round (20)
+    // - Filled unchecked: surface_container (Level2) bg, on_surface_variant fg, Round (20)
+    // - Tonal checked (starts true, Square -> Round 20): secondary bg, on_secondary fg
+    // - Outlined unchecked: clear bg, outline_variant border 1pt, on_surface_variant fg
+    let .Some(std0) = w.slab.shown.find(tg_std.child("pill")) else { assert false; return }
+    let .Some(fil0) = w.slab.shown.find(tg_filled.child("pill")) else { assert false; return }
+    let .Some(ton0) = w.slab.shown.find(tg_tonal.child("pill")) else { assert false; return }
+    let .Some(out0) = w.slab.shown.find(tg_outlined.child("pill")) else { assert false; return }
+
+    assert w.slab.shown.style[std0].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[std0].color == .Some(scheme.on_surface_variant)
+    assert w.slab.shown.style[std0].radius == 20.0
+
+    assert w.slab.shown.style[fil0].bg == .Some(material.surface.surface_at(scheme, .Level2))
+    assert w.slab.shown.style[fil0].color == .Some(scheme.on_surface_variant)
+    assert w.slab.shown.style[fil0].radius == 20.0
+
+    assert w.slab.shown.style[ton0].bg == .Some(scheme.secondary)
+    assert w.slab.shown.style[ton0].color == .Some(scheme.on_secondary)
+    assert w.slab.shown.style[ton0].radius == 20.0
+
+    assert w.slab.shown.style[out0].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[out0].border == .Some(scheme.outline_variant)
+    assert w.slab.shown.style[out0].border_w == 1.0
+
+    let .Some(sem_f0) = w.a11y.node(tg_filled) else { assert false; return }
+    assert sem_f0.role is .Button
+    assert (sem_f0.flags & ui.SELECTABLE) != 0u8 && (sem_f0.flags & ui.SELECTED) == 0u8
+
+    // Toggle all 4 via keyboard/a11y Activate.
+    // Also verify `selected_icon` (.DarkMode -> .LightMode on `tg_std`) changes emitted strokes.
+    let strokes_before_toggle = w.slab.v.decl.strokes.len()
+    w.input_with(mut s, .Activate { id: tg_std }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: tg_filled }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: tg_tonal }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: tg_outlined }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    assert s.checked_std && s.checked_filled && !s.checked_tonal && s.checked_outlined
+    assert w.slab.v.decl.strokes.len() > strokes_before_toggle
+
+    let .Some(sem_f1) = w.a11y.node(tg_filled) else { assert false; return }
+    assert sem_f1.role is .Button
+    assert (sem_f1.flags & ui.SELECTABLE) != 0u8 && (sem_f1.flags & ui.SELECTED) != 0u8
+
+    // Mid-flight after 32ms: radius is actively springing from 20 -> 12.
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(fil_mid) = w.slab.shown.find(tg_filled.child("pill")) else { assert false; return }
+    assert w.slab.shown.style[fil_mid].radius < 20.0
+
+    // Settled after 800ms: Round->Square (12pt) and Square(checked=false)->Square (12pt) settle cleanly.
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(std1) = w.slab.shown.find(tg_std.child("pill")) else { assert false; return }
+    let .Some(fil1) = w.slab.shown.find(tg_filled.child("pill")) else { assert false; return }
+    let .Some(ton1) = w.slab.shown.find(tg_tonal.child("pill")) else { assert false; return }
+    let .Some(out1) = w.slab.shown.find(tg_outlined.child("pill")) else { assert false; return }
+
+    assert w.slab.shown.style[std1].color == .Some(scheme.primary)
+    assert std.f32.abs(w.slab.shown.style[std1].radius - 12.0) < 0.05
+
+    assert w.slab.shown.style[fil1].bg == .Some(scheme.primary)
+    assert w.slab.shown.style[fil1].color == .Some(scheme.on_primary)
+    assert std.f32.abs(w.slab.shown.style[fil1].radius - 12.0) < 0.05
+
+    assert w.slab.shown.style[ton1].bg == .Some(scheme.secondary_container)
+    assert w.slab.shown.style[ton1].color == .Some(scheme.on_secondary_container)
+    assert std.f32.abs(w.slab.shown.style[ton1].radius - 12.0) < 0.05
+
+    assert w.slab.shown.style[out1].bg == .Some(scheme.inverse_surface)
+    assert w.slab.shown.style[out1].color == .Some(scheme.inverse_on_surface)
+    assert w.slab.shown.style[out1].border_w == 0.0
+    assert std.f32.abs(w.slab.shown.style[out1].radius - 12.0) < 0.05
+
+    // Disabled standard & toggle icon buttons preserve Role.Button, drop clicks/Activate, and apply tokens.
+    let dis_filled = root.child("variants").child("dis_filled")
+    let dis_std = root.child("variants").child("dis_std")
+    let dis_out = root.child("variants").child("dis_outlined")
+    let tg_dis_std = toggles.child("tg_dis_std")
+    let tg_dis_filled = toggles.child("tg_dis_filled")
+    let tg_dis_out_on = toggles.child("tg_dis_out_on")
+    let tg_dis_out_off = toggles.child("tg_dis_out_off")
+    let pb_dis = root.child("pressable").child("pb_dis")
+
+    let .Some(dis_r) = rect_of(w.slab.shown, dis_filled) else { assert false; return }
+    w.input_with(mut s, .Down { x: dis_r.x + dis_r.w * 0.5, y: dis_r.y + dis_r.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: dis_r.x + dis_r.w * 0.5, y: dis_r.y + dis_r.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: dis_filled }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: tg_dis_filled }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: pb_dis }, draw_harness, on_harness)
+    assert s.disabled_hits == 0
+
+    let .Some(dis_sem) = w.a11y.node(dis_filled) else { assert false; return }
+    assert dis_sem.role is .Button && (dis_sem.flags & ui.DISABLED) != 0u8
+    let .Some(tdis_sem) = w.a11y.node(tg_dis_filled) else { assert false; return }
+    assert tdis_sem.role is .Button
+    assert (tdis_sem.flags & ui.DISABLED) != 0u8
+    assert (tdis_sem.flags & ui.SELECTABLE) != 0u8 && (tdis_sem.flags & ui.SELECTED) != 0u8
+
+    let dis_bg = material.surface.disabled_container(scheme)
+    let dis_fg = material.surface.disabled_content(scheme)
+    let .Some(ds_ix) = w.slab.shown.find(dis_std.child("pill")) else { assert false; return }
+    let .Some(do_ix) = w.slab.shown.find(dis_out.child("pill")) else { assert false; return }
+    let .Some(tds_ix) = w.slab.shown.find(tg_dis_std.child("pill")) else { assert false; return }
+    let .Some(on_ix) = w.slab.shown.find(tg_dis_out_on.child("pill")) else { assert false; return }
+    let .Some(off_ix) = w.slab.shown.find(tg_dis_out_off.child("pill")) else { assert false; return }
+
+    assert w.slab.shown.style[ds_ix].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[ds_ix].color == .Some(dis_fg)
+    assert w.slab.shown.style[do_ix].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[do_ix].border == .Some(dis_bg)
+    assert w.slab.shown.style[tds_ix].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[on_ix].bg == .Some(dis_bg)
+    assert w.slab.shown.style[on_ix].border_w == 0.0
+    assert w.slab.shown.style[off_ix].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[off_ix].border == .Some(dis_bg)
+    assert w.slab.shown.style[off_ix].border_w == 1.0
+}
+
+test "press_icon_button morphs radius, clips circular ripple, suppresses hover during fade-out, and auto-releases" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(1024, 1200.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let pb_id = ui.key("root").child("pressable").child("pb_md")
+    let ripple_id = pb_id.child("ripple_wrap").child("ripple")
+    let .Some(pb_ix0) = w.slab.shown.find(pb_id) else { assert false; return }
+    let pb_r = w.slab.shown.presented[pb_ix0]
+    assert pb_r.w == 56.0 && pb_r.h == 56.0
+    assert w.slab.shown.style[pb_ix0].radius == 28.0
+    assert w.slab.shown.style[pb_ix0].transition is .Inherit
+    assert w.slab.shown.style[pb_ix0].clip_children
+    assert w.slab.shown.find(ripple_id) is .None
+
+    // Pointer down morphs Medium Round (28) -> Pressed Medium (12) and starts clipped circular ripple.
+    let cx = pb_r.x + pb_r.w * 0.5
+    let cy = pb_r.y + pb_r.h * 0.5
+    w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+    assert s.press.is_pressed(pb_id)
+    assert s.press.has_ripple(pb_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(pb_down) = w.slab.shown.find(pb_id) else { assert false; return }
+    assert w.slab.shown.style[pb_down].hover_bg == .Some(scheme.primary)
+    assert w.slab.shown.style[pb_down].pressed_bg == .Some(scheme.primary)
+
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(pb_mid) = w.slab.shown.find(pb_id) else { assert false; return }
+    assert w.slab.shown.style[pb_mid].radius < 28.0
+    let .Some(rip_ix) = w.slab.shown.find(ripple_id) else { assert false; return }
+    assert w.slab.shown.style[rip_ix].corners == ui.CornerShape.Circle
+    assert w.slab.shown.style[rip_ix].scale > 1.0
+
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(pb_ix1) = w.slab.shown.find(pb_id) else { assert false; return }
+    assert std.f32.abs(w.slab.shown.style[pb_ix1].radius - 12.0) < 0.05
+
+    // Pointer up OUTSIDE button cancels press without activating.
+    w.input_with(mut s, .Up { x: pb_r.x + pb_r.w + 40.0, y: cy }, draw_harness, on_harness)
+    assert !s.press.is_pressed(pb_id)
+    assert s.clicks == 0
+
+    // Pointer down + up INSIDE activates and auto-releases via Press.route.
+    w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+    assert s.press.is_pressed(pb_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 700_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Up { x: cx, y: cy }, draw_harness, on_harness)
+    assert !s.press.is_pressed(pb_id)
+    assert s.clicks == 1 && s.last_tag == 30
+
+    // Single-state-layer invariant: hover stays suppressed to base bg throughout post-release
+    // ripple fade-out, then restores HOVER_ALPHA once fade-out completes.
+    w.input_with(mut s, .Tick { now_ns: 732_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(pb_fade) = w.slab.shown.find(pb_id) else { assert false; return }
+    assert w.slab.shown.style[pb_fade].hover_bg == .Some(scheme.primary)
+    assert w.slab.shown.find(ripple_id) is .Some(_)
+
+    w.input_with(mut s, .Tick { now_ns: 2_200_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(pb_rest) = w.slab.shown.find(pb_id) else { assert false; return }
+    let expected_hover = material.surface.state_layer(scheme.primary, scheme.on_primary, material.surface.HOVER_ALPHA)
+    assert w.slab.shown.style[pb_rest].hover_bg == .Some(expected_hover)
+    assert w.slab.shown.find(ripple_id) is .None
+
+    // Transparent Standard press_icon_button also suppresses hover to clear during fade-out.
+    let std_id = ui.key("root").child("pressable").child("pb_std")
+    let .Some(std_r) = rect_of(w.slab.shown, std_id) else { assert false; return }
+    assert std_r.w == 72.0 && std_r.h == 56.0
+    w.input_with(mut s, .Down { x: std_r.x + std_r.w * 0.5, y: std_r.y + std_r.h * 0.5 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(std_down) = w.slab.shown.find(std_id) else { assert false; return }
+    assert w.slab.shown.style[std_down].hover_bg == .Some(ui.Color.clear())
+    w.input_with(mut s, .Up { x: std_r.x + std_r.w * 0.5, y: std_r.y + std_r.h * 0.5 }, draw_harness, on_harness)
+    assert s.clicks == 2 && s.last_tag == 31
+
+    // Pressable toggle icon button activates via keyboard & switches checked state.
+    let pt_id = ui.key("root").child("pressable").child("pt_filled")
+    w.input_with(mut s, .Activate { id: pt_id }, draw_harness, on_harness)
+    assert s.checked_filled
+}
+
+priv fn draw_custom_shapes(s: Harness, mut v: ui.View<Msg>) {
+    let custom_shapes = material.shape.Shapes {
+        small: material.shape.Shape.rounded(4.0)
+        medium: material.shape.Shape.rounded(6.0)
+        ..material.shape.Shapes.baseline()
+    }
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let mo = material.motion.MotionScheme.expressive()
+    let ty = material.typography.Typography.baseline()
+    provide { material.Theme.Custom(scheme, mo, custom_shapes, ty) } {
+        v.row("custom", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            material.press_icon_button(
+                mut v, "sq", .Tune, "Square tune",
+                material.IconButtonStyle { variant: .Filled, size: .Small, shape: .Square },
+                s.press, wrap_interact, .Click { tag: 1 },
+            )
+        }
+    }
+}
+
+test "icon buttons resolve resting and pressed corner radii via Theme.shapes()" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(128, 240.0, 120.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_shapes)
+
+    let sq_id = ui.key("custom").child("sq")
+    let sq_pill = sq_id.child("pill")
+    let .Some(ix0) = w.slab.shown.find(sq_pill) else { assert false; return }
+    assert w.slab.shown.style[ix0].radius == 6.0
+
+    let .Some(r) = rect_of(w.slab.shown, sq_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw_custom_shapes, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_shapes)
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_custom_shapes, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_shapes)
+    let .Some(ix1) = w.slab.shown.find(sq_pill) else { assert false; return }
+    assert std.f32.abs(w.slab.shown.style[ix1].radius - 4.0) < 0.05
+}
+
+priv fn draw_touch_and_rtl(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+        v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+            v.row("dense", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                material.press_icon_button(
+                    mut v, "xs_narrow_touch", .Add, "XS narrow",
+                    material.IconButtonStyle { variant: .Filled, size: .ExtraSmall, width: .Narrow },
+                    s.press, wrap_interact, .Click { tag: 50 },
+                )
+                material.icon_button(
+                    mut v, "xs_optout", .Add, "XS dense",
+                    material.IconButtonStyle {
+                        variant: .Tonal
+                        size: .ExtraSmall
+                        width: .Narrow
+                        min_touch_target: false
+                    },
+                    .Direct(.Click { tag: 51 }),
+                )
+                material.icon_toggle_button(
+                    mut v, "sm_optout", .Star, "SM dense", true,
+                    material.IconToggleButtonStyle {
+                        variant: .Outlined
+                        size: .Small
+                        width: .Default
+                        min_touch_target: false
+                    },
+                    .Direct(.Toggle { tag: 1 }),
+                )
+            }
+            v.row("ltr_dir", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                material.icon_button(
+                    mut v, "back_ltr", .ArrowBack, "Back LTR",
+                    material.IconButtonStyle { variant: .Standard, size: .Medium },
+                    .Direct(.Click { tag: 60 }),
+                )
+            }
+            let rtl_st = v.style(ui.Style { direction: .RightToLeft })
+            v.row("rtl_dir", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: rtl_st }) { mut v =>
+                material.press_icon_button(
+                    mut v, "back_rtl", .ArrowBack, "Back RTL",
+                    material.IconButtonStyle { variant: .Tonal, size: .Medium, width: .Wide },
+                    s.press, wrap_interact, .Click { tag: 61 },
+                )
+            }
+        }
+    }
+}
+
+priv fn draw_single_icon(rtl: bool, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let st = v.style(ui.Style { direction: if rtl { .RightToLeft } else { .LeftToRight } })
+        v.row("box", ui.Box { h: .Hug, style: st }) { mut v =>
+            material.icon_button(
+                mut v, "arrow", .ArrowBack, "Back",
+                material.IconButtonStyle { variant: .Standard, size: .Medium },
+                .Direct(.Click { tag: 1 }),
+            )
+        }
+    }
+}
+
+test "min_touch_target activates from outer 48x48 margin, supports opt-out, and RTL mirrors directional icons without mirroring ripple" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 480.0, 260.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_touch_and_rtl)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 260.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    let root = ui.key("root")
+    let dense = root.child("dense")
+    let xs_hit_id = dense.child("xs_narrow_touch")
+    let .Some(xs_hit) = rect_of(w.slab.shown, xs_hit_id) else { assert false; return }
+    let .Some(xs_pill) = rect_of(w.slab.shown, xs_hit_id.child("pill")) else { assert false; return }
+    assert xs_hit.w == 48.0 && xs_hit.h == 48.0
+    assert xs_pill.w == 28.0 && xs_pill.h == 32.0
+
+    // Clicking inside the outer top-left margin (outside the 28x32 visual pill) activates & ripples cleanly.
+    w.input_with(mut s, .Down { x: xs_hit.x + 2.0, y: xs_hit.y + 2.0 }, draw_touch_and_rtl, on_harness)
+    assert s.press.is_pressed(xs_hit_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_touch_and_rtl)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_touch_and_rtl, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_touch_and_rtl)
+    let ripple_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 260.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert ripple_findings.len() == 0
+    w.input_with(mut s, .Up { x: xs_hit.x + 2.0, y: xs_hit.y + 2.0 }, draw_touch_and_rtl, on_harness)
+    assert s.clicks == 1 && s.last_tag == 50
+
+    // min_touch_target: false keeps exact 28x32 and 40x40 bounds with no wrapper node.
+    let .Some(opt_xs) = rect_of(w.slab.shown, dense.child("xs_optout")) else { assert false; return }
+    let .Some(opt_sm) = rect_of(w.slab.shown, dense.child("sm_optout")) else { assert false; return }
+    assert opt_xs.w == 28.0 && opt_xs.h == 32.0
+    assert opt_sm.w == 40.0 && opt_sm.h == 40.0
+    assert w.slab.shown.find(dense.child("xs_optout").child("pill")) is .None
+
+    // RTL directional ArrowBack mirrors strokes horizontally compared to LTR.
+    let w_ltr = ui.Scene.open<Msg>(64, 120.0, 120.0)
+    let w_rtl = ui.Scene.open<Msg>(64, 120.0, 120.0)
+    let _ = w_ltr.step_with(false, mut sh, ui.OutlineText {}, draw_single_icon)
+    let _ = w_rtl.step_with(true, mut sh, ui.OutlineText {}, draw_single_icon)
+    assert w_ltr.slab.v.decl.strokes.len() == w_rtl.slab.v.decl.strokes.len()
+    assert w_ltr.slab.v.decl.strokes.len() > 0u64
+    let c_ltr = std.simd.f32x4.to_array(w_ltr.slab.v.decl.strokes[0u64].ctrl)
+    let e_ltr = std.simd.f32x4.to_array(w_ltr.slab.v.decl.strokes[0u64].end_w)
+    let c_rtl = std.simd.f32x4.to_array(w_rtl.slab.v.decl.strokes[0u64].ctrl)
+    let e_rtl = std.simd.f32x4.to_array(w_rtl.slab.v.decl.strokes[0u64].end_w)
+    // ArrowBack first stroke goes from grid x=19.5 to x=5.0 in LTR, mirrored to x=4.5 to x=19.0 in RTL.
+    assert std.f32.abs((c_ltr[0u64] + c_rtl[0u64]) - 24.0) < 0.05
+    assert std.f32.abs((e_ltr[0u64] + e_rtl[0u64]) - 24.0) < 0.05
+
+    // Under RTL, pressing near the physical left edge centers the ripple on the physical left side.
+    let rtl_btn_id = root.child("rtl_dir").child("back_rtl")
+    let .Some(rtl_r) = rect_of(w.slab.shown, rtl_btn_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: rtl_r.x + 8.0, y: rtl_r.y + rtl_r.h * 0.5 }, draw_touch_and_rtl, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_touch_and_rtl)
+    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_touch_and_rtl, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_touch_and_rtl)
+    let .Some(rip_r) = rect_of(w.slab.shown, rtl_btn_id.child("ripple_wrap").child("ripple")) else { assert false; return }
+    let rip_cx = rip_r.x + rip_r.w * 0.5
+    assert rip_cx < rtl_r.x + rtl_r.w * 0.45
+}
+
+test "warm-frame icon button draw allocates zero heap memory" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(1024, 1200.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}

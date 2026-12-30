@@ -1,0 +1,1168 @@
+/// Material 3 Expressive (M3E) Loading Indicator (Morphing Polygon & Contained) and
+/// Progress Indicators (Linear, Circular, & Expressive Wavy).
+///
+/// Built strictly on `pkg/ui`'s portable primitive set (`View.tri`, `View.canvas_static`,
+/// `ui.canvas.Ctx`, and `ui.Style` with `transition: .Inherit`) so every indicator renders
+/// crisply across Wasm (WebGPU + Canvas 2D), macOS, Linux, Windows, iOS, and Android with
+/// zero dropped canvas strokes and zero warm-frame heap allocations.
+namespace material
+
+// ---------------------------------------------------------------------------
+// M3E Design Tokens & Constants
+// ---------------------------------------------------------------------------
+
+/// Default outer container size (pt) for M3E `loading_indicator` and `contained_loading_indicator`.
+pub const LOADING_INDICATOR_CONTAINER_SIZE: f32 = 48.0
+/// Default active morphing polygon size (pt) inside the 48×48 pt container (`38 / 48` scale).
+pub const LOADING_INDICATOR_ACTIVE_SIZE: f32 = 38.0
+/// Duration (ms) per polygon-to-polygon morph step in the 7-shape M3E cycle (Compose `MorphIntervalMillis`).
+pub const LOADING_MORPH_MS: u64 = 650u64
+/// Duration (ms) of one full 360° global rotation (Compose `GlobalRotationDurationMillis`).
+pub const LOADING_ROTATION_MS: u64 = 4666u64
+/// Number of shapes in the canonical M3E `LoadingIndicator` morph cycle.
+pub const LOADING_SHAPE_COUNT: u64 = 7u64
+
+/// Canonical M3E 7-shape `LoadingIndicator` cycle (`LoadingIndicatorDefaults.IndeterminateIndicatorPolygons`).
+pub const LOADING_SHAPES: [material.shape.Preset; 7] = [
+    .SoftBurst,
+    .Cookie9,
+    .Pentagon,
+    .Pill,
+    .Sunny,
+    .Cookie4,
+    .Oval,
+]
+
+/// Default width (pt) for linear progress indicators (Compose `LinearIndicatorWidth`).
+pub const LINEAR_PROGRESS_WIDTH: f32 = 240.0
+/// Default flat linear progress track thickness (pt).
+pub const LINEAR_TRACK_HEIGHT: f32 = 4.0
+/// Thick expressive linear progress track thickness (pt).
+pub const LINEAR_TRACK_HEIGHT_THICK: f32 = 8.0
+/// Visual gap (pt) between the active bar and inactive track on linear progress indicators.
+pub const LINEAR_TRACK_GAP: f32 = 4.0
+/// Stop indicator dot diameter (pt) at the trailing end of determinate linear progress tracks.
+pub const LINEAR_STOP_SIZE: f32 = 4.0
+/// Default M3E determinate linear wavy wavelength (pt).
+pub const LINEAR_WAVY_WAVELENGTH: f32 = 40.0
+/// Default M3E indeterminate linear wavy wavelength (pt).
+pub const LINEAR_WAVY_INDETERMINATE_WAVELENGTH: f32 = 20.0
+/// Default M3E linear wavy peak amplitude (pt) (`4 + 2*3 = 10` pt standard container height).
+pub const LINEAR_WAVY_AMPLITUDE: f32 = 3.0
+/// Standard linear wavy container height (pt) (`4` pt stroke + `2 * 3` pt wave amplitude).
+pub const LINEAR_WAVY_HEIGHT: f32 = 10.0
+/// Thick linear wavy container height (pt) (`8` pt stroke + `2 * 3` pt wave amplitude).
+pub const LINEAR_WAVY_HEIGHT_THICK: f32 = 14.0
+
+/// Default diameter (pt) for flat M3E circular progress indicators (`40 × 40` pt).
+pub const CIRCULAR_PROGRESS_SIZE: f32 = 40.0
+/// Default diameter (pt) for expressive wavy M3E circular progress indicators (`48 × 48` pt).
+pub const CIRCULAR_WAVY_SIZE: f32 = 48.0
+/// Default stroke thickness (pt) for circular progress indicators.
+pub const CIRCULAR_STROKE_WIDTH: f32 = 4.0
+/// Thick expressive stroke thickness (pt) for circular progress indicators.
+pub const CIRCULAR_STROKE_WIDTH_THICK: f32 = 8.0
+/// Visual gap (pt) between active arc and track arc on circular progress indicators.
+pub const CIRCULAR_TRACK_GAP: f32 = 4.0
+/// Default M3E circular wavy wavelength (pt).
+pub const CIRCULAR_WAVY_WAVELENGTH: f32 = 15.0
+/// Default M3E circular wavy radial peak amplitude (pt).
+pub const CIRCULAR_WAVY_AMPLITUDE: f32 = 1.6
+
+priv const HALF_PI: f32 = 1.5707964
+priv const TAU: f32 = 6.2831853
+priv const RING_CAP: u64 = 512u64
+/// Hard cap on wavy Bézier segments per indicator, leaving ample headroom below `ui.canvas.CTX_STROKES` (256).
+priv const MAX_WAVE_SEGS: u64 = 160u64
+
+// Expressive spring constants for LoadingIndicator morphs (Compose: zeta = 0.6, stiffness = 200).
+priv const LOADING_SPRING_ZETA: f32 = 0.6
+priv const LOADING_SPRING_OMEGA: f32 = 14.142136
+priv const LOADING_SPRING_WD: f32 = 11.313708
+priv const LOADING_SPRING_RATIO: f32 = 0.75
+priv const LOADING_SPRING_STEP_SEC: f32 = 0.65
+// 1.0 / (1.0 - exp(-0.6 * 14.142136 * 0.65) * (cos(wd * 0.65) + 0.75 * sin(wd * 0.65)))
+priv const LOADING_SPRING_NORM: f32 = 1.004599
+
+// ---------------------------------------------------------------------------
+// Pure Math & Geometry Helpers (Zero Heap Allocs)
+// ---------------------------------------------------------------------------
+
+/// Clamps `value` to `[0.0, 1.0]`. Maps `NaN` and negative values to `0.0`, and values `>= 1.0` to `1.0`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_progress(value: f32) -> f32 {
+    if !std.f32.is_finite(value) || !(value > 0.0) {
+        0.0
+    } else if value >= 1.0 {
+        1.0
+    } else {
+        value
+    }
+}
+
+/// Wraps any finite `phase` into `[0.0, 1.0)`. Non-finite inputs return `0.0`.
+@budget(max_heap_allocs: 0)
+priv fn wrap_unit(phase: f32) -> f32 {
+    if !std.f32.is_finite(phase) { return 0.0 }
+    let m = phase - std.f32.floor(phase)
+    if m >= 1.0 || m < 0.0 { 0.0 } else { m }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_pos_or(v: f32, fallback: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { fallback } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn smoothstep01(t: f32) -> f32 {
+    let u = clamp_progress(t)
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// M3E wavy progress amplitude envelope (`0.0..=1.0`) for determinate `progress`.
+///
+/// Smoothly ramps from `0.0` to `1.0` over `0%..10%`, holds `1.0` across `10%..95%`,
+/// and smoothly flattens from `1.0` back to `0.0` over `95%..100%` per M3E guidelines.
+/// Non-finite, `<= 0.0`, and `>= 1.0` inputs return `0.0`.
+@budget(max_heap_allocs: 0)
+pub fn wavy_amplitude_scale(progress: f32) -> f32 {
+    if !std.f32.is_finite(progress) { return 0.0 }
+    let p = clamp_progress(progress)
+    if p <= 0.0 || p >= 1.0 {
+        0.0
+    } else if p < 0.10 {
+        smoothstep01(p / 0.10)
+    } else if p > 0.95 {
+        smoothstep01((1.0 - p) / 0.05)
+    } else {
+        1.0
+    }
+}
+
+/// Analytical unit-mass underdamped spring response (`zeta = 0.6`, `stiffness = 200`)
+/// normalized over `[0.0, 1.0]` so `f(0) == 0`, `f(1) == 1`, with ~9.5% expressive overshoot.
+@budget(max_heap_allocs: 0)
+priv fn loading_spring_ease(frac: f32) -> f32 {
+    let u = clamp_progress(frac)
+    if u <= 0.0 { return 0.0 }
+    if u >= 1.0 { return 1.0 }
+    let t = u * LOADING_SPRING_STEP_SEC
+    let decay = std.f32.exp(-LOADING_SPRING_ZETA * LOADING_SPRING_OMEGA * t)
+    let (s, c) = std.f32.sin_cos(LOADING_SPRING_WD * t)
+    let raw = 1.0 - decay * (c + LOADING_SPRING_RATIO * s)
+    raw * LOADING_SPRING_NORM
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ease_in_out_cubic(t: f32) -> f32 {
+    let u = clamp_progress(t)
+    if u < 0.5 {
+        4.0 * u * u * u
+    } else {
+        let k = -2.0 * u + 2.0
+        1.0 - (k * k * k) * 0.5
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - clamp_progress(t)
+    1.0 - inv * inv * inv
+}
+
+/// Computes the two normalized `[start, end]` active spans in `[0.0, 1.0]` for M3
+/// indeterminate linear progress at cycle `phase` (1800 ms canonical two-bar sweep).
+@budget(max_heap_allocs: 0)
+pub fn linear_indeterminate_spans(phase: f32) -> ((f32, f32), (f32, f32)) {
+    let p = wrap_unit(phase)
+    // Primary bar: head 0.0..0.417 (0..750ms), tail 0.185..0.657 (333..1183ms).
+    let h1 = ease_in_out_cubic(p / 0.417)
+    let t1 = ease_in_out_cubic((p - 0.185) / (0.657 - 0.185))
+    // Secondary bar: head 0.556..0.870 (1000..1567ms), tail 0.704..1.000 (1267..1800ms).
+    let h2 = ease_out_cubic((p - 0.556) / (0.870 - 0.556))
+    let t2 = ease_out_cubic((p - 0.704) / (1.0 - 0.704))
+    let s1: (f32, f32) = if h1 > t1 + 1.0e-4 { (t1, h1) } else { (0.0, 0.0) }
+    let s2: (f32, f32) = if h2 > t2 + 1.0e-4 { (t2, h2) } else { (0.0, 0.0) }
+    (s1, s2)
+}
+
+/// Computes `(start_rad, sweep_rad)` for M3 indeterminate circular progress at cycle `phase`.
+///
+/// Expands from `18°` (`0.05 * TAU`) to `270°` (`0.75 * TAU`) and contracts back while rotating
+/// continuously by `1.30 * TAU`, completing an exact `2.0 * TAU` revolution per `[0.0, 1.0)`
+/// cycle so both `start_rad` (mod `TAU`) and `sweep_rad` are strictly continuous across
+/// `0.99999 -> 0.0` for both flat and wavy circular indicators.
+@budget(max_heap_allocs: 0)
+pub fn circular_indeterminate_arc(phase: f32) -> (f32, f32) {
+    let p = wrap_unit(phase)
+    let min_sweep: f32 = 0.05 * TAU // 18 deg
+    let extra_sweep: f32 = 0.70 * TAU // +252 deg -> max 270 deg
+    // 1.30 * TAU continuous rotation + 0.70 * TAU tail advance = exact 2.0 * TAU per cycle.
+    let base_rot = p * (1.30 * TAU)
+    if p < 0.5 {
+        let k = ease_in_out_cubic(p * 2.0)
+        let sweep = min_sweep + extra_sweep * k
+        let start = -HALF_PI + base_rot
+        (start, sweep)
+    } else {
+        let k = ease_in_out_cubic((p - 0.5) * 2.0)
+        let sweep = min_sweep + extra_sweep * (1.0 - k)
+        let start = -HALF_PI + base_rot + extra_sweep * k
+        (start, sweep)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. M3E Loading Indicator (Morphing Polygon & Contained)
+// ---------------------------------------------------------------------------
+
+/// Cached 7-shape morph state for M3E `loading_indicator` and `contained_loading_indicator`.
+///
+/// Precomputes all 7 adjacent `material.shape.Morph` pairs once in `LoadingIndicatorState.new()`
+/// so rendering allocates zero heap memory on every frame. Store one `LoadingIndicatorState`
+/// in your `Model` and advance it from timer ticks via `advance(dt_ms)` (or override the frame
+/// deterministically via `LoadingIndicatorSpec.phase`).
+pub struct LoadingIndicatorState {
+    priv morphs: Vec<material.shape.Morph>
+    pub elapsed_ms: u64 = 0u64
+}
+
+/// Constructs a `LoadingIndicatorState` precomputing the canonical 7-shape M3E morph cycle:
+/// `SoftBurst -> Cookie9 -> Pentagon -> Pill -> Sunny -> Cookie4 -> Oval -> SoftBurst`.
+pub fn LoadingIndicatorState.new() -> LoadingIndicatorState {
+    let polys = Vec.with_capacity<material.shape.RoundedPolygon>(LOADING_SHAPE_COUNT)
+    for i in 0u64..LOADING_SHAPE_COUNT {
+        polys.push(LOADING_SHAPES[i].polygon())
+    }
+    let morphs = Vec.with_capacity<material.shape.Morph>(LOADING_SHAPE_COUNT)
+    for i in 0u64..LOADING_SHAPE_COUNT {
+        let next = (i + 1u64) % LOADING_SHAPE_COUNT
+        morphs.push(material.shape.Morph.new(polys[i], polys[next]))
+    }
+    LoadingIndicatorState { morphs, elapsed_ms: 0u64 }
+}
+
+/// Advances the loading indicator clock by `dt_ms` milliseconds with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn LoadingIndicatorState.advance(mut s: LoadingIndicatorState, dt_ms: u64) {
+    s.elapsed_ms = s.elapsed_ms.wrapping_add(dt_ms)
+}
+
+/// Resets `elapsed_ms` back to `0`.
+@budget(max_heap_allocs: 0)
+pub fn LoadingIndicatorState.reset(mut s: LoadingIndicatorState) {
+    s.elapsed_ms = 0u64
+}
+
+/// Number of precomputed morph transitions cached in `s` (`7` for the canonical M3E cycle).
+@budget(max_heap_allocs: 0)
+pub fn LoadingIndicatorState.morph_count(s: LoadingIndicatorState) -> u64 {
+    s.morphs.len()
+}
+
+/// Returns the `material.shape.Preset` at `step % 7` in the canonical M3E cycle.
+@budget(max_heap_allocs: 0)
+pub fn LoadingIndicatorState.shape_at(step: u64) -> material.shape.Preset {
+    LOADING_SHAPES[step % LOADING_SHAPE_COUNT]
+}
+
+/// Current shape index in `0..7` derived from `s.elapsed_ms`.
+@budget(max_heap_allocs: 0)
+pub fn LoadingIndicatorState.step_index(s: LoadingIndicatorState) -> u64 {
+    (s.elapsed_ms / LOADING_MORPH_MS) % LOADING_SHAPE_COUNT
+}
+
+/// Current expressive spring-eased morph progress within the active step (`0.0` at step start,
+/// `~1.095` peak M3E bounce, `1.0` at step end).
+@budget(max_heap_allocs: 0)
+pub fn LoadingIndicatorState.morph_progress(s: LoadingIndicatorState) -> f32 {
+    let rem = s.elapsed_ms % LOADING_MORPH_MS
+    loading_spring_ease(rem.to_f32() / LOADING_MORPH_MS.to_f32())
+}
+
+/// Current total rotation angle in radians combining continuous global spin (`4666 ms/rev`)
+/// with `+90°` spring-eased quarter-turn per morph step.
+@budget(max_heap_allocs: 0)
+pub fn LoadingIndicatorState.rotation_rad(s: LoadingIndicatorState) -> f32 {
+    let global_frac = (s.elapsed_ms % LOADING_ROTATION_MS).to_f32() / LOADING_ROTATION_MS.to_f32()
+    let step_idx = (s.elapsed_ms / LOADING_MORPH_MS) % 4u64
+    let step_rot = (step_idx.to_f32() + s.morph_progress()) * HALF_PI
+    global_frac * TAU + step_rot
+}
+
+/// Configuration for `material.loading_indicator_with`.
+/// Non-`Copy` (passed by borrow) to stay within Blood's `Copy` size budget.
+@derive(Eq)
+pub struct LoadingIndicatorSpec {
+    /// Outer container diameter in logical points (`48.0` default; M3 range `24..240` pt).
+    pub size: f32 = LOADING_INDICATOR_CONTAINER_SIZE
+    /// Renders inside a circular `primary_container` container (`false` = uncontained).
+    pub contained: bool = false
+    /// Optional active polygon color override (`primary` uncontained, `on_primary_container` contained).
+    pub indicator_color: Option<ui.Color> = .None
+    /// Optional circular container fill override when `contained == true` (`primary_container` default).
+    pub container_color: Option<ui.Color> = .None
+    /// Optional deterministic cycle phase override (`0.0..7.0`, wrapping modulo 7).
+    /// Integer `k` renders exact shape `k % 7`; fractional part morphs smoothly toward `(k + 1) % 7`
+    /// with synchronized quarter-turn rotation. When `.None`, uses `state.elapsed_ms`.
+    pub phase: Option<f32> = .None
+    /// Accessible screen-reader label (defaults to `"Loading"` when empty).
+    pub label: str = ""
+}
+
+@budget(max_heap_allocs: 0)
+priv fn map_rotated(p: material.shape.Pt, sin_a: f32, cos_a: f32, rect: ui.Rect) -> material.shape.Pt {
+    let dx = p.x - 0.5
+    let dy = p.y - 0.5
+    let rx = 0.5 + dx * cos_a - dy * sin_a
+    let ry = 0.5 + dx * sin_a + dy * cos_a
+    material.shape.Pt.new(rect.x + rx * rect.w, rect.y + ry * rect.h)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cubic_is_flat_local(c: material.shape.Cubic) -> bool {
+    let chord = material.shape.Pt.sub(c.p1, c.p0)
+    let len = chord.len()
+    if !(len > 1.0e-4) { return true }
+    let d1 = std.f32.abs(material.shape.Pt.cross(chord, material.shape.Pt.sub(c.c0, c.p0))) / len
+    let d2 = std.f32.abs(material.shape.Pt.cross(chord, material.shape.Pt.sub(c.c1, c.p0))) / len
+    d1 < 1.0e-3 && d2 < 1.0e-3
+}
+
+/// Emits rotated filled triangles for `morph` at progress `t` directly into `v.decl.tris`
+/// using a fixed stack buffer (zero heap allocations on warm frames).
+priv fn emit_rotated_morph_tris<Msg>(
+    mut v: ui.View<Msg>,
+    m: material.shape.Morph,
+    t: f32,
+    angle_rad: f32,
+    rect: ui.Rect,
+    color: ui.Color,
+) {
+    let n = m.pairs.len()
+    if n == 0u64 || !(rect.w > 0.0 && rect.h > 0.0) { return }
+    let (sin_a, cos_a) = std.f32.sin_cos(angle_rad)
+    let ring: [material.shape.Pt; 512] = [material.shape.Pt.zero(); 512]
+    let count: u64 = 0u64
+    let steps = material.shape.DEFAULT_SUBDIVISIONS
+
+    for i in 0u64..n {
+        let cb = m.cubic_at(i, t)
+        let segs = if cubic_is_flat_local(cb) { 1u64 } else { steps }
+        let inv = 1.0 / segs.to_f32()
+        for s in 0u64..segs {
+            let pt = map_rotated(cb.eval(s.to_f32() * inv), sin_a, cos_a, rect)
+            if !pt.is_finite() { continue }
+            if count > 0u64 && material.shape.Pt.dist_sq(ring[count - 1u64], pt) < 1.0e-6 { continue }
+            if count < RING_CAP {
+                ring[count] = pt
+                count += 1u64
+            }
+        }
+    }
+    while count > 1u64 && material.shape.Pt.dist_sq(ring[0u64], ring[count - 1u64]) < 1.0e-6 {
+        count -= 1u64
+    }
+    if count < 3u64 { return }
+
+    let area2: f32 = 0.0
+    for i in 0u64..count {
+        let a = ring[i]
+        let b = ring[(i + 1u64) % count]
+        area2 += a.x * b.y - b.x * a.y
+    }
+    if !std.f32.is_finite(area2) || std.f32.abs(area2) < 1.0e-5 { return }
+
+    let center = map_rotated(m.center_at(t), sin_a, cos_a, rect)
+    let spoke_flags: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+    for i in 0u64..count {
+        let p0 = ring[i]
+        let p1 = ring[(i + 1u64) % count]
+        let (b, c) = if area2 > 0.0 { (p0, p1) } else { (p1, p0) }
+        if std.f32.abs(material.shape.Pt.cross(material.shape.Pt.sub(b, center), material.shape.Pt.sub(c, center))) > 1.0e-5 {
+            v.tri(ui.engine.tri_solid(
+                center.x, center.y,
+                b.x, b.y,
+                c.x, c.y,
+                color,
+                1.0,
+                ui.engine.NO_CLIP,
+                spoke_flags,
+            ))
+        }
+    }
+}
+
+/// Strokes the rotated morph outline (inset flush with `shape_rect`) plus a matching inner core
+/// disc onto `c` so Canvas 2D renders a crisp filled-feeling polygon while WebGPU/native GPU
+/// overlays identically with `v.tri`. Strictly bounded below `ui.canvas.CTX_STROKES` (0 drops).
+@budget(max_heap_allocs: 0)
+priv fn stroke_rotated_morph_portable(
+    mut c: ui.canvas.Ctx,
+    m: material.shape.Morph,
+    t: f32,
+    angle_rad: f32,
+    shape_rect: ui.Rect,
+    color: ui.Color,
+) {
+    let n = m.pairs.len()
+    if n == 0u64 || !(shape_rect.w > 0.0 && shape_rect.h > 0.0) { return }
+    let active = std.num.min<f32>(shape_rect.w, shape_rect.h)
+    let stroke_w = active * 0.22
+    let half_sw = stroke_w * 0.5
+    let inset_rect = ui.Rect.new(
+        shape_rect.x + half_sw,
+        shape_rect.y + half_sw,
+        std.num.max<f32>(shape_rect.w - stroke_w, 1.0),
+        std.num.max<f32>(shape_rect.h - stroke_w, 1.0),
+    )
+    let (sin_a, cos_a) = std.f32.sin_cos(angle_rad)
+
+    // 1. Solid inner core disc strictly inscribed in all 7 M3E loading shapes (min radius ~0.32*active).
+    let ctr = map_rotated(m.center_at(t), sin_a, cos_a, shape_rect).to_canvas()
+    let core_st = ui.canvas.StrokeStyle { width: active * 0.52, ink: color, caps: ui.CAP_ROUND }
+    c.line(ctr, ctr, core_st)
+
+    // 2. Rotated morph outline lowered to 1 quadratic Bézier per non-degenerate cubic (<= n strokes,
+    //    well within `CTX_STROKES = 256` at any indicator size up to 240+ pt).
+    let outline_st = ui.canvas.StrokeStyle { width: stroke_w, ink: color, caps: ui.CAP_ROUND }
+    let max_emit = ui.canvas.CTX_STROKES - 2u64
+    let emitted: u64 = 0u64
+    for i in 0u64..n {
+        if emitted >= max_emit { break }
+        let cb = m.cubic_at(i, t)
+        let p0 = map_rotated(cb.p0, sin_a, cos_a, inset_rect)
+        let p1 = map_rotated(cb.p1, sin_a, cos_a, inset_rect)
+        // Skip zero-length sentinel cubics and avoid folded quadratics (p0 == p1 != ctrl).
+        if material.shape.Pt.dist_sq(p0, p1) < 1.0e-5 { continue }
+        let c0 = map_rotated(cb.c0, sin_a, cos_a, inset_rect)
+        let c1 = map_rotated(cb.c1, sin_a, cos_a, inset_rect)
+        let ctrl = ui.canvas.Pt.new(
+            (3.0 * (c0.x + c1.x) - (p0.x + p1.x)) * 0.25,
+            (3.0 * (c0.y + c1.y) - (p0.y + p1.y)) * 0.25,
+        )
+        c.quad_bezier(p0.to_canvas(), ctrl, p1.to_canvas(), outline_st)
+        emitted += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_loading_frame(state: LoadingIndicatorState, phase_opt: Option<f32>) -> (u64, f32, f32) {
+    let count = state.morphs.len()
+    if count == 0u64 { return (0u64, 0.0, 0.0) }
+    match phase_opt {
+        .Some(raw_p) => {
+            if !std.f32.is_finite(raw_p) { return (0u64, 0.0, 0.0) }
+            let cf = count.to_f32()
+            let wrapped = raw_p - std.f32.floor(raw_p / cf) * cf
+            let safe = if wrapped < 0.0 || wrapped >= cf { 0.0 } else { wrapped }
+            let step = std.f32.floor(safe).to_u64() % count
+            let frac = clamp_progress(safe - std.f32.floor(safe))
+            let angle = (step.to_f32() + frac) * HALF_PI
+            (step, frac, angle)
+        }
+        .None => {
+            let step = state.step_index() % count
+            let morph_t = state.morph_progress()
+            let angle = state.rotation_rad()
+            (step, morph_t, angle)
+        }
+    }
+}
+
+/// Emits an M3E Loading Indicator (uncontained or contained) configured by `spec`.
+///
+/// Uses `material.Theme.colors()` for default `primary` (uncontained) or `primary_container` +
+/// `on_primary_container` (contained), pairs `View.tri` (filled GPU polygon) with
+/// `View.canvas_static` (portable Canvas 2D stroke fill), leaves `Style.transition: .Inherit`,
+/// exposes `"Loading"` (or `spec.label`) to assistive technologies, and allocates zero heap
+/// memory on warm frames.
+pub fn loading_indicator_with<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: LoadingIndicatorState,
+    spec: LoadingIndicatorSpec,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let size = clean_pos_or(spec.size, LOADING_INDICATOR_CONTAINER_SIZE)
+    let active_size = size * (LOADING_INDICATOR_ACTIVE_SIZE / LOADING_INDICATOR_CONTAINER_SIZE)
+    let inset = (size - active_size) * 0.5
+    let shape_rect = ui.Rect.new(inset, inset, active_size, active_size)
+
+    let indicator_ink = spec.indicator_color ?? (if spec.contained { c.on_primary_container } else { c.primary })
+    let container_st = if spec.contained {
+        let bg = spec.container_color ?? c.primary_container
+        v.style(ui.Style { bg: .Some(bg), corners: .Circle })
+    } else {
+        ui.StyleId.none()
+    }
+    let (step, morph_t, angle_rad) = resolve_loading_frame(state, spec.phase)
+    let lbl = if spec.label.is_empty() { "Loading" } else { spec.label }
+
+    let local_art_rect = ui.Rect.new(0.0, 0.0, active_size, active_size)
+
+    v.stack(key, ui.Box {
+        w: .Fixed { pt: size }
+        h: .Fixed { pt: size }
+        pad: ui.Insets.all(inset)
+        style: container_st
+    }) { mut v =>
+        if state.morphs.get_view(step) is .Some(m) {
+            emit_rotated_morph_tris(mut v, m, morph_t, angle_rad, shape_rect, indicator_ink)
+            v.canvas_static("art", ui.Size { w: active_size, h: active_size }) { mut ctx =>
+                stroke_rotated_morph_portable(mut ctx, m, morph_t, angle_rad, local_art_rect, indicator_ink)
+            }
+            v.decorative()
+        }
+    }
+    v.describe_label(lbl)
+}
+
+/// Emits a standard 48×48 pt uncontained M3E Loading Indicator (`primary` morphing 7-shape cycle).
+pub fn loading_indicator<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: LoadingIndicatorState,
+) needs { material.Theme } {
+    loading_indicator_with(mut v, key, state, LoadingIndicatorSpec {})
+}
+
+/// Emits a standard 48×48 pt Contained M3E Loading Indicator (`primary_container` circle with
+/// `on_primary_container` 38×38 pt morphing 7-shape cycle).
+pub fn contained_loading_indicator<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: LoadingIndicatorState,
+) needs { material.Theme } {
+    loading_indicator_with(mut v, key, state, LoadingIndicatorSpec { contained: true })
+}
+
+// ---------------------------------------------------------------------------
+// 2. Shared Progress Mode & Zero-Alloc A11y Helpers
+// ---------------------------------------------------------------------------
+
+/// Progress indicator progression mode: determinate `[0.0, 1.0]` or indeterminate `phase`.
+@derive(Copy, Eq, Show)
+pub enum ProgressMode {
+    /// Determinate fraction in `0.0..=1.0` (clamped; `NaN` and negatives map to `0.0`).
+    Determinate(f32)
+    /// Indeterminate continuous cycle driven by `phase` (wrapping modulo `1.0`).
+    Indeterminate { phase: f32 }
+}
+
+/// Attaches zero-allocation accessibility semantics to the just-declared progress indicator:
+/// - Determinate: label (`"Progress"` default), percentage value (`"0%"..="100%"` via stack
+///   buffer), and numeric range `0.0..=1.0` via `View.describe_range`.
+/// - Indeterminate: label (`"Loading"` default, plus `"Loading"` value when a custom label is set).
+priv fn attach_progress_a11y<Msg>(mut v: ui.View<Msg>, mode: ProgressMode, label: str) {
+    match mode {
+        .Determinate(raw) => {
+            let clamped = clamp_progress(raw)
+            let pct: u64 = (clamped * 100.0 + 0.5).to_u64()
+            let safe_pct = if pct > 100u64 { 100u64 } else { pct }
+            let buf: [u8; 8] = [0u8; 8]
+            let n = std.text.write_decimal(mut buf, 0u64, safe_pct)
+            buf[n] = 37u8 // '%'
+            let lbl = if label.is_empty() { "Progress" } else { label }
+            v.describe_label(lbl)
+            v.describe_bytes(0u8, buf[0u64..(n + 1u64)])
+            v.describe_range(clamped, 0.0, 1.0)
+        }
+        .Indeterminate { phase: _ } => {
+            if label.is_empty() {
+                v.describe_label("Loading")
+            } else {
+                v.describe_label(label)
+                v.describe(0u8, "Loading")
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. M3E Linear Progress Indicator (Flat & Expressive Wavy)
+// ---------------------------------------------------------------------------
+
+/// Configuration for `material.linear_progress_with` and `material.linear_wavy_progress_with`.
+/// Non-`Copy` (passed by borrow) to stay within Blood's `Copy` size budget.
+@derive(Eq)
+pub struct LinearProgressSpec {
+    /// Total indicator width in logical points (`240.0` default).
+    pub width: f32 = LINEAR_PROGRESS_WIDTH
+    /// Active bar and track stroke thickness in logical points (`4.0` default; `8.0` thick).
+    pub stroke_width: f32 = LINEAR_TRACK_HEIGHT
+    /// Visual gap (pt) separating the active bar from the remaining track (`4.0` default).
+    pub gap: f32 = LINEAR_TRACK_GAP
+    /// Draws the M3E 4 pt stop indicator dot at the trailing track end in determinate mode (`true` default).
+    pub stop_indicator: bool = true
+    /// Wavelength (pt) for wavy linear indicators (`40.0` default; `20.0` is canonical for indeterminate).
+    pub wavelength: f32 = LINEAR_WAVY_WAVELENGTH
+    /// Maximum sinusoidal peak amplitude (pt) for wavy linear indicators (`3.0` default).
+    pub amplitude: f32 = LINEAR_WAVY_AMPLITUDE
+    /// Continuous wave travel phase in wave cycles (`0.0..1.0` repeating) for wavy linear indicators.
+    pub wave_phase: f32 = 0.0
+    /// Optional active bar and stop indicator color override (`scheme.primary` default).
+    pub active_color: Option<ui.Color> = .None
+    /// Optional inactive track color override (`scheme.secondary_container` default).
+    pub track_color: Option<ui.Color> = .None
+    /// Optional accessible screen-reader label (`"Progress"` determinate / `"Loading"` indeterminate).
+    pub label: str = ""
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mirror_x(x: f32, w: f32, rtl: bool) -> f32 {
+    if rtl { w - x } else { x }
+}
+
+/// Draws a flat horizontal round-capped bar covering visual interval `[vis0, vis1]` in `[0, w]`.
+@budget(max_heap_allocs: 0)
+priv fn paint_flat_span(
+    mut c: ui.canvas.Ctx,
+    vis0: f32,
+    vis1: f32,
+    cy: f32,
+    w: f32,
+    stroke_w: f32,
+    ink: ui.Color,
+    rtl: bool,
+) {
+    let span = vis1 - vis0
+    if !(span > 1.0e-3) { return }
+    let r = stroke_w * 0.5
+    let st = ui.canvas.StrokeStyle { width: stroke_w, ink, caps: ui.CAP_ROUND }
+    if span <= stroke_w {
+        let mid = mirror_x(std.num.clamp<f32>((vis0 + vis1) * 0.5, r, w - r), w, rtl)
+        let p = ui.canvas.Pt.new(mid, cy)
+        c.line(p, p, st)
+    } else {
+        let x0 = mirror_x(vis0 + r, w, rtl)
+        let x1 = mirror_x(vis1 - r, w, rtl)
+        c.line(ui.canvas.Pt.new(x0, cy), ui.canvas.Pt.new(x1, cy), st)
+    }
+}
+
+/// Draws a smooth sinusoidal active wave over visual interval `[vis0, vis1]` using quadratic
+/// Bézier segments (6 segments/wavelength, capped at `max_segs` for 0 dropped strokes).
+@budget(max_heap_allocs: 0)
+priv fn paint_wavy_span(
+    mut c: ui.canvas.Ctx,
+    vis0: f32,
+    vis1: f32,
+    cy: f32,
+    w: f32,
+    stroke_w: f32,
+    wavelength: f32,
+    amp: f32,
+    wave_phase_rad: f32,
+    max_segs: u64,
+    ink: ui.Color,
+    rtl: bool,
+) {
+    let span = vis1 - vis0
+    if !(span > 1.0e-3) { return }
+    if !(amp > 0.05) || !(wavelength > 1.0) || span <= stroke_w {
+        paint_flat_span(mut c, vis0, vis1, cy, w, stroke_w, ink, rtl)
+        return
+    }
+    let r = stroke_w * 0.5
+    let x_start = vis0 + r
+    let x_end = vis1 - r
+    let dx_total = x_end - x_start
+    if !(dx_total > 0.25) {
+        let mx = mirror_x(std.num.clamp<f32>((vis0 + vis1) * 0.5, r, w - r), w, rtl)
+        let p = ui.canvas.Pt.new(mx, cy)
+        c.line(p, p, ui.canvas.StrokeStyle { width: stroke_w, ink, caps: ui.CAP_ROUND })
+        return
+    }
+
+    let cycles = dx_total / wavelength
+    let raw_segs = std.f32.ceil(cycles * 6.0).to_u64()
+    let segs = if raw_segs < 2u64 { 2u64 } else if raw_segs > max_segs { max_segs } else { raw_segs }
+    let inv_segs = 1.0 / segs.to_f32()
+    let k_freq = TAU / wavelength
+    let st = ui.canvas.StrokeStyle { width: stroke_w, ink, caps: ui.CAP_ROUND }
+
+    for i in 0u64..segs {
+        let xa = x_start + dx_total * (i.to_f32() * inv_segs)
+        let xb = x_start + dx_total * ((i + 1u64).to_f32() * inv_segs)
+        let xm = (xa + xb) * 0.5
+        let ya = cy + amp * std.f32.sin(xa * k_freq - wave_phase_rad)
+        let ym = cy + amp * std.f32.sin(xm * k_freq - wave_phase_rad)
+        let yb = cy + amp * std.f32.sin(xb * k_freq - wave_phase_rad)
+        // Exact quadratic Bézier interpolating (xa, ya), midpoint (xm, ym) at t=0.5, and (xb, yb).
+        let yc = 2.0 * ym - 0.5 * (ya + yb)
+        let p0 = ui.canvas.Pt.new(mirror_x(xa, w, rtl), ya)
+        let ctrl = ui.canvas.Pt.new(mirror_x(xm, w, rtl), yc)
+        let p1 = ui.canvas.Pt.new(mirror_x(xb, w, rtl), yb)
+        c.quad_bezier(p0, ctrl, p1, st)
+    }
+}
+
+/// Paints M3E linear progress (flat or wavy, determinate or indeterminate, LTR or RTL) into `c`.
+@budget(max_heap_allocs: 0)
+priv fn paint_linear(
+    mut c: ui.canvas.Ctx,
+    w: f32,
+    h: f32,
+    stroke_w: f32,
+    gap: f32,
+    stop_indicator: bool,
+    wavy: bool,
+    wavelength: f32,
+    max_amp: f32,
+    wave_phase: f32,
+    mode: ProgressMode,
+    active_ink: ui.Color,
+    track_ink: ui.Color,
+    rtl: bool,
+) {
+    if !(w > 0.0 && h > 0.0 && stroke_w > 0.0) { return }
+    let eff_sw = std.num.min<f32>(stroke_w, std.num.min<f32>(w, h))
+    let r = eff_sw * 0.5
+    let cy = h * 0.5
+
+    match mode {
+        .Determinate(raw) => {
+            let v = clamp_progress(raw)
+            let active_end = v * w
+            let amp = if wavy { max_amp * wavy_amplitude_scale(v) } else { 0.0 }
+            let phase_rad = wrap_unit(wave_phase) * TAU
+
+            if v <= 0.0 {
+                // Full track + trailing stop indicator dot at 0%.
+                paint_flat_span(mut c, 0.0, w, cy, w, eff_sw, track_ink, rtl)
+                if stop_indicator {
+                    let stop_d = std.num.min<f32>(LINEAR_STOP_SIZE, eff_sw)
+                    let sx = mirror_x(w - r, w, rtl)
+                    let sp = ui.canvas.Pt.new(sx, cy)
+                    c.line(sp, sp, ui.canvas.StrokeStyle { width: stop_d, ink: active_ink, caps: ui.CAP_ROUND })
+                }
+            } else if v >= 1.0 {
+                // Complete: full active span (flat at 100% since wavy amplitude flattens to 0).
+                paint_flat_span(mut c, 0.0, w, cy, w, eff_sw, active_ink, rtl)
+            } else {
+                // Active span (minimum visible dot of diameter `eff_sw` at tiny non-zero values).
+                let vis_active_end = std.num.max<f32>(active_end, eff_sw)
+                if wavy && amp > 0.05 {
+                    paint_wavy_span(
+                        mut c, 0.0, vis_active_end, cy, w, eff_sw,
+                        wavelength, amp, phase_rad, MAX_WAVE_SEGS, active_ink, rtl,
+                    )
+                } else {
+                    paint_flat_span(mut c, 0.0, vis_active_end, cy, w, eff_sw, active_ink, rtl)
+                }
+
+                // Remaining inactive track separated by `gap` (only when space >= `eff_sw` so caps never intrude into `gap`).
+                let track_start = vis_active_end + gap
+                if track_start + eff_sw <= w + 0.01 {
+                    paint_flat_span(mut c, track_start, w, cy, w, eff_sw, track_ink, rtl)
+                }
+
+                // M3E 4 pt stop indicator dot at trailing end when it stays clear of `vis_active_end + gap`.
+                let stop_d = std.num.min<f32>(LINEAR_STOP_SIZE, eff_sw)
+                if stop_indicator && vis_active_end + gap <= w - r - stop_d * 0.5 + 0.01 {
+                    let sx = mirror_x(w - r, w, rtl)
+                    let sp = ui.canvas.Pt.new(sx, cy)
+                    c.line(sp, sp, ui.canvas.StrokeStyle { width: stop_d, ink: active_ink, caps: ui.CAP_ROUND })
+                }
+            }
+        }
+        .Indeterminate { phase } => {
+            let ((a0_n, a1_n), (b0_n, b1_n)) = linear_indeterminate_spans(phase)
+            let a0 = a0_n * w
+            let a1 = a1_n * w
+            let b0 = b0_n * w
+            let b1 = b1_n * w
+            let has_a = a1 - a0 > 1.0e-2
+            let has_b = b1 - b0 > 1.0e-2
+            let amp = if wavy { max_amp } else { 0.0 }
+            let eff_phase_rad = wrap_unit(wave_phase + phase * 3.0) * TAU
+
+            // Order active spans left-to-right in logical space so track gaps are exact.
+            let (f0, f1, has_f, s0, s1, has_s): (f32, f32, bool, f32, f32, bool) = if has_a && has_b {
+                if a0 <= b0 { (a0, a1, true, b0, b1, true) } else { (b0, b1, true, a0, a1, true) }
+            } else if has_a {
+                (a0, a1, true, 0.0, 0.0, false)
+            } else if has_b {
+                (b0, b1, true, 0.0, 0.0, false)
+            } else {
+                (0.0, 0.0, false, 0.0, 0.0, false)
+            }
+
+            if !has_f {
+                paint_flat_span(mut c, 0.0, w, cy, w, eff_sw, track_ink, rtl)
+            } else if !has_s {
+                // Track before first active span
+                if f0 - gap >= eff_sw {
+                    paint_flat_span(mut c, 0.0, f0 - gap, cy, w, eff_sw, track_ink, rtl)
+                }
+                // Active span
+                if wavy && amp > 0.05 {
+                    paint_wavy_span(mut c, f0, f1, cy, w, eff_sw, wavelength, amp, eff_phase_rad, MAX_WAVE_SEGS, active_ink, rtl)
+                } else {
+                    paint_flat_span(mut c, f0, f1, cy, w, eff_sw, active_ink, rtl)
+                }
+                // Track after first active span
+                if w - (f1 + gap) >= eff_sw {
+                    paint_flat_span(mut c, f1 + gap, w, cy, w, eff_sw, track_ink, rtl)
+                }
+            } else {
+                // Track before first span
+                if f0 - gap >= eff_sw {
+                    paint_flat_span(mut c, 0.0, f0 - gap, cy, w, eff_sw, track_ink, rtl)
+                }
+                // Track between the two active spans
+                if (s0 - gap) - (f1 + gap) >= eff_sw {
+                    paint_flat_span(mut c, f1 + gap, s0 - gap, cy, w, eff_sw, track_ink, rtl)
+                }
+                // Track after second span
+                if w - (s1 + gap) >= eff_sw {
+                    paint_flat_span(mut c, s1 + gap, w, cy, w, eff_sw, track_ink, rtl)
+                }
+                // Two active spans (split max_segs evenly so total stays strictly <= MAX_WAVE_SEGS)
+                let half_segs = MAX_WAVE_SEGS / 2u64
+                if wavy && amp > 0.05 {
+                    paint_wavy_span(mut c, f0, f1, cy, w, eff_sw, wavelength, amp, eff_phase_rad, half_segs, active_ink, rtl)
+                    paint_wavy_span(mut c, s0, s1, cy, w, eff_sw, wavelength, amp, eff_phase_rad, half_segs, active_ink, rtl)
+                } else {
+                    paint_flat_span(mut c, f0, f1, cy, w, eff_sw, active_ink, rtl)
+                    paint_flat_span(mut c, s0, s1, cy, w, eff_sw, active_ink, rtl)
+                }
+            }
+        }
+    }
+}
+
+/// Emits a flat M3E Linear Progress Indicator configured by `spec` (RTL-aware, zero warm allocs).
+pub fn linear_progress_with<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    mode: ProgressMode,
+    spec: LinearProgressSpec,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let w = clean_pos_or(spec.width, LINEAR_PROGRESS_WIDTH)
+    let sw = clean_pos_or(spec.stroke_width, LINEAR_TRACK_HEIGHT)
+    let gap = clean_nonneg(spec.gap)
+    let active_ink = spec.active_color ?? c.primary
+    let track_ink = spec.track_color ?? c.secondary_container
+    let rtl = v.rtl()
+    let stop = spec.stop_indicator
+
+    v.canvas_static(key, ui.Size { w, h: sw }) { mut ctx =>
+        paint_linear(
+            mut ctx, w, sw, sw, gap, stop, false,
+            LINEAR_WAVY_WAVELENGTH, 0.0, 0.0,
+            mode, active_ink, track_ink, rtl,
+        )
+    }
+    attach_progress_a11y(mut v, mode, spec.label)
+}
+
+/// Emits a standard 4 pt flat M3E Linear Progress Indicator (`primary` active, `secondary_container`
+/// track, 4 pt gap, 4 pt stop indicator in determinate mode, RTL-mirrored).
+pub fn linear_progress<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    mode: ProgressMode,
+    width: f32 = LINEAR_PROGRESS_WIDTH,
+) needs { material.Theme } {
+    linear_progress_with(mut v, key, mode, LinearProgressSpec { width })
+}
+
+/// Emits an expressive wavy M3E Linear Progress Indicator configured by `spec`
+/// (RTL-aware, smooth amplitude flattening near `0%`/`100%`, 0 dropped strokes, zero warm allocs).
+pub fn linear_wavy_progress_with<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    mode: ProgressMode,
+    spec: LinearProgressSpec,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let w = clean_pos_or(spec.width, LINEAR_PROGRESS_WIDTH)
+    let sw = clean_pos_or(spec.stroke_width, LINEAR_TRACK_HEIGHT)
+    let gap = clean_nonneg(spec.gap)
+    let wl = clean_pos_or(spec.wavelength, LINEAR_WAVY_WAVELENGTH)
+    let amp = clean_nonneg(spec.amplitude)
+    let h = sw + 2.0 * amp
+    let active_ink = spec.active_color ?? c.primary
+    let track_ink = spec.track_color ?? c.secondary_container
+    let rtl = v.rtl()
+    let stop = spec.stop_indicator
+    let wp = spec.wave_phase
+
+    v.canvas_static(key, ui.Size { w, h }) { mut ctx =>
+        paint_linear(
+            mut ctx, w, h, sw, gap, stop, true,
+            wl, amp, wp,
+            mode, active_ink, track_ink, rtl,
+        )
+    }
+    attach_progress_a11y(mut v, mode, spec.label)
+}
+
+/// Emits a standard M3E Expressive Wavy Linear Progress Indicator (`40` pt determinate / `20` pt
+/// indeterminate wavelength, `3` pt amplitude, `4` pt stroke, `10` pt container height).
+pub fn linear_wavy_progress<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    mode: ProgressMode,
+    wave_phase: f32 = 0.0,
+    width: f32 = LINEAR_PROGRESS_WIDTH,
+) needs { material.Theme } {
+    let wl = match mode {
+        .Determinate(_) => LINEAR_WAVY_WAVELENGTH
+        .Indeterminate { phase: _ } => LINEAR_WAVY_INDETERMINATE_WAVELENGTH
+    }
+    linear_wavy_progress_with(mut v, key, mode, LinearProgressSpec {
+        width
+        wavelength: wl
+        wave_phase
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 4. M3E Circular Progress Indicator (Flat & Expressive Wavy)
+// ---------------------------------------------------------------------------
+
+/// Configuration for `material.circular_progress_with` and `material.circular_wavy_progress_with`.
+/// Non-`Copy` (passed by borrow) to stay within Blood's `Copy` size budget.
+@derive(Eq)
+pub struct CircularProgressSpec {
+    /// Outer bounding diameter in logical points (`40.0` default for flat; `48.0` for wavy).
+    pub size: f32 = CIRCULAR_PROGRESS_SIZE
+    /// Stroke thickness in logical points (`4.0` default; `8.0` thick).
+    pub stroke_width: f32 = CIRCULAR_STROKE_WIDTH
+    /// Visual gap (pt) separating active arc ends from track arc ends (`4.0` default).
+    pub gap: f32 = CIRCULAR_TRACK_GAP
+    /// Arc wavelength (pt) around the circumference for wavy circular indicators (`15.0` default).
+    pub wavelength: f32 = CIRCULAR_WAVY_WAVELENGTH
+    /// Maximum radial peak amplitude (pt) for wavy circular indicators (`1.6` default).
+    pub amplitude: f32 = CIRCULAR_WAVY_AMPLITUDE
+    /// Continuous radial wave travel phase in wave cycles (`0.0..1.0` repeating).
+    pub wave_phase: f32 = 0.0
+    /// Optional active arc color override (`scheme.primary` default).
+    pub active_color: Option<ui.Color> = .None
+    /// Optional inactive track arc color override (`scheme.secondary_container` default).
+    pub track_color: Option<ui.Color> = .None
+    /// Optional accessible screen-reader label (`"Progress"` determinate / `"Loading"` indeterminate).
+    pub label: str = ""
+}
+
+@budget(max_heap_allocs: 0)
+priv fn polar_wavy_pt(
+    cx: f32,
+    cy: f32,
+    r_base: f32,
+    amp: f32,
+    wave_count: f32,
+    theta: f32,
+    phase_rad: f32,
+) -> ui.canvas.Pt {
+    let r = r_base + amp * std.f32.sin(wave_count * theta - phase_rad)
+    let (s, c) = std.f32.sin_cos(theta)
+    ui.canvas.Pt.new(cx + r * c, cy + r * s)
+}
+
+/// Draws a radially modulated sinusoidal circular arc `[a0, a0 + sweep]` using smooth quadratic
+/// Bézier segments (capped strictly at `MAX_WAVE_SEGS` for 0 dropped strokes).
+@budget(max_heap_allocs: 0)
+priv fn paint_wavy_arc(
+    mut c: ui.canvas.Ctx,
+    cx: f32,
+    cy: f32,
+    r_base: f32,
+    a0: f32,
+    sweep: f32,
+    stroke_w: f32,
+    wavelength: f32,
+    amp: f32,
+    phase_rad: f32,
+    ink: ui.Color,
+) {
+    if !(sweep > 1.0e-3) || !(r_base > 0.5) { return }
+    let st = ui.canvas.StrokeStyle { width: stroke_w, ink, caps: ui.CAP_ROUND }
+    if !(amp > 0.05) || !(wavelength > 1.0) {
+        c.arc(ui.canvas.Pt.new(cx, cy), r_base, a0, a0 + sweep, st)
+        return
+    }
+    // Integer lobe count around 2*pi guarantees seamless periodic closure at 360°.
+    let circum = TAU * r_base
+    let raw_lobes = std.f32.floor(circum / wavelength)
+    let wave_count = if raw_lobes < 3.0 { 3.0 } else { raw_lobes }
+    let arc_lobes = wave_count * (sweep / TAU)
+    let raw_segs = std.f32.ceil(arc_lobes * 6.0).to_u64()
+    let segs = if raw_segs < 4u64 { 4u64 } else if raw_segs > MAX_WAVE_SEGS { MAX_WAVE_SEGS } else { raw_segs }
+    let inv_segs = 1.0 / segs.to_f32()
+
+    for i in 0u64..segs {
+        let t0 = a0 + sweep * (i.to_f32() * inv_segs)
+        let t1 = a0 + sweep * ((i + 1u64).to_f32() * inv_segs)
+        let tm = (t0 + t1) * 0.5
+        let p0 = polar_wavy_pt(cx, cy, r_base, amp, wave_count, t0, phase_rad)
+        let pm = polar_wavy_pt(cx, cy, r_base, amp, wave_count, tm, phase_rad)
+        let p1 = polar_wavy_pt(cx, cy, r_base, amp, wave_count, t1, phase_rad)
+        if ui.canvas.Pt.dist(p0, p1) < 1.0e-3 { continue }
+        let ctrl = ui.canvas.Pt.new(
+            2.0 * pm.x - 0.5 * (p0.x + p1.x),
+            2.0 * pm.y - 0.5 * (p0.y + p1.y),
+        )
+        c.quad_bezier(p0, ctrl, p1, st)
+    }
+}
+
+/// Paints M3E circular progress (flat or wavy, determinate or indeterminate) into `c`.
+@budget(max_heap_allocs: 0)
+priv fn paint_circular(
+    mut c: ui.canvas.Ctx,
+    size: f32,
+    stroke_w: f32,
+    gap: f32,
+    wavy: bool,
+    wavelength: f32,
+    max_amp: f32,
+    wave_phase: f32,
+    mode: ProgressMode,
+    active_ink: ui.Color,
+    track_ink: ui.Color,
+) {
+    if !(size > 0.0 && stroke_w > 0.0) { return }
+    let cx = size * 0.5
+    let cy = size * 0.5
+    let eff_sw = std.num.min<f32>(stroke_w, size * 0.45)
+    let avail_r = size * 0.5 - eff_sw * 0.5
+    let eff_max_amp = if wavy { std.num.min<f32>(max_amp, avail_r * 0.35) } else { 0.0 }
+    let r_base = std.num.max<f32>(avail_r - eff_max_amp, 1.0)
+    // Centerline angular clearance for visual `gap` between two round caps (`gap + stroke_w`).
+    let gap_rad = if gap > 0.0 { (gap + eff_sw) / r_base } else { 0.0 }
+    let center = ui.canvas.Pt.new(cx, cy)
+    let track_st = ui.canvas.StrokeStyle { width: eff_sw, ink: track_ink, caps: ui.CAP_ROUND }
+    let active_st = ui.canvas.StrokeStyle { width: eff_sw, ink: active_ink, caps: ui.CAP_ROUND }
+
+    match mode {
+        .Determinate(raw) => {
+            let v = clamp_progress(raw)
+            if v <= 0.0 {
+                c.arc(center, r_base, -HALF_PI, -HALF_PI + TAU, track_st)
+            } else if v >= 1.0 {
+                c.arc(center, r_base, -HALF_PI, -HALF_PI + TAU, active_st)
+            } else {
+                let sweep = v * TAU
+                let a0 = -HALF_PI
+                let amp = if wavy { eff_max_amp * wavy_amplitude_scale(v) } else { 0.0 }
+                let phase_rad = wrap_unit(wave_phase) * TAU
+
+                // Inactive track arc separated by `gap_rad` at both active ends.
+                let track_a0 = a0 + sweep + gap_rad
+                let track_a1 = a0 + TAU - gap_rad
+                if track_a1 > track_a0 + 0.01 {
+                    c.arc(center, r_base, track_a0, track_a1, track_st)
+                }
+
+                // Active arc (flat or radially wavy).
+                if wavy && amp > 0.05 {
+                    paint_wavy_arc(mut c, cx, cy, r_base, a0, sweep, eff_sw, wavelength, amp, phase_rad, active_ink)
+                } else {
+                    c.arc(center, r_base, a0, a0 + sweep, active_st)
+                }
+            }
+        }
+        .Indeterminate { phase } => {
+            let (a0, sweep) = circular_indeterminate_arc(phase)
+            let track_a0 = a0 + sweep + gap_rad
+            let track_a1 = a0 + TAU - gap_rad
+            if track_a1 > track_a0 + 0.01 {
+                c.arc(center, r_base, track_a0, track_a1, track_st)
+            }
+            if wavy && eff_max_amp > 0.05 {
+                let eff_phase_rad = wrap_unit(wave_phase + phase * 2.0) * TAU
+                paint_wavy_arc(mut c, cx, cy, r_base, a0, sweep, eff_sw, wavelength, eff_max_amp, eff_phase_rad, active_ink)
+            } else {
+                c.arc(center, r_base, a0, a0 + sweep, active_st)
+            }
+        }
+    }
+}
+
+/// Emits a flat M3E Circular Progress Indicator configured by `spec` (zero warm allocs).
+pub fn circular_progress_with<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    mode: ProgressMode,
+    spec: CircularProgressSpec,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let size = clean_pos_or(spec.size, CIRCULAR_PROGRESS_SIZE)
+    let sw = clean_pos_or(spec.stroke_width, CIRCULAR_STROKE_WIDTH)
+    let gap = clean_nonneg(spec.gap)
+    let active_ink = spec.active_color ?? c.primary
+    let track_ink = spec.track_color ?? c.secondary_container
+
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut ctx =>
+        paint_circular(
+            mut ctx, size, sw, gap, false,
+            CIRCULAR_WAVY_WAVELENGTH, 0.0, 0.0,
+            mode, active_ink, track_ink,
+        )
+    }
+    attach_progress_a11y(mut v, mode, spec.label)
+}
+
+/// Emits a standard 40×40 pt flat M3E Circular Progress Indicator (`4` pt stroke, `4` pt gap,
+/// `primary` active arc, `secondary_container` track arc).
+pub fn circular_progress<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    mode: ProgressMode,
+    size: f32 = CIRCULAR_PROGRESS_SIZE,
+) needs { material.Theme } {
+    circular_progress_with(mut v, key, mode, CircularProgressSpec { size })
+}
+
+/// Emits an expressive wavy M3E Circular Progress Indicator configured by `spec`
+/// (radial sinusoidal modulation flattening smoothly at `0%`/`100%`, 0 dropped strokes, zero warm allocs).
+pub fn circular_wavy_progress_with<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    mode: ProgressMode,
+    spec: CircularProgressSpec,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let size = clean_pos_or(spec.size, CIRCULAR_WAVY_SIZE)
+    let sw = clean_pos_or(spec.stroke_width, CIRCULAR_STROKE_WIDTH)
+    let gap = clean_nonneg(spec.gap)
+    let wl = clean_pos_or(spec.wavelength, CIRCULAR_WAVY_WAVELENGTH)
+    let amp = clean_nonneg(spec.amplitude)
+    let active_ink = spec.active_color ?? c.primary
+    let track_ink = spec.track_color ?? c.secondary_container
+    let wp = spec.wave_phase
+
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut ctx =>
+        paint_circular(
+            mut ctx, size, sw, gap, true,
+            wl, amp, wp,
+            mode, active_ink, track_ink,
+        )
+    }
+    attach_progress_a11y(mut v, mode, spec.label)
+}
+
+/// Emits a standard 48×48 pt M3E Expressive Wavy Circular Progress Indicator (`4` pt stroke,
+/// `4` pt gap, `15` pt wavelength, `1.6` pt radial amplitude).
+pub fn circular_wavy_progress<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    mode: ProgressMode,
+    wave_phase: f32 = 0.0,
+    size: f32 = CIRCULAR_WAVY_SIZE,
+) needs { material.Theme } {
+    circular_wavy_progress_with(mut v, key, mode, CircularProgressSpec {
+        size
+        wave_phase
+    })
+}

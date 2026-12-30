@@ -1,0 +1,821 @@
+/// Material 3 Expressive Icon Buttons (Standard, Filled, Tonal, Outlined, Toggle)
+/// built on `material.Theme`, `material.surface`, `material.icon`, `material.motion`,
+/// and `material.shape`.
+///
+/// Implements the 5-tier M3E icon button size scale (`ExtraSmall` 32 pt .. `ExtraLarge` 136 pt),
+/// 3 horizontal width variants (`Narrow`, `Default`, `Wide`), `Round` and `Square` container
+/// shapes with springy `Round <-> Square` toggle morphing and pressed corner-radius morphing
+/// via `View.spring` (keeping `Style.transition` at `.Inherit`), portable clipped circular
+/// press ripples via `PressAction<A>` and `material.surface.{sample_ripple,paint_ripple}`
+/// (preserving M3's single-state-layer invariant), automatic `48×48` pt minimum touch target
+/// wrapping with opt-out, RTL-aware `material.icon.draw`, and keyboard + screen-reader
+/// accessibility (`Role.Button`, `aria-pressed`, `ui.DISABLED`) with zero warm-frame heap
+/// allocations.
+namespace material
+
+/// Visual emphasis variant for M3E icon buttons and icon toggle buttons.
+@derive(Copy, Eq, Hash, Show)
+pub enum IconButtonVariant {
+    Standard
+    Filled
+    Tonal
+    Outlined
+}
+
+/// Five-tier Material 3 Expressive icon button size scale (`Small` 40 pt is the default).
+@derive(Copy, Eq, Hash, Show)
+pub enum IconButtonSize {
+    ExtraSmall
+    Small
+    Medium
+    Large
+    ExtraLarge
+}
+
+/// Horizontal width variant for M3E icon buttons (`Default` matches container height).
+@derive(Copy, Eq, Hash, Show)
+pub enum IconButtonWidth {
+    Narrow
+    Default
+    Wide
+}
+
+/// Container dimensions, icon size, outline width, and baseline corner-morph geometry tokens
+/// for one `IconButtonSize` (matching AOSP `IconButton{XSmall..XLarge}Tokens`).
+@derive(Copy, Eq)
+pub struct IconButtonMetrics {
+    pub height: f32
+    pub narrow_width: f32
+    pub default_width: f32
+    pub wide_width: f32
+    pub icon_size: f32
+    pub square_radius: f32
+    pub pressed_radius: f32
+    pub outline_w: f32
+}
+
+/// Returns the M3E layout, icon, outline, and baseline corner-radius metrics for `size`.
+@budget(max_heap_allocs: 0)
+pub fn IconButtonSize.metrics(size: IconButtonSize) -> IconButtonMetrics {
+    match size {
+        .ExtraSmall => IconButtonMetrics {
+            height: 32.0
+            narrow_width: 28.0
+            default_width: 32.0
+            wide_width: 40.0
+            icon_size: material.icon.SIZE_SMALL
+            square_radius: material.shape.RADIUS_MEDIUM
+            pressed_radius: material.shape.RADIUS_SMALL
+            outline_w: 1.0
+        }
+        .Small => IconButtonMetrics {
+            height: 40.0
+            narrow_width: 32.0
+            default_width: 40.0
+            wide_width: 52.0
+            icon_size: material.icon.SIZE_DEFAULT
+            square_radius: material.shape.RADIUS_MEDIUM
+            pressed_radius: material.shape.RADIUS_SMALL
+            outline_w: 1.0
+        }
+        .Medium => IconButtonMetrics {
+            height: 56.0
+            narrow_width: 48.0
+            default_width: 56.0
+            wide_width: 72.0
+            icon_size: material.icon.SIZE_DEFAULT
+            square_radius: material.shape.RADIUS_LARGE
+            pressed_radius: material.shape.RADIUS_MEDIUM
+            outline_w: 1.0
+        }
+        .Large => IconButtonMetrics {
+            height: 96.0
+            narrow_width: 64.0
+            default_width: 96.0
+            wide_width: 128.0
+            icon_size: material.icon.SIZE_MEDIUM
+            square_radius: material.shape.RADIUS_EXTRA_LARGE
+            pressed_radius: material.shape.RADIUS_LARGE
+            outline_w: 2.0
+        }
+        .ExtraLarge => IconButtonMetrics {
+            height: 136.0
+            narrow_width: 104.0
+            default_width: 136.0
+            wide_width: 184.0
+            icon_size: material.icon.SIZE_LARGE
+            square_radius: material.shape.RADIUS_EXTRA_LARGE
+            pressed_radius: material.shape.RADIUS_LARGE
+            outline_w: 3.0
+        }
+    }
+}
+
+/// Returns the container width in logical points for `(size, width)`.
+@budget(max_heap_allocs: 0)
+pub fn IconButtonSize.width_for(size: IconButtonSize, width: IconButtonWidth) -> f32 {
+    let m = size.metrics()
+    match width {
+        .Narrow => m.narrow_width
+        .Default => m.default_width
+        .Wide => m.wide_width
+    }
+}
+
+/// M3E shape scale token for the resting `Square` shape of `size`.
+@budget(max_heap_allocs: 0)
+pub fn IconButtonSize.square_token(size: IconButtonSize) -> material.shape.ShapeToken {
+    match size {
+        .ExtraSmall | .Small => .Medium
+        .Medium => .Large
+        .Large | .ExtraLarge => .ExtraLarge
+    }
+}
+
+/// M3E shape scale token for the pressed morph shape of `size`.
+@budget(max_heap_allocs: 0)
+pub fn IconButtonSize.pressed_token(size: IconButtonSize) -> material.shape.ShapeToken {
+    match size {
+        .ExtraSmall | .Small => .Small
+        .Medium => .Medium
+        .Large | .ExtraLarge => .Large
+    }
+}
+
+/// Resolves the pressed corner radius in points for `(size, width)` against `shapes`.
+@budget(max_heap_allocs: 0)
+pub fn IconButtonSize.pressed_radius_for(
+    size: IconButtonSize,
+    width: IconButtonWidth,
+    shapes: material.shape.Shapes,
+) -> f32 {
+    let w = size.width_for(width)
+    let h = size.metrics().height
+    shapes.get(size.pressed_token()).resolve(w, h).tl
+}
+
+/// Resolves the resting corner radius in points for `(size, width, shape)` against `shapes`.
+@budget(max_heap_allocs: 0)
+pub fn IconButtonSize.resting_radius_for(
+    size: IconButtonSize,
+    width: IconButtonWidth,
+    shape: ButtonShape,
+    shapes: material.shape.Shapes,
+) -> f32 {
+    let w = size.width_for(width)
+    let h = size.metrics().height
+    match shape {
+        .Round => shapes.get(.Full).resolve(w, h).tl
+        .Square => shapes.get(size.square_token()).resolve(w, h).tl
+    }
+}
+
+/// Resolves the resting toggle corner radius in points against `shapes`: unchecked keeps
+/// `shape`, while checked morphs between `Round` and `Square` per M3E specs.
+@budget(max_heap_allocs: 0)
+pub fn IconButtonSize.toggle_radius_for(
+    size: IconButtonSize,
+    width: IconButtonWidth,
+    shape: ButtonShape,
+    checked: bool,
+    shapes: material.shape.Shapes,
+) -> f32 {
+    let effective: ButtonShape = if checked {
+        match shape {
+            .Round => .Square
+            .Square => .Round
+        }
+    } else {
+        shape
+    }
+    size.resting_radius_for(width, effective, shapes)
+}
+
+/// Resting corner radius in points for a standard icon button using the baseline shape scale.
+@budget(max_heap_allocs: 0)
+pub fn IconButtonSize.resting_radius(
+    size: IconButtonSize,
+    width: IconButtonWidth,
+    shape: ButtonShape,
+) -> f32 {
+    size.resting_radius_for(width, shape, material.shape.Shapes.baseline())
+}
+
+/// Resting corner radius in points for an icon toggle button using the baseline shape scale.
+@budget(max_heap_allocs: 0)
+pub fn IconButtonSize.toggle_radius(
+    size: IconButtonSize,
+    width: IconButtonWidth,
+    shape: ButtonShape,
+    checked: bool,
+) -> f32 {
+    size.toggle_radius_for(width, shape, checked, material.shape.Shapes.baseline())
+}
+
+/// Configuration for `material.icon_button` and `material.press_icon_button`.
+@derive(Copy, Eq)
+pub struct IconButtonStyle {
+    pub variant: IconButtonVariant = .Standard
+    pub size: IconButtonSize = .Small
+    pub width: IconButtonWidth = .Default
+    pub shape: ButtonShape = .Round
+    pub disabled: bool = false
+    /// Enforces M3's 48×48 pt minimum touch target on `ExtraSmall` and `Small` icon buttons
+    /// via a transparent centered hit wrapper (`true` by default). Set `false` in dense
+    /// desktop toolbars or compact control strips.
+    pub min_touch_target: bool = true
+}
+
+/// Configuration for `material.icon_toggle_button` and `material.press_icon_toggle_button`.
+@derive(Copy, Eq)
+pub struct IconToggleButtonStyle {
+    pub variant: IconButtonVariant = .Standard
+    pub size: IconButtonSize = .Small
+    pub width: IconButtonWidth = .Default
+    pub shape: ButtonShape = .Round
+    /// Optional alternate icon rendered when `checked` is `true` (`.None` keeps `icon`).
+    pub selected_icon: Option<material.icon.Icon> = .None
+    pub disabled: bool = false
+    /// Enforces M3's 48×48 pt minimum touch target on `ExtraSmall` and `Small` icon toggle
+    /// buttons via a transparent centered hit wrapper (`true` by default). Set `false` in
+    /// dense desktop toolbars or compact control strips.
+    pub min_touch_target: bool = true
+}
+
+priv struct IconButtonColors {
+    bg: ui.Color
+    fg: ui.Color
+    state_layer: ui.Color
+    border: ui.Color
+    border_w: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_icon_button_colors(
+    c: material.color.ColorScheme,
+    variant: IconButtonVariant,
+    outline_w: f32,
+    disabled: bool,
+) -> IconButtonColors {
+    if disabled {
+        let dis_fg = material.surface.disabled_content(c)
+        let dis_bg = material.surface.disabled_container(c)
+        return match variant {
+            .Standard => IconButtonColors {
+                bg: ui.Color.clear(), fg: dis_fg, state_layer: ui.Color.clear(),
+                border: ui.Color.clear(), border_w: 0.0,
+            }
+            .Filled | .Tonal => IconButtonColors {
+                bg: dis_bg, fg: dis_fg, state_layer: ui.Color.clear(),
+                border: ui.Color.clear(), border_w: 0.0,
+            }
+            .Outlined => IconButtonColors {
+                bg: ui.Color.clear(), fg: dis_fg, state_layer: ui.Color.clear(),
+                border: dis_bg, border_w: outline_w,
+            }
+        }
+    }
+    match variant {
+        .Standard => IconButtonColors {
+            bg: ui.Color.clear(), fg: c.on_surface_variant,
+            state_layer: c.on_surface_variant,
+            border: ui.Color.clear(), border_w: 0.0,
+        }
+        .Filled => IconButtonColors {
+            bg: c.primary, fg: c.on_primary, state_layer: c.on_primary,
+            border: ui.Color.clear(), border_w: 0.0,
+        }
+        .Tonal => IconButtonColors {
+            bg: c.secondary_container, fg: c.on_secondary_container,
+            state_layer: c.on_secondary_container,
+            border: ui.Color.clear(), border_w: 0.0,
+        }
+        .Outlined => IconButtonColors {
+            bg: ui.Color.clear(), fg: c.on_surface_variant,
+            state_layer: c.on_surface_variant,
+            border: c.outline_variant, border_w: outline_w,
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_icon_toggle_colors(
+    c: material.color.ColorScheme,
+    variant: IconButtonVariant,
+    checked: bool,
+    outline_w: f32,
+    disabled: bool,
+) -> IconButtonColors {
+    if disabled {
+        let dis_fg = material.surface.disabled_content(c)
+        let dis_bg = material.surface.disabled_container(c)
+        return match variant {
+            .Standard => IconButtonColors {
+                bg: ui.Color.clear(), fg: dis_fg, state_layer: ui.Color.clear(),
+                border: ui.Color.clear(), border_w: 0.0,
+            }
+            .Outlined if !checked => IconButtonColors {
+                bg: ui.Color.clear(), fg: dis_fg, state_layer: ui.Color.clear(),
+                border: dis_bg, border_w: outline_w,
+            }
+            .Outlined | .Filled | .Tonal => IconButtonColors {
+                bg: dis_bg, fg: dis_fg, state_layer: ui.Color.clear(),
+                border: ui.Color.clear(), border_w: 0.0,
+            }
+        }
+    }
+    match variant {
+        .Standard => if checked {
+            IconButtonColors {
+                bg: ui.Color.clear(), fg: c.primary, state_layer: c.primary,
+                border: ui.Color.clear(), border_w: 0.0,
+            }
+        } else {
+            IconButtonColors {
+                bg: ui.Color.clear(), fg: c.on_surface_variant,
+                state_layer: c.on_surface_variant,
+                border: ui.Color.clear(), border_w: 0.0,
+            }
+        }
+        .Filled => if checked {
+            IconButtonColors {
+                bg: c.primary, fg: c.on_primary, state_layer: c.on_primary,
+                border: ui.Color.clear(), border_w: 0.0,
+            }
+        } else {
+            IconButtonColors {
+                bg: material.surface.surface_at(c, .Level2), fg: c.on_surface_variant,
+                state_layer: c.on_surface_variant,
+                border: ui.Color.clear(), border_w: 0.0,
+            }
+        }
+        .Tonal => if checked {
+            IconButtonColors {
+                bg: c.secondary, fg: c.on_secondary, state_layer: c.on_secondary,
+                border: ui.Color.clear(), border_w: 0.0,
+            }
+        } else {
+            IconButtonColors {
+                bg: c.secondary_container, fg: c.on_secondary_container,
+                state_layer: c.on_secondary_container,
+                border: ui.Color.clear(), border_w: 0.0,
+            }
+        }
+        .Outlined => if checked {
+            IconButtonColors {
+                bg: c.inverse_surface, fg: c.inverse_on_surface,
+                state_layer: c.inverse_on_surface,
+                border: ui.Color.clear(), border_w: 0.0,
+            }
+        } else {
+            IconButtonColors {
+                bg: ui.Color.clear(), fg: c.on_surface_variant,
+                state_layer: c.on_surface_variant,
+                border: c.outline_variant, border_w: outline_w,
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn icon_button_a11y_flags(is_toggle: bool, checked: bool, disabled: bool) -> u8 {
+    let dis: u8 = if disabled { ui.DISABLED } else { 0u8 }
+    let tog: u8 = if is_toggle {
+        if checked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    } else {
+        0u8
+    }
+    dis | tog
+}
+
+@derive(Copy)
+priv struct IconButtonGeometry {
+    vis_w_pt: f32
+    vis_h_pt: f32
+    max_radius: f32
+    vis_w: ui.Sizing
+    vis_h: ui.Sizing
+    hit_w: ui.Sizing
+    hit_h: ui.Sizing
+    needs_wrap: bool
+}
+
+@budget(max_heap_allocs: 0)
+priv fn compute_icon_button_geometry(
+    size: IconButtonSize,
+    width: IconButtonWidth,
+    min_touch_target: bool,
+) -> IconButtonGeometry {
+    let vis_w_pt = size.width_for(width)
+    let vis_h_pt = size.metrics().height
+    let max_radius = std.num.min<f32>(vis_w_pt, vis_h_pt) * 0.5
+    let needs_wrap = min_touch_target && (vis_w_pt < MIN_TOUCH_TARGET || vis_h_pt < MIN_TOUCH_TARGET)
+    let hit_w_pt = std.num.max<f32>(vis_w_pt, MIN_TOUCH_TARGET)
+    let hit_h_pt = std.num.max<f32>(vis_h_pt, MIN_TOUCH_TARGET)
+    IconButtonGeometry {
+        vis_w_pt
+        vis_h_pt
+        max_radius
+        vis_w: .Fixed { pt: vis_w_pt }
+        vis_h: .Fixed { pt: vis_h_pt }
+        hit_w: .Fixed { pt: hit_w_pt }
+        hit_h: .Fixed { pt: hit_h_pt }
+        needs_wrap
+    }
+}
+
+priv fn draw_icon_button_content<Msg>(
+    mut v: ui.View<Msg>,
+    icon: material.icon.Icon,
+    icon_size: f32,
+) needs { material.surface.ContentColor } {
+    let fg = material.surface.ContentColor.color()
+    v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        material.icon.draw(mut v, "icon", icon, icon_size, fg)
+    }
+}
+
+priv fn draw_disabled_icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    geo: IconButtonGeometry,
+    icon_size: f32,
+    radius: f32,
+    rc: IconButtonColors,
+    is_toggle: bool,
+    checked: bool,
+    move msg: Msg,
+) {
+    let flags = icon_button_a11y_flags(is_toggle, checked, true)
+    let box_st = v.style(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg: .None
+        pressed_bg: .None
+        color: .Some(rc.fg)
+        border_w: rc.border_w
+        border: if rc.border_w > 0.0 { .Some(rc.border) } else { .None }
+        radius: std.num.clamp<f32>(radius, 0.0, geo.max_radius)
+        corners: .Rounded
+        pad: ui.Insets.zero()
+    })
+    if geo.needs_wrap {
+        {
+            let g: ui.Group = v.open_row(key, ui.Box { w: geo.hit_w, h: geo.hit_h, align: .Center, justify: .Center })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box { w: geo.vis_w, h: geo.vis_h, style: box_st })
+            defer v.end(move pg)
+            v.decorative()
+            provide { material.surface.ContentColor.Of(rc.fg) } {
+                draw_icon_button_content(mut v, icon, icon_size)
+            }
+        }
+        v.on_click(move msg)
+        v.describe_label(label)
+        v.describe(flags, "")
+        return
+    }
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box { style: box_st, w: geo.vis_w, h: geo.vis_h })
+        defer v.end(move g)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            draw_icon_button_content(mut v, icon, icon_size)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    v.describe(flags, "")
+}
+
+priv fn draw_stateless_icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    geo: IconButtonGeometry,
+    icon_size: f32,
+    radius: f32,
+    rc: IconButtonColors,
+    mo: material.motion.MotionScheme,
+    is_toggle: bool,
+    checked: bool,
+    move msg: Msg,
+) {
+    let hover_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)
+    let pressed_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.PRESSED_ALPHA)
+    let id = v.scope_id().child(key)
+    let flags = icon_button_a11y_flags(is_toggle, checked, false)
+    // Drive toggle corner-radius morphing via `View.spring` while keeping `Style.transition`
+    // at `.Inherit` so icon buttons never accidentally opt into FLIP X/Y layout sliding.
+    let eff_radius = if is_toggle {
+        std.num.clamp<f32>(v.spring(key, radius, mo.token(.FastSpatial)), 0.0, geo.max_radius)
+    } else {
+        std.num.clamp<f32>(radius, 0.0, geo.max_radius)
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        color: .Some(rc.fg)
+        border_w: rc.border_w
+        border: if rc.border_w > 0.0 { .Some(rc.border) } else { .None }
+        radius: eff_radius
+        corners: .Rounded
+        pad: ui.Insets.zero()
+        inherit_hover: geo.needs_wrap
+        focus_for: id
+    })
+    if geo.needs_wrap {
+        {
+            let g: ui.Group = v.open_row(key, ui.Box { w: geo.hit_w, h: geo.hit_h, align: .Center, justify: .Center })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box { w: geo.vis_w, h: geo.vis_h, style: st })
+            defer v.end(move pg)
+            v.decorative()
+            provide { material.surface.ContentColor.Of(rc.fg) } {
+                draw_icon_button_content(mut v, icon, icon_size)
+            }
+        }
+        v.on_click(move msg)
+        v.describe_label(label)
+        if flags != 0u8 { v.describe(flags, "") }
+        return
+    }
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box { w: geo.vis_w, h: geo.vis_h, style: st })
+        defer v.end(move g)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            draw_icon_button_content(mut v, icon, icon_size)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    if flags != 0u8 { v.describe(flags, "") }
+}
+
+priv fn draw_pressable_icon_button<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    geo: IconButtonGeometry,
+    icon_size: f32,
+    resting_radius: f32,
+    pressed_radius: f32,
+    rc: IconButtonColors,
+    mo: material.motion.MotionScheme,
+    is_toggle: bool,
+    checked: bool,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let id = v.scope_id().child(key)
+    let pressed = press.is_pressed(id)
+    let ripple = material.surface.sample_ripple(mut v, key, press)
+    let target_r = if pressed { pressed_radius } else { resting_radius }
+    let cur_r = std.num.clamp<f32>(v.spring(key, target_r, mo.token(.FastSpatial)), 0.0, geo.max_radius)
+    let flags = icon_button_a11y_flags(is_toggle, checked, false)
+
+    // Preserve M3's single-state-layer invariant: keep `hover_bg`/`pressed_bg` at base `bg`
+    // while pointer-pressed AND throughout the post-release ripple fade-out so an 8% hover
+    // fill never stacks underneath a fading ripple.
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(rc.bg), .Some(rc.bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.FOCUS_ALPHA)),
+        )
+    }
+
+    // Drive corner-radius morphing exclusively via `View.spring` and leave `Style.transition`
+    // at `.Inherit` so icon buttons never opt into unintended FLIP X/Y layout sliding.
+    let box_st = v.style(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(rc.fg)
+        border_w: rc.border_w
+        border: if rc.border_w > 0.0 { .Some(rc.border) } else { .None }
+        radius: cur_r
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: geo.needs_wrap
+        focus_for: id
+    })
+
+    if geo.needs_wrap {
+        let dx = std.num.max<f32>((press.w - geo.vis_w_pt) * 0.5, 0.0)
+        let dy = std.num.max<f32>((press.h - geo.vis_h_pt) * 0.5, 0.0)
+        let local_press = material.surface.Press {
+            x: std.num.clamp<f32>(press.x - dx, 0.0, geo.vis_w_pt)
+            y: std.num.clamp<f32>(press.y - dy, 0.0, geo.vis_h_pt)
+            w: geo.vis_w_pt
+            h: geo.vis_h_pt
+            ..press
+        }
+        {
+            let g: ui.Group = v.open_row(key, ui.Box { w: geo.hit_w, h: geo.hit_h, align: .Center, justify: .Center })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box { w: geo.vis_w, h: geo.vis_h, style: box_st })
+            defer v.end(move pg)
+            v.decorative()
+            material.surface.paint_ripple(mut v, id, local_press, ripple, rc.state_layer)
+            provide { material.surface.ContentColor.Of(rc.fg) } {
+                draw_icon_button_content(mut v, icon, icon_size)
+            }
+        }
+        v.on_click(on_action(.Activate(action.clone())))
+        v.describe_label(label)
+        if flags != 0u8 { v.describe(flags, "") }
+        material.surface.attach_press(mut v, id, on_action, move action)
+        return
+    }
+
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box { style: box_st, w: geo.vis_w, h: geo.vis_h })
+        defer v.end(move g)
+        material.surface.paint_ripple(mut v, id, press, ripple, rc.state_layer)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            draw_icon_button_content(mut v, icon, icon_size)
+        }
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    v.describe_label(label)
+    if flags != 0u8 { v.describe(flags, "") }
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+/// Emits a themed M3E icon button with zero extra model state.
+///
+/// `label` is always required as the accessible screen-reader name (`Role.Button`).
+pub fn icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    spec: IconButtonStyle,
+    move msg: Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let m = spec.size.metrics()
+    let geo = compute_icon_button_geometry(spec.size, spec.width, spec.min_touch_target)
+    let radius = spec.size.resting_radius_for(spec.width, spec.shape, sh)
+    let rc = resolve_icon_button_colors(c, spec.variant, m.outline_w, spec.disabled)
+    if spec.disabled {
+        draw_disabled_icon_button(mut v, key, icon, label, geo, m.icon_size, radius, rc, false, false, move msg)
+        return
+    }
+    draw_stateless_icon_button(mut v, key, icon, label, geo, m.icon_size, radius, rc, mo, false, false, move msg)
+}
+
+/// Emits a default-sized (`Small`, `Default` width, `Round`) M3E Standard icon button.
+pub fn standard_icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    move msg: Msg,
+) needs { Theme } {
+    icon_button(mut v, key, icon, label, IconButtonStyle { variant: .Standard }, move msg)
+}
+
+/// Emits a default-sized (`Small`, `Default` width, `Round`) M3E Filled icon button.
+pub fn filled_icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    move msg: Msg,
+) needs { Theme } {
+    icon_button(mut v, key, icon, label, IconButtonStyle { variant: .Filled }, move msg)
+}
+
+/// Emits a default-sized (`Small`, `Default` width, `Round`) M3E Tonal icon button.
+pub fn tonal_icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    move msg: Msg,
+) needs { Theme } {
+    icon_button(mut v, key, icon, label, IconButtonStyle { variant: .Tonal }, move msg)
+}
+
+/// Emits a default-sized (`Small`, `Default` width, `Round`) M3E Outlined icon button.
+pub fn outlined_icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    move msg: Msg,
+) needs { Theme } {
+    icon_button(mut v, key, icon, label, IconButtonStyle { variant: .Outlined }, move msg)
+}
+
+/// Emits a themed M3E Icon Toggle button that morphs its corner radius (`Round <-> Square`),
+/// swaps colors, and optionally switches to `spec.selected_icon` when `checked` is `true`.
+pub fn icon_toggle_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    checked: bool,
+    spec: IconToggleButtonStyle,
+    move msg: Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let m = spec.size.metrics()
+    let geo = compute_icon_button_geometry(spec.size, spec.width, spec.min_touch_target)
+    let radius = spec.size.toggle_radius_for(spec.width, spec.shape, checked, sh)
+    let rc = resolve_icon_toggle_colors(c, spec.variant, checked, m.outline_w, spec.disabled)
+    let eff_icon = if checked { spec.selected_icon ?? icon } else { icon }
+    if spec.disabled {
+        draw_disabled_icon_button(mut v, key, eff_icon, label, geo, m.icon_size, radius, rc, true, checked, move msg)
+        return
+    }
+    draw_stateless_icon_button(mut v, key, eff_icon, label, geo, m.icon_size, radius, rc, mo, true, checked, move msg)
+}
+
+/// Emits an expressive M3E icon button with springy pressed corner-radius morphing and a
+/// clipped circular press ripple via `material.surface.{sample_ripple,paint_ripple,attach_press}`.
+///
+/// Route `material.surface.PressAction<A>` through `s.press.route(move act)` in `on`:
+/// activation automatically clears the active press while preserving ripple fade-out.
+pub fn press_icon_button<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    spec: IconButtonStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let m = spec.size.metrics()
+    let geo = compute_icon_button_geometry(spec.size, spec.width, spec.min_touch_target)
+    let radius = spec.size.resting_radius_for(spec.width, spec.shape, sh)
+    let pressed_r = spec.size.pressed_radius_for(spec.width, sh)
+    let rc = resolve_icon_button_colors(c, spec.variant, m.outline_w, spec.disabled)
+    if spec.disabled {
+        draw_disabled_icon_button(
+            mut v, key, icon, label, geo, m.icon_size, radius, rc, false, false,
+            on_action(.Activate(move action)),
+        )
+        return
+    }
+    draw_pressable_icon_button(
+        mut v, key, icon, label, geo, m.icon_size, radius, pressed_r, rc, mo, false, false,
+        press, on_action, move action,
+    )
+}
+
+/// Emits an expressive M3E icon toggle button combining `Round <-> Square` checked morphing,
+/// optional `selected_icon` swap, springy pressed corner-radius morphing, and a clipped
+/// circular press ripple via `material.surface.{sample_ripple,paint_ripple,attach_press}`.
+///
+/// Route `material.surface.PressAction<A>` through `s.press.route(move act)` in `on`:
+/// activation automatically clears the active press while preserving ripple fade-out.
+pub fn press_icon_toggle_button<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    checked: bool,
+    spec: IconToggleButtonStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let m = spec.size.metrics()
+    let geo = compute_icon_button_geometry(spec.size, spec.width, spec.min_touch_target)
+    let radius = spec.size.toggle_radius_for(spec.width, spec.shape, checked, sh)
+    let pressed_r = spec.size.pressed_radius_for(spec.width, sh)
+    let rc = resolve_icon_toggle_colors(c, spec.variant, checked, m.outline_w, spec.disabled)
+    let eff_icon = if checked { spec.selected_icon ?? icon } else { icon }
+    if spec.disabled {
+        draw_disabled_icon_button(
+            mut v, key, eff_icon, label, geo, m.icon_size, radius, rc, true, checked,
+            on_action(.Activate(move action)),
+        )
+        return
+    }
+    draw_pressable_icon_button(
+        mut v, key, eff_icon, label, geo, m.icon_size, radius, pressed_r, rc, mo, true, checked,
+        press, on_action, move action,
+    )
+}

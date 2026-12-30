@@ -42,18 +42,18 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 ### Actions
 
 - [x] **Buttons (Filled, Tonal, Elevated, Outlined, Text, Toggle & Shape Morphing)** — [Overview](https://m3.material.io/components/buttons/overview) · [Specs](https://m3.material.io/components/buttons/specs) · [Guidelines](https://m3.material.io/components/buttons/guidelines)
-- [ ] **Icon Buttons (Standard, Filled, Tonal, Outlined, Toggle & Widths)** — [Overview](https://m3.material.io/components/icon-buttons/overview) · [Specs](https://m3.material.io/components/icon-buttons/specs) · [Guidelines](https://m3.material.io/components/icon-buttons/guidelines)
-- [ ] **Split Button** — [Overview](https://m3.material.io/components/split-button/overview) · [Specs](https://m3.material.io/components/split-button/specs) · [Guidelines](https://m3.material.io/components/split-button/guidelines)
-- [ ] **Button Groups (Standard & Connected)** — [Overview](https://m3.material.io/components/button-groups/overview) · [Specs](https://m3.material.io/components/button-groups/specs) · [Guidelines](https://m3.material.io/components/button-groups/guidelines)
+- [x] **Icon Buttons (Standard, Filled, Tonal, Outlined, Toggle & Widths)** — [Overview](https://m3.material.io/components/icon-buttons/overview) · [Specs](https://m3.material.io/components/icon-buttons/specs) · [Guidelines](https://m3.material.io/components/icon-buttons/guidelines)
+- [x] **Split Button** — [Overview](https://m3.material.io/components/split-button/overview) · [Specs](https://m3.material.io/components/split-button/specs) · [Guidelines](https://m3.material.io/components/split-button/guidelines)
+- [x] **Button Groups (Standard & Connected)** — [Overview](https://m3.material.io/components/button-groups/overview) · [Specs](https://m3.material.io/components/button-groups/specs) · [Guidelines](https://m3.material.io/components/button-groups/guidelines)
 - [ ] **Segmented Buttons** — [Overview](https://m3.material.io/components/segmented-buttons/overview) · [Specs](https://m3.material.io/components/segmented-buttons/specs) · [Guidelines](https://m3.material.io/components/segmented-buttons/guidelines)
-- [ ] **Floating Action Button (Small, Standard, Medium, Large)** — [Overview](https://m3.material.io/components/floating-action-button/overview) · [Specs](https://m3.material.io/components/floating-action-button/specs) · [Guidelines](https://m3.material.io/components/floating-action-button/guidelines)
-- [ ] **Extended FAB** — [Overview](https://m3.material.io/components/extended-fab/overview) · [Specs](https://m3.material.io/components/extended-fab/specs) · [Guidelines](https://m3.material.io/components/extended-fab/guidelines)
-- [ ] **FAB Menu** — [Overview](https://m3.material.io/components/fab-menu/overview) · [Specs](https://m3.material.io/components/fab-menu/specs) · [Guidelines](https://m3.material.io/components/fab-menu/guidelines)
+- [x] **Floating Action Button (Small, Standard, Medium, Large)** — [Overview](https://m3.material.io/components/floating-action-button/overview) · [Specs](https://m3.material.io/components/floating-action-button/specs) · [Guidelines](https://m3.material.io/components/floating-action-button/guidelines)
+- [x] **Extended FAB** — [Overview](https://m3.material.io/components/extended-fab/overview) · [Specs](https://m3.material.io/components/extended-fab/specs) · [Guidelines](https://m3.material.io/components/extended-fab/guidelines)
+- [x] **FAB Menu** — [Overview](https://m3.material.io/components/fab-menu/overview) · [Specs](https://m3.material.io/components/fab-menu/specs) · [Guidelines](https://m3.material.io/components/fab-menu/guidelines)
 
 ### Communication & Progress
 
-- [ ] **Loading Indicator (Morphing Polygon & Contained)** — [Overview](https://m3.material.io/components/loading-indicator/overview) · [Specs](https://m3.material.io/components/loading-indicator/specs) · [Guidelines](https://m3.material.io/components/loading-indicator/guidelines)
-- [ ] **Progress Indicators (Linear, Circular, Wavy Expressive)** — [Overview](https://m3.material.io/components/progress-indicators/overview) · [Specs](https://m3.material.io/components/progress-indicators/specs) · [Guidelines](https://m3.material.io/components/progress-indicators/guidelines)
+- [x] **Loading Indicator (Morphing Polygon & Contained)** — [Overview](https://m3.material.io/components/loading-indicator/overview) · [Specs](https://m3.material.io/components/loading-indicator/specs) · [Guidelines](https://m3.material.io/components/loading-indicator/guidelines)
+- [x] **Progress Indicators (Linear, Circular, Wavy Expressive)** — [Overview](https://m3.material.io/components/progress-indicators/overview) · [Specs](https://m3.material.io/components/progress-indicators/specs) · [Guidelines](https://m3.material.io/components/progress-indicators/guidelines)
 - [ ] **Badges** — [Overview](https://m3.material.io/components/badges/overview) · [Specs](https://m3.material.io/components/badges/specs) · [Guidelines](https://m3.material.io/components/badges/guidelines)
 - [ ] **Snackbar** — [Overview](https://m3.material.io/components/snackbar/overview) · [Specs](https://m3.material.io/components/snackbar/specs) · [Guidelines](https://m3.material.io/components/snackbar/guidelines)
 - [ ] **Tooltips (Plain & Rich)** — [Overview](https://m3.material.io/components/tooltips/overview) · [Specs](https://m3.material.io/components/tooltips/specs) · [Guidelines](https://m3.material.io/components/tooltips/guidelines)
@@ -80,13 +80,13 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 
 ### Selection & Text Inputs
 
-- [ ] **Checkbox (Checked, Unchecked, Indeterminate)** — [Overview](https://m3.material.io/components/checkbox/overview) · [Specs](https://m3.material.io/components/checkbox/specs) · [Guidelines](https://m3.material.io/components/checkbox/guidelines)
+- [x] **Checkbox (Checked, Unchecked, Indeterminate)** — [Overview](https://m3.material.io/components/checkbox/overview) · [Specs](https://m3.material.io/components/checkbox/specs) · [Guidelines](https://m3.material.io/components/checkbox/guidelines)
 - [ ] **Chips (Assist, Filter, Input, Suggestion)** — [Overview](https://m3.material.io/components/chips/overview) · [Specs](https://m3.material.io/components/chips/specs) · [Guidelines](https://m3.material.io/components/chips/guidelines)
 - [ ] **Date Pickers (Docked, Modal, Input)** — [Overview](https://m3.material.io/components/date-pickers/overview) · [Specs](https://m3.material.io/components/date-pickers/specs) · [Guidelines](https://m3.material.io/components/date-pickers/guidelines)
 - [ ] **Menus (Standard & Vibrant/Expressive)** — [Overview](https://m3.material.io/components/menus/overview) · [Specs](https://m3.material.io/components/menus/specs) · [Guidelines](https://m3.material.io/components/menus/guidelines)
-- [ ] **Radio Button** — [Overview](https://m3.material.io/components/radio-button/overview) · [Specs](https://m3.material.io/components/radio-button/specs) · [Guidelines](https://m3.material.io/components/radio-button/guidelines)
+- [x] **Radio Button** — [Overview](https://m3.material.io/components/radio-button/overview) · [Specs](https://m3.material.io/components/radio-button/specs) · [Guidelines](https://m3.material.io/components/radio-button/guidelines)
 - [ ] **Sliders (Continuous, Centered, Range, Discrete & Expressive Stop Indicators)** — [Overview](https://m3.material.io/components/sliders/overview) · [Specs](https://m3.material.io/components/sliders/specs) · [Guidelines](https://m3.material.io/components/sliders/guidelines)
-- [ ] **Switch** — [Overview](https://m3.material.io/components/switch/overview) · [Specs](https://m3.material.io/components/switch/specs) · [Guidelines](https://m3.material.io/components/switch/guidelines)
+- [x] **Switch** — [Overview](https://m3.material.io/components/switch/overview) · [Specs](https://m3.material.io/components/switch/specs) · [Guidelines](https://m3.material.io/components/switch/guidelines)
 - [ ] **Text Fields (Filled & Outlined)** — [Overview](https://m3.material.io/components/text-fields/overview) · [Specs](https://m3.material.io/components/text-fields/specs) · [Guidelines](https://m3.material.io/components/text-fields/guidelines)
 - [ ] **Time Pickers (Dial & Input)** — [Overview](https://m3.material.io/components/time-pickers/overview) · [Specs](https://m3.material.io/components/time-pickers/specs) · [Guidelines](https://m3.material.io/components/time-pickers/guidelines)
 

@@ -1,0 +1,566 @@
+namespace material.split_button_tests
+
+@derive(Copy, Eq)
+enum Action {
+    Primary { tag: u64 }
+    ToggleMenu { tag: u64 }
+    DisabledHit
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Direct(Action)
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+@derive(Copy)
+struct Harness {
+    dark: bool = true
+    expanded_filled: bool = false
+    expanded_press: bool = false
+    primary_hits: u64 = 0
+    last_tag: u64 = 0
+    disabled_hits: u64 = 0
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        v.row("variants", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            material.split_button(
+                mut v, "sb_filled", "Save", s.expanded_filled,
+                material.SplitButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Star) },
+                .Direct(.Primary { tag: 1 }),
+                .Direct(.ToggleMenu { tag: 1 }),
+            )
+            material.split_button(
+                mut v, "sb_tonal", "Share", false,
+                material.SplitButtonStyle { variant: .Tonal, size: .Small },
+                .Direct(.Primary { tag: 2 }),
+                .Direct(.ToggleMenu { tag: 2 }),
+            )
+            material.split_button(
+                mut v, "sb_elevated", "Create", false,
+                material.SplitButtonStyle { variant: .Elevated, size: .Small, icon: .Some(.Add) },
+                .Direct(.Primary { tag: 3 }),
+                .Direct(.ToggleMenu { tag: 3 }),
+            )
+            material.split_button(
+                mut v, "sb_outlined", "Export", false,
+                material.SplitButtonStyle { variant: .Outlined, size: .Small },
+                .Direct(.Primary { tag: 4 }),
+                .Direct(.ToggleMenu { tag: 4 }),
+            )
+        }
+        v.row("sizes", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            material.split_button(
+                mut v, "sz_xs", "XS", false,
+                material.SplitButtonStyle { size: .ExtraSmall },
+                .Direct(.Primary { tag: 10 }), .Direct(.ToggleMenu { tag: 10 }),
+            )
+            material.split_button(
+                mut v, "sz_sm", "Small", false,
+                material.SplitButtonStyle { size: .Small },
+                .Direct(.Primary { tag: 11 }), .Direct(.ToggleMenu { tag: 11 }),
+            )
+            material.split_button(
+                mut v, "sz_md", "Medium", false,
+                material.SplitButtonStyle { size: .Medium },
+                .Direct(.Primary { tag: 12 }), .Direct(.ToggleMenu { tag: 12 }),
+            )
+            material.split_button(
+                mut v, "sz_lg", "Large", false,
+                material.SplitButtonStyle { size: .Large },
+                .Direct(.Primary { tag: 13 }), .Direct(.ToggleMenu { tag: 13 }),
+            )
+            material.split_button(
+                mut v, "sz_xl", "XL", false,
+                material.SplitButtonStyle { size: .ExtraLarge },
+                .Direct(.Primary { tag: 14 }), .Direct(.ToggleMenu { tag: 14 }),
+            )
+        }
+        v.row("pressable", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            material.press_split_button(
+                mut v, "psb_md", "Publish", s.expanded_press,
+                material.SplitButtonStyle { variant: .Filled, size: .Medium, icon: .Some(.Sparkles) },
+                s.press, wrap_interact,
+                .Primary { tag: 20 }, .ToggleMenu { tag: 20 },
+                "Publish options",
+            )
+            material.press_split_button(
+                mut v, "psb_dis_lead", "Locked", false,
+                material.SplitButtonStyle { variant: .Tonal, size: .Small, disabled_leading: true },
+                s.press, wrap_interact,
+                .DisabledHit, .ToggleMenu { tag: 21 },
+            )
+            material.press_split_button(
+                mut v, "psb_dis_trail", "Only main", false,
+                material.SplitButtonStyle { variant: .Outlined, size: .Small, disabled_trailing: true },
+                s.press, wrap_interact,
+                .Primary { tag: 22 }, .DisabledHit,
+            )
+            material.split_button(
+                mut v, "sb_dense", "Dense", false,
+                material.SplitButtonStyle { variant: .Tonal, size: .ExtraSmall, min_touch_target: false },
+                .Direct(.Primary { tag: 23 }), .Direct(.ToggleMenu { tag: 23 }),
+            )
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_action(mut s: Harness, action: Action) {
+    match action {
+        .Primary { tag } => {
+            s.primary_hits += 1
+            s.last_tag = tag
+        }
+        .ToggleMenu { tag } => {
+            if tag == 1 { s.expanded_filled = !s.expanded_filled }
+            if tag == 20 { s.expanded_press = !s.expanded_press }
+            s.last_tag = tag
+        }
+        .DisabledHit => {
+            s.disabled_hits += 1
+        }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(action) => apply_action(mut s, action)
+        .Interact(pa) => {
+            if s.press.route(move pa) is .Some(action) {
+                apply_action(mut s, action)
+            }
+        }
+    }
+    move cmds
+}
+
+test "M3E split button metrics and asymmetric LTR/RTL corner shapes match spec" {
+    assert material.SPLIT_BUTTON_GAP == 2.0
+
+    let xs = material.SplitButtonMetrics.for_size(.ExtraSmall)
+    let sm = material.SplitButtonMetrics.for_size(.Small)
+    let md = material.SplitButtonMetrics.for_size(.Medium)
+    let lg = material.SplitButtonMetrics.for_size(.Large)
+    let xl = material.SplitButtonMetrics.for_size(.ExtraLarge)
+
+    assert xs.height == 32.0 && xs.inner_radius == 4.0 && xs.pressed_inner_radius == 8.0 && xs.trailing_width == 48.0
+    assert xs.pad_start == 12.0 && xs.pad_end == 10.0 && xs.trailing_icon_size == 22.0
+    assert sm.height == 40.0 && sm.inner_radius == 4.0 && sm.pressed_inner_radius == 12.0 && sm.trailing_width == 48.0
+    assert sm.pad_start == 16.0 && sm.pad_end == 12.0 && sm.trailing_icon_size == 22.0
+    assert md.height == 56.0 && md.inner_radius == 4.0 && md.pressed_inner_radius == 12.0 && md.trailing_width == 56.0
+    assert lg.height == 96.0 && lg.inner_radius == 8.0 && lg.pressed_inner_radius == 20.0 && lg.outline_w == 2.0
+    assert xl.height == 136.0 && xl.inner_radius == 12.0 && xl.pressed_inner_radius == 20.0 && xl.outline_w == 3.0
+
+    let sh = material.shape.Shapes.baseline()
+
+    // LTR Small leading: outer left = 20, inner right = 4 (pressed: 12 per Compose M3 1.5.0).
+    let lead_ltr = material.split_leading_shape(.Small, false, sh).resolve(100.0, 40.0)
+    assert lead_ltr.tl == 20.0 && lead_ltr.bl == 20.0 && lead_ltr.tr == 4.0 && lead_ltr.br == 4.0
+    let lead_pressed = material.split_leading_shape(.Small, true, sh).resolve(100.0, 40.0)
+    assert lead_pressed.tl == 20.0 && lead_pressed.bl == 20.0 && lead_pressed.tr == 12.0 && lead_pressed.br == 12.0
+
+    // RTL Small leading mirrors outer to right (tr/br = 20) and inner to left (tl/bl = 4).
+    let lead_rtl = material.split_leading_shape(.Small, false, sh).mirrored().resolve(100.0, 40.0)
+    assert lead_rtl.tr == 20.0 && lead_rtl.br == 20.0 && lead_rtl.tl == 4.0 && lead_rtl.bl == 4.0
+
+    // LTR Small trailing: inner left = 4, outer right = 20; expanded or pressed morphs all 4 to 20.
+    let trail_ltr = material.split_trailing_shape(.Small, .Resting, sh).resolve(48.0, 40.0)
+    assert trail_ltr.tl == 4.0 && trail_ltr.bl == 4.0 && trail_ltr.tr == 20.0 && trail_ltr.br == 20.0
+    let trail_exp = material.split_trailing_shape(.Small, .Expanded, sh).resolve(48.0, 40.0)
+    assert trail_exp.tl == 20.0 && trail_exp.tr == 20.0 && trail_exp.br == 20.0 && trail_exp.bl == 20.0
+    let trail_prs = material.split_trailing_shape(.Small, .Pressed, sh).resolve(48.0, 40.0)
+    assert trail_prs.tl == 20.0 && trail_prs.tr == 20.0 && trail_prs.br == 20.0 && trail_prs.bl == 20.0
+
+    // RTL Small trailing mirrors outer to left (tl/bl = 20) and inner to right (tr/br = 4).
+    let trail_rtl = material.split_trailing_shape(.Small, .Resting, sh).mirrored().resolve(48.0, 40.0)
+    assert trail_rtl.tl == 20.0 && trail_rtl.bl == 20.0 && trail_rtl.tr == 4.0 && trail_rtl.br == 4.0
+}
+
+test "all 4 split button variants and 5 sizes lay out with exact 2pt gap, 48x48 touch targets, and 0 lint findings" {
+    let polarities = [true, false]
+    for dark in polarities {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(512, 1280.0, 480.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 1280.0, 480.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0
+
+        let root = ui.key("root")
+        let sizes = root.child("sizes")
+
+        // XS (32pt) & Small (40pt) get 48pt vertical touch targets while preserving exact 2pt visual gap.
+        let xs_l_hit = sizes.child("sz_xs").child("leading")
+        let xs_t_hit = sizes.child("sz_xs").child("trailing")
+        let .Some(r_xs_lh) = rect_of(w.slab.shown, xs_l_hit) else { assert false; return }
+        let .Some(r_xs_th) = rect_of(w.slab.shown, xs_t_hit) else { assert false; return }
+        let .Some(r_xs_lp) = rect_of(w.slab.shown, xs_l_hit.child("pill")) else { assert false; return }
+        let .Some(r_xs_tp) = rect_of(w.slab.shown, xs_t_hit.child("pill")) else { assert false; return }
+        assert r_xs_lh.w >= 48.0 && r_xs_lh.h == 48.0
+        assert r_xs_th.w == 48.0 && r_xs_th.h == 48.0
+        assert r_xs_lp.h == 32.0 && r_xs_tp.h == 32.0
+        assert std.f32.abs((r_xs_tp.x - (r_xs_lp.x + r_xs_lp.w)) - 2.0) < 0.05
+
+        // Medium, Large, XL render directly with no wrapper and exact 2pt gap.
+        let .Some(r_md_l) = rect_of(w.slab.shown, sizes.child("sz_md").child("leading")) else { assert false; return }
+        let .Some(r_md_t) = rect_of(w.slab.shown, sizes.child("sz_md").child("trailing")) else { assert false; return }
+        assert r_md_l.h == 56.0 && r_md_t.h == 56.0 && r_md_t.w == 56.0
+        assert std.f32.abs((r_md_t.x - (r_md_l.x + r_md_l.w)) - 2.0) < 0.05
+
+        let .Some(r_lg_t) = rect_of(w.slab.shown, sizes.child("sz_lg").child("trailing")) else { assert false; return }
+        let .Some(r_xl_t) = rect_of(w.slab.shown, sizes.child("sz_xl").child("trailing")) else { assert false; return }
+        assert r_lg_t.h == 96.0 && r_xl_t.h == 136.0
+
+        // Dense opt-out omits wrapper.
+        let dense_l = root.child("pressable").child("sb_dense").child("leading")
+        let .Some(r_dense) = rect_of(w.slab.shown, dense_l) else { assert false; return }
+        assert r_dense.h == 32.0
+        assert w.slab.shown.find(dense_l.child("pill")) is .None
+
+        // Verify all 4 variant color roles & Style.transition: .Inherit.
+        let scheme = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let vars = root.child("variants")
+        let .Some(fi) = w.slab.shown.find(vars.child("sb_filled").child("leading").child("pill")) else { assert false; return }
+        let .Some(ti) = w.slab.shown.find(vars.child("sb_tonal").child("leading").child("pill")) else { assert false; return }
+        let .Some(ei) = w.slab.shown.find(vars.child("sb_elevated").child("leading").child("pill")) else { assert false; return }
+        let .Some(oi) = w.slab.shown.find(vars.child("sb_outlined").child("leading").child("pill")) else { assert false; return }
+        assert w.slab.shown.style[fi].bg == .Some(scheme.primary)
+        assert w.slab.shown.style[fi].color == .Some(scheme.on_primary)
+        assert w.slab.shown.style[fi].transition is .Inherit
+        assert w.slab.shown.style[ti].bg == .Some(scheme.secondary_container)
+        assert w.slab.shown.style[ei].bg == .Some(scheme.surface_container_low)
+        assert w.slab.shown.style[ei].shadow_alpha > 0.0
+        assert w.slab.shown.style[oi].bg == .Some(ui.Color.clear())
+        assert w.slab.shown.style[oi].border == .Some(scheme.outline_variant)
+        assert w.slab.shown.style[oi].border_w == 1.0
+    }
+}
+
+test "trailing expand morphs inner corners to Full, rotates chevron 180 deg, and exposes Role.Button + EXPANDED" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 1280.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let sb = ui.key("root").child("variants").child("sb_filled")
+    let lead_id = sb.child("leading")
+    let trail_id = sb.child("trailing")
+    let trail_pill = trail_id.child("pill")
+    let chev_id = trail_pill.child("content").child("chevron")
+
+    // Unexpanded: trailing has asymmetric radii (tl=bl=4, tr=br=20) and no EXPANDED flag.
+    let .Some(t0_ix) = w.slab.shown.find(trail_pill) else { assert false; return }
+    let .Some(r0) = w.slab.shown.style[t0_ix].radii else { assert false; return }
+    assert r0.tl == 4.0 && r0.bl == 4.0 && r0.tr == 20.0 && r0.br == 20.0
+    let .Some(sem0) = w.a11y.node(trail_id) else { assert false; return }
+    assert sem0.role is .Button && (sem0.flags & ui.EXPANDED) == 0u8
+    assert w.a11y.speak(trail_id) == "More options, button"
+
+    // Verify unexpanded chevron points downward (apex y1 > start y0).
+    let .Some(chev_node0) = w.slab.v.decl.find(chev_id) else { assert false; return }
+    let apex0_y: f32 = 0.0
+    let tip0_y: f32 = 0.0
+    for rec in w.slab.v.decl.canvases {
+        if rec.node == chev_node0 {
+            assert rec.pure && (rec.to - rec.from) == 2u32 && rec.dropped == 0u32
+            let st0 = w.slab.v.decl.strokes[rec.from.to_u64()]
+            tip0_y = std.simd.f32x4.to_array(st0.ctrl)[1u64]
+            apex0_y = std.simd.f32x4.to_array(st0.end_w)[1u64]
+        }
+    }
+    assert apex0_y > tip0_y + 2.0
+
+    // Activate leading independently -> fires primary without expanding menu.
+    w.input_with(mut s, .Activate { id: lead_id }, draw_harness, on_harness)
+    assert s.primary_hits == 1 && s.last_tag == 1 && !s.expanded_filled
+
+    // Activate trailing -> sets expanded = true and exposes ui.EXPANDED.
+    w.input_with(mut s, .Activate { id: trail_id }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert s.expanded_filled
+    let .Some(sem1) = w.a11y.node(trail_id) else { assert false; return }
+    assert sem1.role is .Button && (sem1.flags & ui.EXPANDED) != 0u8
+    assert w.a11y.speak(trail_id) == "More options, button, expanded"
+
+    // Mid-flight (32ms): inner corners are actively springing between 4 and 20.
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(tm_ix) = w.slab.shown.find(trail_pill) else { assert false; return }
+    if w.slab.shown.style[tm_ix].radii is .Some(rm) {
+        assert rm.tl > 4.0 && rm.tr == 20.0
+    } else {
+        assert w.slab.shown.style[tm_ix].radius > 4.0
+    }
+
+    // Settled (800ms): trailing morphs into a uniform full pill (20pt) and chevron points UP (apex y1 < tip y0).
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(t1_ix) = w.slab.shown.find(trail_pill) else { assert false; return }
+    if w.slab.shown.style[t1_ix].radii is .Some(r1) {
+        assert std.f32.abs(r1.tl - 20.0) < 0.05 && std.f32.abs(r1.tr - 20.0) < 0.05
+    } else {
+        assert std.f32.abs(w.slab.shown.style[t1_ix].radius - 20.0) < 0.05
+    }
+    let .Some(chev_node1) = w.slab.v.decl.find(chev_id) else { assert false; return }
+    let apex1_y: f32 = 0.0
+    let tip1_y: f32 = 0.0
+    for rec in w.slab.v.decl.canvases {
+        if rec.node == chev_node1 {
+            assert rec.pure && (rec.to - rec.from) == 2u32 && rec.dropped == 0u32
+            let st1 = w.slab.v.decl.strokes[rec.from.to_u64()]
+            tip1_y = std.simd.f32x4.to_array(st1.ctrl)[1u64]
+            apex1_y = std.simd.f32x4.to_array(st1.end_w)[1u64]
+        }
+    }
+    assert apex1_y < tip1_y - 2.0
+}
+
+test "press_split_button morphs inner corners on press, preserves single-state-layer ripple, and disables halves cleanly" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 1280.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let pressable = ui.key("root").child("pressable")
+    let psb = pressable.child("psb_md")
+    let lead_id = psb.child("leading")
+    let trail_id = psb.child("trailing")
+    let lead_rip = lead_id.child("ripple_wrap").child("ripple")
+    let scheme = material.color.ColorScheme.baseline_dark()
+
+    // Resting Medium leading: outer=28, inner=4, transition=.Inherit, clip_children=true.
+    let .Some(l0_ix) = w.slab.shown.find(lead_id) else { assert false; return }
+    let lead_r = w.slab.shown.presented[l0_ix]
+    let .Some(lr0) = w.slab.shown.style[l0_ix].radii else { assert false; return }
+    assert lr0.tl == 28.0 && lr0.bl == 28.0 && lr0.tr == 4.0 && lr0.br == 4.0
+    assert w.slab.shown.style[l0_ix].transition is .Inherit
+    assert w.slab.shown.style[l0_ix].clip_children
+    assert w.slab.shown.find(lead_rip) is .None
+
+    // Press leading -> inner corners spring 4 -> 12, circular ripple paints, hover_bg stays at base bg.
+    let lcx = lead_r.x + lead_r.w * 0.5
+    let lcy = lead_r.y + lead_r.h * 0.5
+    w.input_with(mut s, .Down { x: lcx, y: lcy }, draw_harness, on_harness)
+    assert s.press.is_pressed(lead_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(l_down_ix) = w.slab.shown.find(lead_id) else { assert false; return }
+    assert w.slab.shown.style[l_down_ix].hover_bg == .Some(scheme.primary)
+    assert w.slab.shown.style[l_down_ix].pressed_bg == .Some(scheme.primary)
+
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(l_prs_ix) = w.slab.shown.find(lead_id) else { assert false; return }
+    let .Some(lr_prs) = w.slab.shown.style[l_prs_ix].radii else { assert false; return }
+    assert std.f32.abs(lr_prs.tr - 12.0) < 0.05 && lr_prs.tl == 28.0
+    let .Some(rip_ix) = w.slab.shown.find(lead_rip) else { assert false; return }
+    assert w.slab.shown.style[rip_ix].corners == ui.CornerShape.Circle
+
+    // Release inside -> fires primary action, auto-releases press, keeps hover_bg suppressed during fade-out.
+    w.input_with(mut s, .Up { x: lcx, y: lcy }, draw_harness, on_harness)
+    assert !s.press.is_pressed(lead_id)
+    assert s.primary_hits == 1 && s.last_tag == 20
+    w.input_with(mut s, .Tick { now_ns: 632_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(l_fade_ix) = w.slab.shown.find(lead_id) else { assert false; return }
+    assert w.slab.shown.style[l_fade_ix].hover_bg == .Some(scheme.primary)
+
+    // After fade-out completes, hover_bg restores HOVER_ALPHA and ripple unmounts.
+    w.input_with(mut s, .Tick { now_ns: 2_200_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(l_rest_ix) = w.slab.shown.find(lead_id) else { assert false; return }
+    let expected_hover = material.surface.state_layer(scheme.primary, scheme.on_primary, material.surface.HOVER_ALPHA)
+    assert w.slab.shown.style[l_rest_ix].hover_bg == .Some(expected_hover)
+    assert w.slab.shown.find(lead_rip) is .None
+
+    // Press trailing -> outside-up cancels without toggling; inside-up toggles expanded & custom label.
+    let .Some(tr_r) = rect_of(w.slab.shown, trail_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: tr_r.x + tr_r.w * 0.5, y: tr_r.y + tr_r.h * 0.5 }, draw_harness, on_harness)
+    assert s.press.is_pressed(trail_id)
+    w.input_with(mut s, .Up { x: tr_r.x + tr_r.w + 80.0, y: tr_r.y + tr_r.h * 0.5 }, draw_harness, on_harness)
+    assert !s.press.is_pressed(trail_id) && !s.expanded_press
+
+    w.input_with(mut s, .Down { x: tr_r.x + tr_r.w * 0.5, y: tr_r.y + tr_r.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: tr_r.x + tr_r.w * 0.5, y: tr_r.y + tr_r.h * 0.5 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert s.expanded_press
+    assert w.a11y.speak(trail_id) == "Publish options, button, expanded"
+
+    // Disabled halves keep Role.Button + ui.DISABLED and drop pointer & Activate events.
+    let dis_lead = pressable.child("psb_dis_lead").child("leading")
+    let dis_trail = pressable.child("psb_dis_trail").child("trailing")
+    let .Some(dl_sem) = w.a11y.node(dis_lead) else { assert false; return }
+    let .Some(dt_sem) = w.a11y.node(dis_trail) else { assert false; return }
+    assert dl_sem.role is .Button && (dl_sem.flags & ui.DISABLED) != 0u8
+    assert dt_sem.role is .Button && (dt_sem.flags & ui.DISABLED) != 0u8
+
+    let .Some(dl_r) = rect_of(w.slab.shown, dis_lead) else { assert false; return }
+    w.input_with(mut s, .Down { x: dl_r.x + dl_r.w * 0.5, y: dl_r.y + dl_r.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: dl_r.x + dl_r.w * 0.5, y: dl_r.y + dl_r.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: dis_lead }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: dis_trail }, draw_harness, on_harness)
+    assert s.disabled_hits == 0
+
+    // Enabled sibling of a partially-disabled split button still works normally.
+    w.input_with(mut s, .Activate { id: pressable.child("psb_dis_trail").child("leading") }, draw_harness, on_harness)
+    assert s.primary_hits == 2 && s.last_tag == 22
+}
+
+priv fn draw_rtl_split(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0), direction: .RightToLeft })
+        v.row("rtl_root", ui.Box { w: .Fill, h: .Hug, align: .Center, style: root_st }) { mut v =>
+            material.press_split_button(
+                mut v, "rtl_sb", "Save", s.expanded_press,
+                material.SplitButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Star) },
+                s.press, wrap_interact,
+                .Primary { tag: 30 }, .ToggleMenu { tag: 30 },
+            )
+        }
+    }
+}
+
+test "RTL split button mirrors child order and asymmetric corner radii with exact 2pt gap and 0 lint findings" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 480.0, 160.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rtl_split)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 160.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    let sb = ui.key("rtl_root").child("rtl_sb")
+    let lead_pill = sb.child("leading").child("pill")
+    let trail_pill = sb.child("trailing").child("pill")
+    let .Some(lp_r) = rect_of(w.slab.shown, lead_pill) else { assert false; return }
+    let .Some(tp_r) = rect_of(w.slab.shown, trail_pill) else { assert false; return }
+
+    // Under RTL, leading sits physically to the RIGHT of trailing with exact 2pt gap.
+    assert lp_r.x > tp_r.x
+    assert std.f32.abs((lp_r.x - (tp_r.x + tp_r.w)) - 2.0) < 0.05
+
+    // Mirrored corners: leading outer-right = 20, inner-left = 4; trailing outer-left = 20, inner-right = 4.
+    let .Some(l_ix) = w.slab.shown.find(lead_pill) else { assert false; return }
+    let .Some(t_ix) = w.slab.shown.find(trail_pill) else { assert false; return }
+    let .Some(lr) = w.slab.shown.style[l_ix].radii else { assert false; return }
+    let .Some(tr) = w.slab.shown.style[t_ix].radii else { assert false; return }
+    assert lr.tr == 20.0 && lr.br == 20.0 && lr.tl == 4.0 && lr.bl == 4.0
+    assert tr.tl == 20.0 && tr.bl == 20.0 && tr.tr == 4.0 && tr.br == 4.0
+}
+
+priv fn draw_custom_split(s: Harness, mut v: ui.View<Msg>) {
+    let custom_shapes = material.shape.Shapes {
+        extra_small: material.shape.Shape.rounded(6.0)
+        small: material.shape.Shape.rounded(10.0)
+        ..material.shape.Shapes.baseline()
+    }
+    let custom_ty = material.typography.Typography {
+        label_large: material.typography.TextStyle.new(15.0, 22.0, 0.1, ui.FACE_BOLD)
+        ..material.typography.Typography.baseline()
+    }
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let mo = material.motion.MotionScheme.expressive()
+    provide { material.Theme.Custom(scheme, mo, custom_shapes, custom_ty) } {
+        let root_st = v.style(ui.Style { bg: .Some(scheme.surface), pad: ui.Insets.all(16.0) })
+        v.row("custom_root", ui.Box { h: .Hug, gap: 12.0, align: .Center, style: root_st }) { mut v =>
+            material.press_split_button(
+                mut v, "csb", "Run", s.expanded_press,
+                material.SplitButtonStyle {
+                    variant: .Filled
+                    size: .ExtraSmall
+                    trailing_icon: .Some(.Menu)
+                },
+                s.press, wrap_interact,
+                .Primary { tag: 40 }, .ToggleMenu { tag: 20 },
+                "Run options",
+            )
+        }
+    }
+}
+
+test "custom Theme.shapes and typography, custom trailing_icon, and 48x48 touch margin clicks work cleanly" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 480.0, 140.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_split)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 140.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+
+    // Custom Theme.shapes().extra_small (6pt) flows into XS inner corners!
+    let csb = ui.key("custom_root").child("csb")
+    let lead_hit = csb.child("leading")
+    let lead_pill = lead_hit.child("pill")
+    let .Some(lp_ix) = w.slab.shown.find(lead_pill) else { assert false; return }
+    let .Some(lr) = w.slab.shown.style[lp_ix].radii else { assert false; return }
+    assert lr.tl == 16.0 && lr.tr == 6.0
+
+    // Clicking inside top 8pt touch margin (outside 32pt visual pill) activates & ripples cleanly!
+    let .Some(lh_r) = rect_of(w.slab.shown, lead_hit) else { assert false; return }
+    let .Some(lp_r) = rect_of(w.slab.shown, lead_pill) else { assert false; return }
+    assert lh_r.h == 48.0 && lp_r.h == 32.0
+    w.input_with(mut s, .Down { x: lh_r.x + lh_r.w * 0.5, y: lh_r.y + 2.0 }, draw_custom_split, on_harness)
+    assert s.press.is_pressed(lead_hit)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_split)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_custom_split, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_split)
+    w.input_with(mut s, .Up { x: lh_r.x + lh_r.w * 0.5, y: lh_r.y + 2.0 }, draw_custom_split, on_harness)
+    assert s.primary_hits == 1 && s.last_tag == 40
+}
+
+test "warm-frame split button draw allocates zero heap memory" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 1280.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}

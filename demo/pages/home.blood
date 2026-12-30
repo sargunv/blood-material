@@ -237,8 +237,23 @@ pub fn draw_page_home(
         )
         draw_overview_card(
             mut v, "card_buttons", .Buttons,
-            "5 variants, toggles, XS–XL & icons.",
-            "material.button", s.press,
+            "5 variants, toggles, XS–XL & icon buttons.",
+            "material.button · icon_button", s.press,
+        )
+        draw_overview_card(
+            mut v, "card_actions", .Actions,
+            "Split buttons, groups, FABs & FAB Menu.",
+            "split · group · fab", s.press,
+        )
+        draw_overview_card(
+            mut v, "card_progress", .Progress,
+            "Morphing loader & flat/wavy progress.",
+            "material.progress", s.press,
+        )
+        draw_overview_card(
+            mut v, "card_selection", .Selection,
+            "Switch, tri-state Checkbox & Radio.",
+            "material.selection", s.press,
         )
     }
 }

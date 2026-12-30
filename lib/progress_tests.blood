@@ -1,0 +1,749 @@
+namespace material.progress_tests
+
+@derive(Copy, Eq)
+enum Msg {
+    Tick
+}
+
+struct Harness {
+    dark: bool = true
+    loading: material.LoadingIndicatorState = material.LoadingIndicatorState.new()
+    progress: f32 = 0.5
+    phase: f32 = 0.25
+    wave_phase: f32 = 0.3
+}
+
+priv fn approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.is_finite(a) && std.f32.is_finite(b) && std.f32.abs(a - b) <= eps
+}
+
+priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+/// Verifies every stroke in `w` has finite coordinates, positive half-width, round caps,
+/// and every canvas in `w` has 0 dropped strokes/triangles.
+priv fn assert_all_canvases_clean(w: ui.Scene<Msg>) {
+    let decl = w.slab.v.decl
+    assert decl.canvases.len() > 0u64
+    for rec in decl.canvases {
+        assert rec.dropped == 0u32
+        assert rec.pure
+    }
+    for st in decl.strokes {
+        let c = std.simd.f32x4.to_array(st.ctrl)
+        let e = std.simd.f32x4.to_array(st.end_w)
+        let a = std.simd.f16x4.to_array(st.arc)
+        let ink = std.simd.f16x4.to_array(st.ink)
+        let m = std.simd.u32x4.to_array(st.meta)
+        for i in 0u64..4u64 {
+            assert std.f32.is_finite(c[i])
+            assert std.f32.is_finite(e[i])
+            assert std.f32.is_finite(a[i].to_f32())
+            assert std.f32.is_finite(ink[i].to_f32())
+        }
+        assert e[2u64] > 0.0
+        assert (m[2u64] & ui.CAP_ROUND) != 0u32
+        let kind = m[3u64]
+        if kind == ui.engine.STROKE_BEZIER {
+            // Never emit a folded quadratic Bézier (p0 == p1 != ctrl).
+            assert !(c[0u64] == e[0u64] && c[1u64] == e[1u64] && (c[0u64] != c[2u64] || c[1u64] != c[3u64]))
+        }
+    }
+    for t in decl.tris {
+        let pa = std.simd.f32x2.to_array(t.tri.a)
+        let pb = std.simd.f32x2.to_array(t.tri.b)
+        let pc = std.simd.f32x2.to_array(t.tri.c)
+        assert std.f32.is_finite(pa[0u64]) && std.f32.is_finite(pa[1u64])
+        assert std.f32.is_finite(pb[0u64]) && std.f32.is_finite(pb[1u64])
+        assert std.f32.is_finite(pc[0u64]) && std.f32.is_finite(pc[1u64])
+    }
+}
+
+/// Counts emitted strokes owned by the canvas node `id` in `w`.
+priv fn canvas_strokes_for(w: ui.Scene<Msg>, id: ui.Id) -> (u64, u32) {
+    let decl = w.slab.v.decl
+    for rec in decl.canvases {
+        if decl.id[rec.node.to_u64()] == id {
+            let count = (rec.to - rec.from).to_u64()
+            return (count, rec.dropped)
+        }
+    }
+    (0u64, 0u32)
+}
+
+/// Returns `(min_x, max_x)` of stroke endpoints for canvas node `id` in local canvas coordinates.
+priv fn stroke_x_range_for(w: ui.Scene<Msg>, id: ui.Id, first_only: bool) -> (f32, f32) {
+    let decl = w.slab.v.decl
+    let lo: f32 = 1.0e9
+    let hi: f32 = -1.0e9
+    for rec in decl.canvases {
+        if decl.id[rec.node.to_u64()] == id {
+            let from = rec.from.to_u64()
+            let to = rec.to.to_u64()
+            let end = if first_only && to > from { from + 1u64 } else { to }
+            for i in from..end {
+                let st = decl.strokes[i]
+                let c = std.simd.f32x4.to_array(st.ctrl)
+                let e = std.simd.f32x4.to_array(st.end_w)
+                lo = std.num.min<f32>(lo, std.num.min<f32>(c[0u64], e[0u64]))
+                hi = std.num.max<f32>(hi, std.num.max<f32>(c[0u64], e[0u64]))
+            }
+            return (lo, hi)
+        }
+    }
+    (0.0, 0.0)
+}
+
+/// Returns `(min_y, max_y)` across all strokes owned by canvas node `id`.
+priv fn stroke_y_range_for(w: ui.Scene<Msg>, id: ui.Id) -> (f32, f32) {
+    let decl = w.slab.v.decl
+    let lo: f32 = 1.0e9
+    let hi: f32 = -1.0e9
+    for rec in decl.canvases {
+        if decl.id[rec.node.to_u64()] == id {
+            for i in rec.from.to_u64()..rec.to.to_u64() {
+                let st = decl.strokes[i]
+                let c = std.simd.f32x4.to_array(st.ctrl)
+                let e = std.simd.f32x4.to_array(st.end_w)
+                lo = std.num.min<f32>(lo, std.num.min<f32>(c[1u64], std.num.min<f32>(c[3u64], e[1u64])))
+                hi = std.num.max<f32>(hi, std.num.max<f32>(c[1u64], std.num.max<f32>(c[3u64], e[1u64])))
+            }
+            return (lo, hi)
+        }
+    }
+    (0.0, 0.0)
+}
+
+/// Counts triangles attached to `id` in `w` and verifies all vertices stay within `[0, max_x] x [0, max_y]`.
+priv fn tris_count_and_bounds(w: ui.Scene<Msg>, id: ui.Id, max_x: f32, max_y: f32) -> u64 {
+    let decl = w.slab.v.decl
+    let n: u64 = 0u64
+    for t in decl.tris {
+        if decl.id[t.node.to_u64()] == id {
+            let pa = std.simd.f32x2.to_array(t.tri.a)
+            let pb = std.simd.f32x2.to_array(t.tri.b)
+            let pc = std.simd.f32x2.to_array(t.tri.c)
+            assert pa[0u64] >= -0.5 && pa[0u64] <= max_x + 0.5 && pa[1u64] >= -0.5 && pa[1u64] <= max_y + 0.5
+            assert pb[0u64] >= -0.5 && pb[0u64] <= max_x + 0.5 && pb[1u64] >= -0.5 && pb[1u64] <= max_y + 0.5
+            assert pc[0u64] >= -0.5 && pc[0u64] <= max_x + 0.5 && pc[1u64] >= -0.5 && pc[1u64] <= max_y + 0.5
+            n += 1u64
+        }
+    }
+    n
+}
+
+priv fn draw_full_suite_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: root_st }) { mut v =>
+        // Row 1: Loading Indicators (uncontained, contained, custom size, deterministic phase)
+        v.row("loading", ui.Box { h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            material.loading_indicator(mut v, "load_std", s.loading)
+            material.contained_loading_indicator(mut v, "load_contained", s.loading)
+            material.loading_indicator_with(mut v, "load_lg", s.loading, material.LoadingIndicatorSpec {
+                size: 72.0
+                contained: true
+                phase: .Some(2.5)
+                label: "Syncing workspace"
+            })
+        }
+
+        // Row 2: Flat Linear Progress (0.0, 0.5, 1.0, thick 8pt, indeterminate)
+        v.col("linear_flat", ui.Box { w: .Hug, h: .Hug, gap: 10.0 }) { mut v =>
+            material.linear_progress(mut v, "lin_0", .Determinate(0.0))
+            material.linear_progress(mut v, "lin_50", .Determinate(s.progress))
+            material.linear_progress(mut v, "lin_100", .Determinate(1.0))
+            material.linear_progress_with(mut v, "lin_thick", .Determinate(0.65), material.LinearProgressSpec {
+                stroke_width: material.LINEAR_TRACK_HEIGHT_THICK
+                label: "Uploading"
+            })
+            material.linear_progress(mut v, "lin_indet", .Indeterminate { phase: s.phase })
+        }
+
+        // Row 3: Wavy Linear Progress (0.0, 0.5, 1.0, indeterminate)
+        v.col("linear_wavy", ui.Box { w: .Hug, h: .Hug, gap: 10.0 }) { mut v =>
+            material.linear_wavy_progress(mut v, "wlin_0", .Determinate(0.0), s.wave_phase)
+            material.linear_wavy_progress(mut v, "wlin_50", .Determinate(s.progress), s.wave_phase)
+            material.linear_wavy_progress(mut v, "wlin_100", .Determinate(1.0), s.wave_phase)
+            material.linear_wavy_progress(mut v, "wlin_indet", .Indeterminate { phase: s.phase })
+        }
+
+        // Row 4: Circular Flat & Expressive Wavy Progress
+        v.row("circular", ui.Box { h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            material.circular_progress(mut v, "circ_0", .Determinate(0.0))
+            material.circular_progress(mut v, "circ_50", .Determinate(s.progress))
+            material.circular_progress(mut v, "circ_100", .Determinate(1.0))
+            material.circular_progress(mut v, "circ_indet", .Indeterminate { phase: s.phase })
+            material.circular_wavy_progress(mut v, "wcirc_0", .Determinate(0.0), s.wave_phase)
+            material.circular_wavy_progress(mut v, "wcirc_50", .Determinate(s.progress), s.wave_phase)
+            material.circular_wavy_progress(mut v, "wcirc_100", .Determinate(1.0), s.wave_phase)
+            material.circular_wavy_progress(mut v, "wcirc_indet", .Indeterminate { phase: s.phase })
+        }
+    }
+}
+
+priv fn draw_full_suite(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_full_suite_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_full_suite_themed(s, mut v) }
+    }
+}
+
+priv fn on_noop(mut _s: Harness, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    move cmds
+}
+
+// ---------------------------------------------------------------------------
+// 1. Token, Clamping, Amplitude Envelope, and 7-Shape Cycle Tests
+// ---------------------------------------------------------------------------
+
+test "M3E progress tokens, clamping, wavy amplitude envelope, and indeterminate math" {
+    assert material.LOADING_INDICATOR_CONTAINER_SIZE == 48.0
+    assert material.LOADING_INDICATOR_ACTIVE_SIZE == 38.0
+    assert material.LOADING_MORPH_MS == 650u64
+    assert material.LOADING_ROTATION_MS == 4666u64
+    assert material.LOADING_SHAPE_COUNT == 7u64
+    assert material.LOADING_SHAPES[0u64] == .SoftBurst
+    assert material.LOADING_SHAPES[1u64] == .Cookie9
+    assert material.LOADING_SHAPES[2u64] == .Pentagon
+    assert material.LOADING_SHAPES[3u64] == .Pill
+    assert material.LOADING_SHAPES[4u64] == .Sunny
+    assert material.LOADING_SHAPES[5u64] == .Cookie4
+    assert material.LOADING_SHAPES[6u64] == .Oval
+
+    assert material.LINEAR_TRACK_HEIGHT == 4.0
+    assert material.LINEAR_TRACK_HEIGHT_THICK == 8.0
+    assert material.LINEAR_TRACK_GAP == 4.0
+    assert material.LINEAR_STOP_SIZE == 4.0
+    assert material.LINEAR_WAVY_WAVELENGTH == 40.0
+    assert material.LINEAR_WAVY_AMPLITUDE == 3.0
+    assert material.LINEAR_WAVY_HEIGHT == 10.0
+    assert material.CIRCULAR_PROGRESS_SIZE == 40.0
+    assert material.CIRCULAR_WAVY_SIZE == 48.0
+    assert material.CIRCULAR_STROKE_WIDTH == 4.0
+    assert material.CIRCULAR_TRACK_GAP == 4.0
+
+    // Progress clamping handles NaN, +/-inf, negative, and > 1.0 cleanly.
+    assert material.clamp_progress(std.f32.NAN) == 0.0
+    assert material.clamp_progress(-std.f32.INFINITY) == 0.0
+    assert material.clamp_progress(-0.25) == 0.0
+    assert material.clamp_progress(0.0) == 0.0
+    assert material.clamp_progress(0.42) == 0.42
+    assert material.clamp_progress(1.0) == 1.0
+    assert material.clamp_progress(2.5) == 1.0
+    assert material.clamp_progress(std.f32.INFINITY) == 0.0 // non-finite guarded to 0.0
+
+    // Wavy amplitude flattens cleanly at 0% and 100%, ramps smoothly, and holds 1.0 in mid-range.
+    assert material.wavy_amplitude_scale(0.0) == 0.0
+    assert material.wavy_amplitude_scale(-1.0) == 0.0
+    assert material.wavy_amplitude_scale(std.f32.NAN) == 0.0
+    let a05 = material.wavy_amplitude_scale(0.05)
+    assert a05 > 0.4 && a05 < 0.6
+    assert material.wavy_amplitude_scale(0.10) == 1.0
+    assert material.wavy_amplitude_scale(0.50) == 1.0
+    assert material.wavy_amplitude_scale(0.95) == 1.0
+    let a975 = material.wavy_amplitude_scale(0.975)
+    assert a975 > 0.4 && a975 < 0.6
+    assert material.wavy_amplitude_scale(1.0) == 0.0
+    assert material.wavy_amplitude_scale(1.5) == 0.0
+
+    // Indeterminate linear spans stay inside [0, 1] across a full cycle and handle NaN safely.
+    let ((n0, n1), (n2, n3)) = material.linear_indeterminate_spans(std.f32.NAN)
+    assert n0 >= 0.0 && n1 <= 1.0 && n2 >= 0.0 && n3 <= 1.0
+    let saw_bar1 = false
+    let saw_bar2 = false
+    for i in 0u64..20u64 {
+        let ph = i.to_f32() / 20.0
+        let ((a0, a1), (b0, b1)) = material.linear_indeterminate_spans(ph)
+        assert a0 >= 0.0 && a0 <= a1 && a1 <= 1.0
+        assert b0 >= 0.0 && b0 <= b1 && b1 <= 1.0
+        if a1 - a0 > 0.1 { saw_bar1 = true }
+        if b1 - b0 > 0.1 { saw_bar2 = true }
+    }
+    assert saw_bar1 && saw_bar2
+
+    // Indeterminate circular arc sweeps smoothly between ~18° and ~270°.
+    let min_seen: f32 = 10.0
+    let max_seen: f32 = 0.0
+    for i in 0u64..20u64 {
+        let (a0, sw) = material.circular_indeterminate_arc(i.to_f32() / 20.0)
+        assert std.f32.is_finite(a0) && std.f32.is_finite(sw)
+        assert sw >= 0.30 && sw <= 4.75
+        if sw < min_seen { min_seen = sw }
+        if sw > max_seen { max_seen = sw }
+    }
+    assert min_seen < 0.5 && max_seen > 4.0
+}
+
+// ---------------------------------------------------------------------------
+// 2. LoadingIndicatorState 7-Shape Cycle & Geometry Tests
+// ---------------------------------------------------------------------------
+
+test "LoadingIndicatorState cycles all 7 M3E shapes with bounded triangles, 0 dropped canvas strokes, and 0 alloc advance" {
+    let st = material.LoadingIndicatorState.new()
+    assert st.morph_count() == 7u64
+    assert st.step_index() == 0u64
+    assert material.LoadingIndicatorState.shape_at(0u64) == .SoftBurst
+    assert material.LoadingIndicatorState.shape_at(6u64) == .Oval
+    assert material.LoadingIndicatorState.shape_at(7u64) == .SoftBurst
+    assert approx(st.morph_progress(), 0.0, 1.0e-5)
+
+    // Advancing the clock allocates zero heap memory and steps cleanly through all 7 shapes.
+    let a0 = std.perf.heap_allocs()
+    for step in 0u64..7u64 {
+        assert st.step_index() == step
+        st.advance(material.LOADING_MORPH_MS / 2u64)
+        let mid_p = st.morph_progress()
+        assert mid_p > 0.5 && mid_p < 1.2
+        st.advance(material.LOADING_MORPH_MS - material.LOADING_MORPH_MS / 2u64)
+    }
+    assert st.step_index() == 0u64
+    st.reset()
+    assert st.elapsed_ms == 0u64
+    assert std.perf.heap_allocs() == a0
+
+    // Render all 7 shapes + mid-morphs at both 48pt and large 240pt sizes -> 0 dropped strokes, finite tris in bounds.
+    let h = Harness { loading: move st }
+    let w = ui.Scene.open<Msg>(256, 320.0, 320.0)
+    let sh = ui.FakeShell {}
+    for k in 0u64..14u64 {
+        let ph = k.to_f32() * 0.5
+        let _ = w.step_with(h, mut sh, ui.OutlineText {}) { s, mut v =>
+            provide { material.Theme.BaselineDark } {
+                v.col("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                    material.loading_indicator_with(mut v, "sm", s.loading, material.LoadingIndicatorSpec {
+                        size: 48.0
+                        contained: false
+                        phase: .Some(ph)
+                    })
+                    material.loading_indicator_with(mut v, "xl", s.loading, material.LoadingIndicatorSpec {
+                        size: 240.0
+                        contained: true
+                        phase: .Some(ph)
+                    })
+                }
+            }
+        }
+        assert_all_canvases_clean(w)
+        let sm_id = ui.key("r").child("sm")
+        let xl_id = ui.key("r").child("xl")
+        assert tris_count_and_bounds(w, sm_id, 48.0, 48.0) >= 16u64
+        assert tris_count_and_bounds(w, xl_id, 240.0, 240.0) >= 16u64
+        let (sm_strokes, sm_drop) = canvas_strokes_for(w, sm_id.child("art"))
+        let (xl_strokes, xl_drop) = canvas_strokes_for(w, xl_id.child("art"))
+        assert sm_strokes >= 5u64 && sm_drop == 0u32
+        assert xl_strokes >= 5u64 && xl_drop == 0u32
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Full Suite Layout, Strict Lint, Semantics, and Geometry (Dark & Light)
+// ---------------------------------------------------------------------------
+
+test "all loading, linear, circular, and wavy indicators pass strict layout lint and a11y in dark and light themes" {
+    let polarities = [true, false]
+    for dark in polarities {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(512, 640.0, 480.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_full_suite)
+
+        assert_all_canvases_clean(w)
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 640.0, 480.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let root = ui.key("root")
+        let load = root.child("loading")
+        let l_std = load.child("load_std")
+        let l_con = load.child("load_contained")
+        let l_lg = load.child("load_lg")
+
+        // Verify LoadingIndicator & ContainedLoadingIndicator dimensions, backdrop, and a11y.
+        let .Some(r_std) = rect_of(w.slab.shown, l_std) else { assert false; return }
+        let .Some(r_con) = rect_of(w.slab.shown, l_con) else { assert false; return }
+        let .Some(r_lg) = rect_of(w.slab.shown, l_lg) else { assert false; return }
+        assert r_std.w == 48.0 && r_std.h == 48.0
+        assert r_con.w == 48.0 && r_con.h == 48.0
+        assert r_lg.w == 72.0 && r_lg.h == 72.0
+
+        // Contained indicator has circular primary_container backdrop and Style.transition == .Inherit.
+        let .Some(ix_con) = w.slab.shown.find(l_con) else { assert false; return }
+        let con_style = w.slab.shown.style[ix_con]
+        assert con_style.corners == .Circle
+        assert con_style.bg is .Some(_)
+        assert con_style.transition is .Inherit
+        assert w.a11y.speak(l_std) == "Loading, group"
+        assert w.a11y.speak(l_con) == "Loading, group"
+        assert w.a11y.speak(l_lg) == "Syncing workspace, group"
+
+        // Verify Flat Linear Progress dimensions, strokes, and a11y.
+        let lf = root.child("linear_flat")
+        let .Some(r_l0) = rect_of(w.slab.shown, lf.child("lin_0")) else { assert false; return }
+        let .Some(r_l50) = rect_of(w.slab.shown, lf.child("lin_50")) else { assert false; return }
+        let .Some(r_lt) = rect_of(w.slab.shown, lf.child("lin_thick")) else { assert false; return }
+        assert r_l0.w == 240.0 && r_l0.h == 4.0
+        assert r_l50.w == 240.0 && r_l50.h == 4.0
+        assert r_lt.w == 240.0 && r_lt.h == 8.0
+
+        // 0%: track + stop dot (2 strokes); 50%: active + track + stop dot (3 strokes); 100%: active only (1 stroke).
+        let (c_l0, _) = canvas_strokes_for(w, lf.child("lin_0"))
+        let (c_l50, _) = canvas_strokes_for(w, lf.child("lin_50"))
+        let (c_l100, _) = canvas_strokes_for(w, lf.child("lin_100"))
+        let (c_lind, _) = canvas_strokes_for(w, lf.child("lin_indet"))
+        assert c_l0 == 2u64
+        assert c_l50 == 3u64
+        assert c_l100 == 1u64
+        assert c_lind >= 2u64
+
+        assert w.a11y.speak(lf.child("lin_0")) == "Progress, group, 0%"
+        assert w.a11y.speak(lf.child("lin_50")) == "Progress, group, 50%"
+        assert w.a11y.speak(lf.child("lin_100")) == "Progress, group, 100%"
+        assert w.a11y.speak(lf.child("lin_thick")) == "Uploading, group, 65%"
+        assert w.a11y.speak(lf.child("lin_indet")) == "Loading, group"
+
+        // Verify Wavy Linear Progress height (10pt), flattening at 0% & 100%, wavy oscillation at 50%.
+        let lw = root.child("linear_wavy")
+        let .Some(r_w50) = rect_of(w.slab.shown, lw.child("wlin_50")) else { assert false; return }
+        assert r_w50.w == 240.0 && r_w50.h == 10.0
+
+        let (cw0, _) = canvas_strokes_for(w, lw.child("wlin_0"))
+        let (cw50, _) = canvas_strokes_for(w, lw.child("wlin_50"))
+        let (cw100, _) = canvas_strokes_for(w, lw.child("wlin_100"))
+        let (cwind, _) = canvas_strokes_for(w, lw.child("wlin_indet"))
+        assert cw0 == 2u64      // flat track + stop dot at 0%
+        assert cw50 > 10u64     // smooth wavy quadratic Bézier segments at 50%
+        assert cw100 == 1u64    // flattened to 1 flat active stroke at 100%
+        assert cwind > 5u64     // wavy indeterminate bar
+
+        // At 50%, wavy linear bar visibly oscillates vertically around cy = 5.0 by ~3pt; at 100% it is flat at y = 5.0.
+        let (wy0, wy1) = stroke_y_range_for(w, lw.child("wlin_50"))
+        assert wy1 - wy0 > 4.0
+        let (fy0, fy1) = stroke_y_range_for(w, lw.child("wlin_100"))
+        assert approx(fy0, 5.0, 0.01) && approx(fy1, 5.0, 0.01)
+
+        // Verify Circular Flat & Wavy Progress dimensions, strokes, and flattening at 0%/100%.
+        let cr = root.child("circular")
+        let .Some(r_c50) = rect_of(w.slab.shown, cr.child("circ_50")) else { assert false; return }
+        let .Some(r_wc50) = rect_of(w.slab.shown, cr.child("wcirc_50")) else { assert false; return }
+        assert r_c50.w == 40.0 && r_c50.h == 40.0
+        assert r_wc50.w == 48.0 && r_wc50.h == 48.0
+
+        let (cc0, _) = canvas_strokes_for(w, cr.child("circ_0"))
+        let (cc50, _) = canvas_strokes_for(w, cr.child("circ_50"))
+        let (cc100, _) = canvas_strokes_for(w, cr.child("circ_100"))
+        let (ccind, _) = canvas_strokes_for(w, cr.child("circ_indet"))
+        assert cc0 == 1u64 && cc50 == 2u64 && cc100 == 1u64 && ccind == 2u64
+
+        let (cwc0, _) = canvas_strokes_for(w, cr.child("wcirc_0"))
+        let (cwc50, _) = canvas_strokes_for(w, cr.child("wcirc_50"))
+        let (cwc100, _) = canvas_strokes_for(w, cr.child("wcirc_100"))
+        let (cwcind, _) = canvas_strokes_for(w, cr.child("wcirc_indet"))
+        assert cwc0 == 1u64     // flat full track ring at 0%
+        assert cwc50 > 10u64    // radial sinusoidal Bézier arc + track arc at 50%
+        assert cwc100 == 1u64   // flattened full active ring at 100%
+        assert cwcind > 8u64    // radial wavy indeterminate arc + track arc
+
+        assert w.a11y.speak(cr.child("circ_50")) == "Progress, group, 50%"
+        assert w.a11y.speak(cr.child("wcirc_50")) == "Progress, group, 50%"
+        assert w.a11y.speak(cr.child("wcirc_indet")) == "Loading, group"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. RTL Mirroring & NaN / Extreme Width Edge-Case Tests
+// ---------------------------------------------------------------------------
+
+test "linear flat and wavy progress indicators mirror horizontally under RTL" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 400.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}) { _s, mut v =>
+        provide { material.Theme.BaselineDark } {
+            let c = material.Theme.colors()
+            let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+            let rtl_st = v.style(ui.Style { direction: .RightToLeft })
+            v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+                v.col("ltr", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+                    material.linear_progress(mut v, "flat", .Determinate(0.30), 200.0)
+                    material.linear_wavy_progress(mut v, "wavy", .Determinate(0.30), 0.0, 200.0)
+                }
+                v.col("rtl", ui.Box { w: .Hug, h: .Hug, gap: 8.0, style: rtl_st }) { mut v =>
+                    material.linear_progress(mut v, "flat", .Determinate(0.30), 200.0)
+                    material.linear_wavy_progress(mut v, "wavy", .Determinate(0.30), 0.0, 200.0)
+                }
+            }
+        }
+    }
+
+    assert_all_canvases_clean(w)
+    let root = ui.key("root")
+    // First stroke of determinate 30% bar is the active segment: LTR sits on [0..60], RTL sits on [140..200].
+    let (ltr_lo, ltr_hi) = stroke_x_range_for(w, root.child("ltr").child("flat"), true)
+    let (rtl_lo, rtl_hi) = stroke_x_range_for(w, root.child("rtl").child("flat"), true)
+    assert ltr_lo < 10.0 && ltr_hi <= 65.0
+    assert rtl_lo >= 135.0 && rtl_hi > 190.0
+
+    // Wavy active first segment also starts near left in LTR and near right in RTL.
+    let (wltr_lo, wltr_hi) = stroke_x_range_for(w, root.child("ltr").child("wavy"), true)
+    let (wrtl_lo, wrtl_hi) = stroke_x_range_for(w, root.child("rtl").child("wavy"), true)
+    assert wltr_lo < 10.0 && wltr_hi < 60.0
+    assert wrtl_lo > 140.0 && wrtl_hi > 190.0
+}
+
+test "NaN, negative, out-of-range, and ultra-wide/huge wavy indicators clamp safely with zero dropped strokes" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 1600.0, 400.0)
+    let sh = ui.FakeShell {}
+    let nan = std.f32.NAN
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}) { st, mut v =>
+        provide { material.Theme.BaselineDark } {
+            let c = material.Theme.colors()
+            let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(12.0) })
+            v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: root_st }) { mut v =>
+                material.linear_progress(mut v, "l_nan", .Determinate(nan))
+                material.linear_progress(mut v, "l_neg", .Determinate(-5.0))
+                material.linear_progress(mut v, "l_big", .Determinate(4.2))
+                material.linear_progress(mut v, "l_ind_nan", .Indeterminate { phase: nan })
+                // Extreme 1400pt wavy bar with tight 10pt wavelength: segment cap guarantees 0 dropped strokes.
+                material.linear_wavy_progress_with(mut v, "l_wide", .Determinate(0.5), material.LinearProgressSpec {
+                    width: 1400.0
+                    wavelength: 10.0
+                    amplitude: 3.0
+                    wave_phase: nan
+                })
+                material.linear_wavy_progress_with(mut v, "l_wide_ind", .Indeterminate { phase: 0.45 }, material.LinearProgressSpec {
+                    width: 1400.0
+                    wavelength: 8.0
+                    amplitude: 3.0
+                })
+                material.circular_progress(mut v, "c_nan", .Determinate(nan))
+                material.circular_progress(mut v, "c_big", .Determinate(9.0))
+                // Huge 200pt circular wavy indicator with small 8pt wavelength: still 0 dropped strokes.
+                material.circular_wavy_progress_with(mut v, "c_huge", .Determinate(0.75), material.CircularProgressSpec {
+                    size: 200.0
+                    wavelength: 8.0
+                    amplitude: 4.0
+                    wave_phase: nan
+                })
+                material.loading_indicator_with(mut v, "load_nan", st.loading, material.LoadingIndicatorSpec {
+                    size: nan
+                    phase: .Some(nan)
+                })
+            }
+        }
+    }
+    assert_all_canvases_clean(w)
+    let root = ui.key("root")
+    assert w.a11y.speak(root.child("l_nan")) == "Progress, group, 0%"
+    assert w.a11y.speak(root.child("l_neg")) == "Progress, group, 0%"
+    assert w.a11y.speak(root.child("l_big")) == "Progress, group, 100%"
+    assert w.a11y.speak(root.child("c_nan")) == "Progress, group, 0%"
+    assert w.a11y.speak(root.child("c_big")) == "Progress, group, 100%"
+    let .Some(r_load) = rect_of(w.slab.shown, root.child("load_nan")) else { assert false; return }
+    assert r_load.w == 48.0 && r_load.h == 48.0
+}
+
+priv fn draw_edges(st: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+        v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: root_st }) { mut v =>
+            material.linear_progress(mut v, "p01", .Determinate(0.01))
+            material.linear_progress(mut v, "p98", .Determinate(0.98))
+            material.linear_progress_with(mut v, "no_stop", .Determinate(0.5), material.LinearProgressSpec {
+                stop_indicator: false
+                active_color: .Some(c.tertiary)
+                track_color: .Some(c.surface_container_highest)
+            })
+            material.linear_wavy_progress(mut v, "w_travel", .Determinate(0.5), st.wave_phase)
+            v.row("cr", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                material.circular_progress(mut v, "c01", .Determinate(0.01))
+                material.circular_progress(mut v, "c98", .Determinate(0.98))
+                material.circular_wavy_progress(mut v, "wc_travel", .Determinate(0.5), st.wave_phase)
+                material.contained_loading_indicator(mut v, "cload", st.loading)
+            }
+        }
+    }
+}
+
+test "edge progress values (1%, 98%), stop_indicator toggle, wave_phase travel, and GPU encoding stay clean" {
+    let s0 = Harness { wave_phase: 0.0 }
+    let s1 = Harness { wave_phase: 0.25 }
+    let w0 = ui.Scene.open<Msg>(256, 480.0, 260.0)
+    let w1 = ui.Scene.open<Msg>(256, 480.0, 260.0)
+    let sh0 = ui.FakeShell {}
+    let sh1 = ui.FakeShell {}
+
+    let _ = w0.step_with(s0, mut sh0, ui.OutlineText {}, draw_edges)
+    let _ = w1.step_with(s1, mut sh1, ui.OutlineText {}, draw_edges)
+    assert_all_canvases_clean(w0)
+    assert_all_canvases_clean(w1)
+
+    let root = ui.key("root")
+    // 1% shows active dot + track + stop dot (3 strokes); 98% hides colliding track/stop cleanly (1 stroke).
+    let (c01, _) = canvas_strokes_for(w0, root.child("p01"))
+    let (c98, _) = canvas_strokes_for(w0, root.child("p98"))
+    let (cns, _) = canvas_strokes_for(w0, root.child("no_stop"))
+    assert c01 == 3u64
+    assert c98 == 1u64
+    assert cns == 2u64
+    assert w0.a11y.speak(root.child("p01")) == "Progress, group, 1%"
+    assert w0.a11y.speak(root.child("p98")) == "Progress, group, 98%"
+
+    // Circular 1% shows tiny active arc + track (2 strokes); 98% hides remaining track cleanly (1 stroke).
+    let cr = root.child("cr")
+    let (cc01, _) = canvas_strokes_for(w0, cr.child("c01"))
+    let (cc98, _) = canvas_strokes_for(w0, cr.child("c98"))
+    assert cc01 == 2u64
+    assert cc98 == 1u64
+
+    // Advancing wave_phase shifts the linear wavy start y coordinate (sin(x*k - 0) != sin(x*k - pi/2)).
+    let w_id = root.child("w_travel")
+    let y0: f32 = 0.0
+    let y1: f32 = 0.0
+    for rec in w0.slab.v.decl.canvases {
+        if w0.slab.v.decl.id[rec.node.to_u64()] == w_id {
+            y0 = std.simd.f32x4.to_array(w0.slab.v.decl.strokes[rec.from.to_u64()].ctrl)[1u64]
+        }
+    }
+    for rec in w1.slab.v.decl.canvases {
+        if w1.slab.v.decl.id[rec.node.to_u64()] == w_id {
+            y1 = std.simd.f32x4.to_array(w1.slab.v.decl.strokes[rec.from.to_u64()].ctrl)[1u64]
+        }
+    }
+    assert std.f32.abs(y0 - y1) > 1.0
+
+    // Encoded GPU buffers contain both triangles (from ContainedLoadingIndicator) and strokes cleanly.
+    let fb = ui.engine.FrameBuffers.new()
+    ui.engine.encode_gpu(w0.slab.v.decl, w0.slab.shown, .Dark, mut fb)
+    assert fb.tris.len() >= 16u64
+    assert fb.strokes.len() == w0.slab.v.decl.strokes.len()
+}
+
+priv fn angle_diff_mod_tau(a: f32, b: f32) -> f32 {
+    let tau = 6.2831853
+    let d = std.f32.abs(a - b)
+    let m = d - std.f32.floor(d / tau) * tau
+    std.num.min<f32>(m, tau - m)
+}
+
+priv fn draw_circ_wrap(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(12.0) })
+        v.row("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+            material.circular_progress(mut v, "flat", .Indeterminate { phase: s.phase })
+            material.circular_wavy_progress(mut v, "wavy", .Indeterminate { phase: s.phase }, s.wave_phase)
+        }
+    }
+}
+
+test "indeterminate circular flat and wavy indicators wrap continuously across phase 0.99999 -> 0.0" {
+    let (a_end, sw_end) = material.circular_indeterminate_arc(0.99999)
+    let (a_start, sw_start) = material.circular_indeterminate_arc(0.0)
+    assert angle_diff_mod_tau(a_end, a_start) < 0.002
+    assert std.f32.abs(sw_end - sw_start) < 0.002
+
+    // Also verify smooth continuity across the midpoint 0.49999 -> 0.50001 and every fine step.
+    let (a_mid_l, sw_mid_l) = material.circular_indeterminate_arc(0.49999)
+    let (a_mid_r, sw_mid_r) = material.circular_indeterminate_arc(0.50001)
+    assert angle_diff_mod_tau(a_mid_l, a_mid_r) < 0.002
+    assert std.f32.abs(sw_mid_l - sw_mid_r) < 0.002
+
+    // Render both flat and wavy indeterminate circular indicators at 0.99999 and 0.0 and compare strokes.
+    let s_end = Harness { phase: 0.99999, wave_phase: 0.2 }
+    let s_start = Harness { phase: 0.0, wave_phase: 0.2 }
+    let w_end = ui.Scene.open<Msg>(128, 200.0, 100.0)
+    let w_start = ui.Scene.open<Msg>(128, 200.0, 100.0)
+    let sh0 = ui.FakeShell {}
+    let sh1 = ui.FakeShell {}
+    let _ = w_end.step_with(s_end, mut sh0, ui.OutlineText {}, draw_circ_wrap)
+    let _ = w_start.step_with(s_start, mut sh1, ui.OutlineText {}, draw_circ_wrap)
+    assert_all_canvases_clean(w_end)
+    assert_all_canvases_clean(w_start)
+
+    let root = ui.key("root")
+    let flat_id = root.child("flat")
+    let wavy_id = root.child("wavy")
+
+    // Flat indeterminate: track arc (stroke 0) and active arc (stroke 1) match mod TAU across wrap.
+    let (fc_end, _) = canvas_strokes_for(w_end, flat_id)
+    let (fc_start, _) = canvas_strokes_for(w_start, flat_id)
+    assert fc_end == 2u64 && fc_start == 2u64
+    let f_from_end: u64 = 0u64
+    let f_from_start: u64 = 0u64
+    for rec in w_end.slab.v.decl.canvases {
+        if w_end.slab.v.decl.id[rec.node.to_u64()] == flat_id { f_from_end = rec.from.to_u64() }
+    }
+    for rec in w_start.slab.v.decl.canvases {
+        if w_start.slab.v.decl.id[rec.node.to_u64()] == flat_id { f_from_start = rec.from.to_u64() }
+    }
+    for k in 0u64..2u64 {
+        let ce = std.simd.f32x4.to_array(w_end.slab.v.decl.strokes[f_from_end + k].ctrl)
+        let cs = std.simd.f32x4.to_array(w_start.slab.v.decl.strokes[f_from_start + k].ctrl)
+        assert angle_diff_mod_tau(ce[2u64], cs[2u64]) < 0.002
+        assert angle_diff_mod_tau(ce[3u64], cs[3u64]) < 0.002
+        assert std.f32.abs((ce[3u64] - ce[2u64]) - (cs[3u64] - cs[2u64])) < 0.002
+    }
+
+    // Wavy indeterminate: same stroke count, track arc matches mod TAU, and every Bézier point matches within 0.05 pt.
+    let (wc_end, _) = canvas_strokes_for(w_end, wavy_id)
+    let (wc_start, _) = canvas_strokes_for(w_start, wavy_id)
+    assert wc_end >= 5u64 && wc_end == wc_start
+    let w_from_end: u64 = 0u64
+    let w_from_start: u64 = 0u64
+    for rec in w_end.slab.v.decl.canvases {
+        if w_end.slab.v.decl.id[rec.node.to_u64()] == wavy_id { w_from_end = rec.from.to_u64() }
+    }
+    for rec in w_start.slab.v.decl.canvases {
+        if w_start.slab.v.decl.id[rec.node.to_u64()] == wavy_id { w_from_start = rec.from.to_u64() }
+    }
+    // Stroke 0 is the flat circular track arc.
+    let wt_e = std.simd.f32x4.to_array(w_end.slab.v.decl.strokes[w_from_end].ctrl)
+    let wt_s = std.simd.f32x4.to_array(w_start.slab.v.decl.strokes[w_from_start].ctrl)
+    assert angle_diff_mod_tau(wt_e[2u64], wt_s[2u64]) < 0.002
+    assert angle_diff_mod_tau(wt_e[3u64], wt_s[3u64]) < 0.002
+    // Strokes 1..wc_end are quadratic Béziers of the active radial wave.
+    for k in 1u64..wc_end {
+        let ce = std.simd.f32x4.to_array(w_end.slab.v.decl.strokes[w_from_end + k].ctrl)
+        let ee = std.simd.f32x4.to_array(w_end.slab.v.decl.strokes[w_from_end + k].end_w)
+        let cs = std.simd.f32x4.to_array(w_start.slab.v.decl.strokes[w_from_start + k].ctrl)
+        let es = std.simd.f32x4.to_array(w_start.slab.v.decl.strokes[w_from_start + k].end_w)
+        assert approx(ce[0u64], cs[0u64], 0.05) && approx(ce[1u64], cs[1u64], 0.05)
+        assert approx(ce[2u64], cs[2u64], 0.05) && approx(ce[3u64], cs[3u64], 0.05)
+        assert approx(ee[0u64], es[0u64], 0.05) && approx(ee[1u64], es[1u64], 0.05)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Warm-Frame Zero Heap Allocation Test
+// ---------------------------------------------------------------------------
+
+test "warm-frame draw of all loading, linear, circular, and wavy indicators allocates zero heap memory" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 640.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_full_suite)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_full_suite)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=12u64 {
+        s.loading.advance(16u64)
+        s.progress = (i.to_f32() * 0.08)
+        s.phase = (i.to_f32() * 0.07)
+        s.wave_phase = (i.to_f32() * 0.11)
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_full_suite, on_noop)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_full_suite)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}

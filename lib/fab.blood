@@ -1,0 +1,1479 @@
+/// Material 3 Expressive Floating Action Button (FAB), Extended FAB, and FAB Menu
+/// built on `material.Theme`, `material.surface`, `material.icon`, `material.shape`,
+/// `material.motion`, and `material.typography`.
+///
+/// Implements:
+/// - Four FAB size tiers (`Small` 40 pt, `Standard` 56 pt, M3E `Medium` 80 pt, `Large` 96 pt)
+///   resolving resting and pressed corner radii through `Theme.shapes()` and enforcing
+///   M3's 48×48 pt minimum touch target on `Small` FABs (`min_touch_target: true`).
+/// - Seven M3E tonal sets (`Primary`, `Secondary`, `Tertiary`, `PrimaryContainer`,
+///   `SecondaryContainer`, `TertiaryContainer`, `Surface`) with Level 3 default elevation
+///   and Level 1 `lowered` elevation.
+/// - Extended FAB (`56` / `80` / `96` pt M3E sizes) with spring-driven `expanded <-> collapsed`
+///   width animation, clipped label reveal, and LTR/RTL start-edge icon anchoring.
+/// - Expressive FAB Menu (`fab_menu` / `press_fab_menu`) morphing the toggle FAB into a
+///   circular 56×56 pt Close button with `ui.EXPANDED` + `aria-pressed` semantics,
+///   mounting pill-shaped 56 pt menu items (`fade_enter`, `fade_exit`, `enter_dy: 8.0`),
+///   optional modal overlay scrim, and `Escape` dismissal.
+/// - Clipped circular press ripples via `material.surface.sample_ripple` / `paint_ripple`
+///   preserving M3's single-state-layer invariant, `Style.transition: .Inherit`, and zero
+///   warm-frame heap allocations.
+namespace material
+
+/// Height of each pill-shaped item in an M3E FAB Menu (pt), matching M3E Medium buttons.
+pub const FAB_MENU_ITEM_HEIGHT: f32 = 56.0
+/// Diameter of the circular Close toggle button when a FAB Menu is expanded (pt).
+pub const FAB_MENU_CLOSE_SIZE: f32 = 56.0
+/// Vertical spacing between adjacent items in an M3E FAB Menu (pt).
+pub const FAB_MENU_ITEM_GAP: f32 = 4.0
+/// Vertical spacing between the menu item stack and the Close toggle button (pt).
+pub const FAB_MENU_TRIGGER_GAP: f32 = 8.0
+/// Default outer edge inset (pt) when `FabMenuStyle.scrim` anchors the menu at bottom-end.
+pub const FAB_MENU_DEFAULT_MARGIN: f32 = 16.0
+
+priv const FAB_MIN_TOUCH_TARGET: f32 = 48.0
+priv const FAB_SCRIM_ALPHA: f32 = 0.32
+priv const FAB_EXT_COLLAPSE_EPS: f32 = 0.5
+priv const FAB_MENU_ITEM_PAD_X: f32 = 24.0
+priv const FAB_MENU_ITEM_ICON_GAP: f32 = 8.0
+priv const FAB_MENU_ENTER_DY: f32 = 8.0
+
+// ---------------------------------------------------------------------------
+// 1. Sizes, Tones, Metrics & Configuration Structs
+// ---------------------------------------------------------------------------
+
+/// Four-tier Material 3 Expressive FAB size scale (`Small` 40 pt, `Standard` 56 pt,
+/// M3E `Medium` 80 pt, `Large` 96 pt).
+@derive(Copy, Eq, Hash, Show)
+pub enum FabSize {
+    /// 40×40 pt container, 12 pt radius (`Medium`), 24 pt icon (wrapped to 48×48 touch target by default).
+    Small
+    /// 56×56 pt container, 16 pt radius (`Large`), 24 pt icon (baseline / M3E small FAB).
+    Standard
+    /// 80×80 pt container, 20 pt radius (`LargeIncreased`), 28 pt icon (M3E expressive medium FAB).
+    Medium
+    /// 96×96 pt container, 28 pt radius (`ExtraLarge`), 36 pt icon (large FAB).
+    Large
+}
+
+/// Seven Material 3 Expressive FAB color tones covering vibrant accent fills, tonal
+/// containers, and elevated surface tones.
+@derive(Copy, Eq, Hash, Show)
+pub enum FabTone {
+    Primary
+    Secondary
+    Tertiary
+    PrimaryContainer
+    SecondaryContainer
+    TertiaryContainer
+    Surface
+}
+
+/// Geometry tokens for one `FabSize`.
+@derive(Copy, Eq)
+pub struct FabMetrics {
+    pub size: f32
+    pub icon_size: f32
+    pub radius: f32
+    pub pressed_radius: f32
+}
+
+/// Geometry and typography tokens for one Extended FAB size tier (`56`, `80`, or `96` pt).
+@derive(Copy, Eq)
+pub struct ExtendedFabMetrics {
+    pub height: f32
+    pub icon_size: f32
+    pub lead_pad: f32
+    pub trail_pad: f32
+    pub icon_gap: f32
+    pub font_pt: f32
+    pub face: u8
+    pub radius: f32
+    pub pressed_radius: f32
+}
+
+/// M3E resting corner shape token for `size`.
+@budget(max_heap_allocs: 0)
+pub fn FabSize.shape_token(size: FabSize) -> material.shape.ShapeToken {
+    match size {
+        .Small => .Medium
+        .Standard => .Large
+        .Medium => .LargeIncreased
+        .Large => .ExtraLarge
+    }
+}
+
+/// M3E pressed corner-morph shape token for `size` (one scale step tighter than resting).
+@budget(max_heap_allocs: 0)
+pub fn FabSize.pressed_token(size: FabSize) -> material.shape.ShapeToken {
+    match size {
+        .Small => .Small
+        .Standard => .Medium
+        .Medium => .Large
+        .Large => .LargeIncreased
+    }
+}
+
+/// M3E resting corner shape token for an Extended FAB of `size` (`Small`/`Standard` -> 56 pt `Large`).
+@budget(max_heap_allocs: 0)
+pub fn FabSize.extended_shape_token(size: FabSize) -> material.shape.ShapeToken {
+    match size {
+        .Small | .Standard => .Large
+        .Medium => .LargeIncreased
+        .Large => .ExtraLarge
+    }
+}
+
+/// M3E pressed corner-morph shape token for an Extended FAB of `size`.
+@budget(max_heap_allocs: 0)
+pub fn FabSize.extended_pressed_token(size: FabSize) -> material.shape.ShapeToken {
+    match size {
+        .Small | .Standard => .Medium
+        .Medium => .Large
+        .Large => .LargeIncreased
+    }
+}
+
+/// M3E typography role for an Extended FAB label (`TitleMedium` 56 pt, `TitleLarge` 80 pt,
+/// `HeadlineSmall` 96 pt).
+@budget(max_heap_allocs: 0)
+pub fn FabSize.extended_type_role(size: FabSize) -> material.typography.TypeRole {
+    match size {
+        .Small | .Standard => .TitleMedium
+        .Medium => .TitleLarge
+        .Large => .HeadlineSmall
+    }
+}
+
+/// Resolves the Extended FAB `TextStyle` for `size` against `ty` (`Theme.typography()`).
+@budget(max_heap_allocs: 0)
+pub fn FabSize.extended_text_style_for(
+    size: FabSize,
+    ty: material.typography.Typography,
+) -> material.typography.TextStyle {
+    ty.get(size.extended_type_role())
+}
+
+/// Returns the M3E layout and baseline corner-radius metrics for `size`.
+@budget(max_heap_allocs: 0)
+pub fn FabSize.metrics(size: FabSize) -> FabMetrics {
+    match size {
+        .Small => FabMetrics {
+            size: 40.0
+            icon_size: material.icon.SIZE_DEFAULT
+            radius: material.shape.RADIUS_MEDIUM
+            pressed_radius: material.shape.RADIUS_SMALL
+        }
+        .Standard => FabMetrics {
+            size: 56.0
+            icon_size: material.icon.SIZE_DEFAULT
+            radius: material.shape.RADIUS_LARGE
+            pressed_radius: material.shape.RADIUS_MEDIUM
+        }
+        .Medium => FabMetrics {
+            size: 80.0
+            icon_size: 28.0
+            radius: material.shape.RADIUS_LARGE_INCREASED
+            pressed_radius: material.shape.RADIUS_LARGE
+        }
+        .Large => FabMetrics {
+            size: 96.0
+            icon_size: 36.0
+            radius: material.shape.RADIUS_EXTRA_LARGE
+            pressed_radius: material.shape.RADIUS_LARGE_INCREASED
+        }
+    }
+}
+
+/// Returns the M3E Extended FAB layout and baseline corner-radius metrics for `size`.
+///
+/// M3E defines three Extended FAB tiers (`56` pt Small/Standard, `80` pt Medium, `96` pt
+/// Large), so both `FabSize.Small` and `FabSize.Standard` resolve to the 56 pt tier.
+/// `lead_pad` equals `(height - icon_size) * 0.5` so the icon stays anchored in place
+/// without jumping as the Extended FAB collapses into a square FAB.
+@budget(max_heap_allocs: 0)
+pub fn FabSize.extended_metrics(size: FabSize) -> ExtendedFabMetrics {
+    let ts = material.typography.Typography.baseline().get(size.extended_type_role())
+    match size {
+        .Small | .Standard => ExtendedFabMetrics {
+            height: 56.0
+            icon_size: material.icon.SIZE_DEFAULT
+            lead_pad: 16.0
+            trail_pad: 16.0
+            icon_gap: 8.0
+            font_pt: ts.size_pt
+            face: ts.face
+            radius: material.shape.RADIUS_LARGE
+            pressed_radius: material.shape.RADIUS_MEDIUM
+        }
+        .Medium => ExtendedFabMetrics {
+            height: 80.0
+            icon_size: 28.0
+            lead_pad: 26.0
+            trail_pad: 26.0
+            icon_gap: 12.0
+            font_pt: ts.size_pt
+            face: ts.face
+            radius: material.shape.RADIUS_LARGE_INCREASED
+            pressed_radius: material.shape.RADIUS_LARGE
+        }
+        .Large => ExtendedFabMetrics {
+            height: 96.0
+            icon_size: 36.0
+            lead_pad: 30.0
+            trail_pad: 30.0
+            icon_gap: 16.0
+            font_pt: ts.size_pt
+            face: ts.face
+            radius: material.shape.RADIUS_EXTRA_LARGE
+            pressed_radius: material.shape.RADIUS_LARGE_INCREASED
+        }
+    }
+}
+
+/// Resolves the resting corner radius in points for `size` against `shapes` (`Theme.shapes()`).
+@budget(max_heap_allocs: 0)
+pub fn FabSize.resting_radius_for(size: FabSize, shapes: material.shape.Shapes) -> f32 {
+    let s = size.metrics().size
+    shapes.get(size.shape_token()).resolve(s, s).tl
+}
+
+/// Resolves the pressed corner radius in points for `size` against `shapes` (`Theme.shapes()`).
+@budget(max_heap_allocs: 0)
+pub fn FabSize.pressed_radius_for(size: FabSize, shapes: material.shape.Shapes) -> f32 {
+    let s = size.metrics().size
+    shapes.get(size.pressed_token()).resolve(s, s).tl
+}
+
+/// Resting corner radius in points for `size` using the baseline shape scale.
+@budget(max_heap_allocs: 0)
+pub fn FabSize.resting_radius(size: FabSize) -> f32 {
+    size.resting_radius_for(material.shape.Shapes.baseline())
+}
+
+/// Pressed corner radius in points for `size` using the baseline shape scale.
+@budget(max_heap_allocs: 0)
+pub fn FabSize.pressed_radius(size: FabSize) -> f32 {
+    size.pressed_radius_for(material.shape.Shapes.baseline())
+}
+
+/// Resolves the resting corner radius for an Extended FAB of `size` against `shapes`.
+@budget(max_heap_allocs: 0)
+pub fn FabSize.extended_resting_radius_for(size: FabSize, shapes: material.shape.Shapes) -> f32 {
+    let h = size.extended_metrics().height
+    shapes.get(size.extended_shape_token()).resolve(h, h).tl
+}
+
+/// Resolves the pressed corner radius for an Extended FAB of `size` against `shapes`.
+@budget(max_heap_allocs: 0)
+pub fn FabSize.extended_pressed_radius_for(size: FabSize, shapes: material.shape.Shapes) -> f32 {
+    let h = size.extended_metrics().height
+    shapes.get(size.extended_pressed_token()).resolve(h, h).tl
+}
+
+/// Configuration for `material.fab` and `material.press_fab`.
+@derive(Copy, Eq)
+pub struct FabStyle {
+    pub size: FabSize = .Standard
+    pub tone: FabTone = .PrimaryContainer
+    /// Uses M3 lowered elevation (`Level1`) instead of resting FAB elevation (`Level3`).
+    pub lowered: bool = false
+    pub disabled: bool = false
+    /// Enforces M3's 48×48 pt minimum touch target on `Small` (40 pt) FABs via a
+    /// transparent centered hit wrapper (`true` by default).
+    pub min_touch_target: bool = true
+}
+
+/// Configuration for `material.extended_fab` and `material.press_extended_fab`.
+@derive(Copy, Eq)
+pub struct ExtendedFabStyle {
+    /// M3E Extended FAB tier (`Standard`/`Small` = 56 pt, `Medium` = 80 pt, `Large` = 96 pt).
+    pub size: FabSize = .Standard
+    pub tone: FabTone = .PrimaryContainer
+    /// When `true`, shows icon + label; when `false`, smoothly collapses width to a square FAB.
+    pub expanded: bool = true
+    /// Uses M3 lowered elevation (`Level1`) instead of resting FAB elevation (`Level3`).
+    pub lowered: bool = false
+    pub disabled: bool = false
+    /// Kept for parity with `FabStyle` (all Extended FAB tiers are `>= 56` pt).
+    pub min_touch_target: bool = true
+}
+
+/// One action item displayed inside an expanded M3E FAB Menu (2–6 recommended).
+@derive(Eq)
+pub struct FabMenuItem {
+    pub key: str
+    pub label: str
+    pub icon: material.icon.Icon
+    pub disabled: bool = false
+}
+
+/// Interaction event emitted by `material.fab_menu` and `material.press_fab_menu`.
+@derive(Copy, Eq, Hash, Show)
+pub enum FabMenuEvent {
+    /// User activated the toggle FAB (flip `expanded`).
+    Toggle
+    /// User dismissed an open menu via `Escape` or overlay scrim click (set `expanded = false`).
+    Dismiss
+    /// User activated menu item at zero-based index `index`.
+    Select { index: u64 }
+}
+
+/// Configuration for `material.fab_menu` and `material.press_fab_menu`.
+@derive(Eq)
+pub struct FabMenuStyle {
+    /// Collapsed size of the toggle FAB (`Small`, `Standard`, `Medium`, `Large`).
+    /// When expanded, the toggle morphs into M3E's circular 56×56 pt Close button.
+    pub size: FabSize = .Standard
+    pub tone: FabTone = .PrimaryContainer
+    /// Icon shown on the collapsed toggle FAB (defaults to `material.icon.Icon.Add`).
+    pub icon: material.icon.Icon = .Add
+    /// Icon shown on the expanded circular Close button (defaults to `material.icon.Icon.Close`).
+    pub close_icon: material.icon.Icon = .Close
+    /// Accessible screen-reader label when collapsed.
+    pub open_label: str = "Open menu"
+    /// Accessible screen-reader label when expanded.
+    pub close_label: str = "Close menu"
+    /// Uses M3 lowered elevation (`Level1`) instead of resting FAB elevation (`Level3`).
+    pub lowered: bool = false
+    pub disabled: bool = false
+    /// When `true`, expands to fill its enclosing `v.stack`, anchoring the FAB menu at the
+    /// bottom-end corner (`margin` inset) and mounting a dismissible modal scrim when open.
+    /// When `false` (default), renders a compact `.Hug × .Hug` column for inline placement.
+    pub scrim: bool = false
+    /// Outer edge inset (pt) used when `scrim: true` anchors the menu at bottom-end.
+    pub margin: f32 = FAB_MENU_DEFAULT_MARGIN
+    /// Enforces M3's 48×48 pt minimum touch target on `Small` (40 pt) collapsed toggle FABs.
+    pub min_touch_target: bool = true
+}
+
+// ---------------------------------------------------------------------------
+// 2. Color & Accessibility Resolution Helpers
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv struct FabResolvedColors {
+    bg: ui.Color
+    fg: ui.Color
+    state_layer: ui.Color
+    elevation: material.surface.Elevation
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fab_resolve_colors(
+    c: material.color.ColorScheme,
+    tone: FabTone,
+    lowered: bool,
+    disabled: bool,
+) -> FabResolvedColors {
+    if disabled {
+        return FabResolvedColors {
+            bg: material.surface.disabled_container(c)
+            fg: material.surface.disabled_content(c)
+            state_layer: ui.Color.clear()
+            elevation: .Level0
+        }
+    }
+    let elev: material.surface.Elevation = if lowered { .Level1 } else { .Level3 }
+    match tone {
+        .Primary => FabResolvedColors {
+            bg: c.primary, fg: c.on_primary, state_layer: c.on_primary, elevation: elev,
+        }
+        .Secondary => FabResolvedColors {
+            bg: c.secondary, fg: c.on_secondary, state_layer: c.on_secondary, elevation: elev,
+        }
+        .Tertiary => FabResolvedColors {
+            bg: c.tertiary, fg: c.on_tertiary, state_layer: c.on_tertiary, elevation: elev,
+        }
+        .PrimaryContainer => FabResolvedColors {
+            bg: c.primary_container, fg: c.on_primary_container,
+            state_layer: c.on_primary_container, elevation: elev,
+        }
+        .SecondaryContainer => FabResolvedColors {
+            bg: c.secondary_container, fg: c.on_secondary_container,
+            state_layer: c.on_secondary_container, elevation: elev,
+        }
+        .TertiaryContainer => FabResolvedColors {
+            bg: c.tertiary_container, fg: c.on_tertiary_container,
+            state_layer: c.on_tertiary_container, elevation: elev,
+        }
+        .Surface => FabResolvedColors {
+            bg: material.surface.surface_at(c, elev), fg: c.primary,
+            state_layer: c.primary, elevation: elev,
+        }
+    }
+}
+
+/// Companion Close-button tone when a FAB Menu is expanded (M3E swaps container <-> vibrant
+/// accent across the 6 Primary/Secondary/Tertiary sets and pairs `Surface` with `Primary`).
+@budget(max_heap_allocs: 0)
+priv fn fab_menu_close_tone(tone: FabTone) -> FabTone {
+    match tone {
+        .PrimaryContainer => .Primary
+        .Primary => .PrimaryContainer
+        .SecondaryContainer => .Secondary
+        .Secondary => .SecondaryContainer
+        .TertiaryContainer => .Tertiary
+        .Tertiary => .TertiaryContainer
+        .Surface => .Primary
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fab_a11y_flags(is_toggle: bool, expanded: bool, disabled: bool) -> u8 {
+    let dis: u8 = if disabled { ui.DISABLED } else { 0u8 }
+    let tog: u8 = if is_toggle {
+        if expanded { ui.SELECTABLE | ui.SELECTED | ui.EXPANDED } else { ui.SELECTABLE }
+    } else {
+        0u8
+    }
+    dis | tog
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fab_clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+priv fn fab_draw_centered_icon<Msg>(
+    mut v: ui.View<Msg>,
+    icon: material.icon.Icon,
+    icon_size: f32,
+) needs { material.surface.ContentColor } {
+    let fg = material.surface.ContentColor.color()
+    v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        material.icon.draw(mut v, "icon", icon, icon_size, fg)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Standard FAB (`fab` / `press_fab`)
+// ---------------------------------------------------------------------------
+
+priv fn fab_draw_disabled<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    vis_size: f32,
+    icon_size: f32,
+    radius: f32,
+    rc: FabResolvedColors,
+    needs_wrap: bool,
+    is_toggle: bool,
+    expanded: bool,
+    move msg: Msg,
+) {
+    let flags = fab_a11y_flags(is_toggle, expanded, true)
+    let box_st = v.style(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg: .None
+        pressed_bg: .None
+        color: .Some(rc.fg)
+        radius
+        corners: .Rounded
+        pad: ui.Insets.zero()
+    })
+    if needs_wrap {
+        let hit_pt = std.num.max<f32>(vis_size, FAB_MIN_TOUCH_TARGET)
+        {
+            let g: ui.Group = v.open_row(key, ui.Box {
+                w: .Fixed { pt: hit_pt }
+                h: .Fixed { pt: hit_pt }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box {
+                w: .Fixed { pt: vis_size }
+                h: .Fixed { pt: vis_size }
+                style: box_st
+            })
+            defer v.end(move pg)
+            v.decorative()
+            provide { material.surface.ContentColor.Of(rc.fg) } {
+                fab_draw_centered_icon(mut v, icon, icon_size)
+            }
+        }
+        v.on_click(move msg)
+        v.describe_label(label)
+        v.describe(flags, "")
+        return
+    }
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fixed { pt: vis_size }
+            h: .Fixed { pt: vis_size }
+            style: box_st
+        })
+        defer v.end(move g)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            fab_draw_centered_icon(mut v, icon, icon_size)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    v.describe(flags, "")
+}
+
+priv fn fab_draw_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    vis_size: f32,
+    icon_size: f32,
+    radius: f32,
+    rc: FabResolvedColors,
+    dark: bool,
+    needs_wrap: bool,
+    is_toggle: bool,
+    expanded: bool,
+    move msg: Msg,
+) {
+    let hover_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)
+    let pressed_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.PRESSED_ALPHA)
+    let sh = material.surface.Shadow.for_level(rc.elevation, dark)
+    let id = v.scope_id().child(key)
+    let flags = fab_a11y_flags(is_toggle, expanded, false)
+    let box_st = v.style(sh.apply(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        color: .Some(rc.fg)
+        radius
+        corners: .Rounded
+        pad: ui.Insets.zero()
+        inherit_hover: needs_wrap
+        focus_for: id
+    }))
+    if needs_wrap {
+        let hit_pt = std.num.max<f32>(vis_size, FAB_MIN_TOUCH_TARGET)
+        {
+            let g: ui.Group = v.open_row(key, ui.Box {
+                w: .Fixed { pt: hit_pt }
+                h: .Fixed { pt: hit_pt }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box {
+                w: .Fixed { pt: vis_size }
+                h: .Fixed { pt: vis_size }
+                style: box_st
+            })
+            defer v.end(move pg)
+            v.decorative()
+            provide { material.surface.ContentColor.Of(rc.fg) } {
+                fab_draw_centered_icon(mut v, icon, icon_size)
+            }
+        }
+        v.on_click(move msg)
+        v.describe_label(label)
+        if flags != 0u8 { v.describe(flags, "") }
+        return
+    }
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fixed { pt: vis_size }
+            h: .Fixed { pt: vis_size }
+            style: box_st
+        })
+        defer v.end(move g)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            fab_draw_centered_icon(mut v, icon, icon_size)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    if flags != 0u8 { v.describe(flags, "") }
+}
+
+priv fn fab_draw_pressable<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    vis_size: f32,
+    icon_size: f32,
+    resting_radius: f32,
+    pressed_radius: f32,
+    rc: FabResolvedColors,
+    dark: bool,
+    mo: material.motion.MotionScheme,
+    needs_wrap: bool,
+    is_toggle: bool,
+    expanded: bool,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let id = v.scope_id().child(key)
+    let pressed = press.is_pressed(id)
+    let ripple = material.surface.sample_ripple(mut v, key, press)
+    let target_r = if pressed { pressed_radius } else { resting_radius }
+    let cur_r = std.num.max<f32>(v.spring(key, target_r, mo.token(.FastSpatial)), 0.0)
+    let sh = material.surface.Shadow.for_level(rc.elevation, dark)
+    let flags = fab_a11y_flags(is_toggle, expanded, false)
+
+    // Single-state-layer invariant: keep hover/pressed paint fallbacks at base bg while
+    // pressed or during post-release ripple fade-out.
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(rc.bg), .Some(rc.bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.FOCUS_ALPHA)),
+        )
+    }
+
+    let box_st = v.style(sh.apply(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(rc.fg)
+        radius: cur_r
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: needs_wrap
+        focus_for: id
+    }))
+
+    if needs_wrap {
+        let hit_pt = std.num.max<f32>(vis_size, FAB_MIN_TOUCH_TARGET)
+        let dx = std.num.max<f32>((press.w - vis_size) * 0.5, 0.0)
+        let dy = std.num.max<f32>((press.h - vis_size) * 0.5, 0.0)
+        let local_press = material.surface.Press {
+            x: std.num.clamp<f32>(press.x - dx, 0.0, vis_size)
+            y: std.num.clamp<f32>(press.y - dy, 0.0, vis_size)
+            w: vis_size
+            h: vis_size
+            ..press
+        }
+        {
+            let g: ui.Group = v.open_row(key, ui.Box {
+                w: .Fixed { pt: hit_pt }
+                h: .Fixed { pt: hit_pt }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box {
+                w: .Fixed { pt: vis_size }
+                h: .Fixed { pt: vis_size }
+                style: box_st
+            })
+            defer v.end(move pg)
+            v.decorative()
+            material.surface.paint_ripple(mut v, id, local_press, ripple, rc.state_layer)
+            provide { material.surface.ContentColor.Of(rc.fg) } {
+                fab_draw_centered_icon(mut v, icon, icon_size)
+            }
+        }
+        v.on_click(on_action(.Activate(action.clone())))
+        v.describe_label(label)
+        if flags != 0u8 { v.describe(flags, "") }
+        material.surface.attach_press(mut v, id, on_action, move action)
+        return
+    }
+
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fixed { pt: vis_size }
+            h: .Fixed { pt: vis_size }
+            style: box_st
+        })
+        defer v.end(move g)
+        material.surface.paint_ripple(mut v, id, press, ripple, rc.state_layer)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            fab_draw_centered_icon(mut v, icon, icon_size)
+        }
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    v.describe_label(label)
+    if flags != 0u8 { v.describe(flags, "") }
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+/// Emits a themed M3E Floating Action Button with zero extra model state.
+///
+/// Always pass a concise accessible `label` (e.g. `"Compose"`, `"Add item"`) so screen
+/// readers announce the icon-only FAB clearly.
+pub fn fab<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    spec: FabStyle,
+    move msg: Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let sh = Theme.shapes()
+    let m = spec.size.metrics()
+    let radius = spec.size.resting_radius_for(sh)
+    let rc = fab_resolve_colors(c, spec.tone, spec.lowered, spec.disabled)
+    let needs_wrap = spec.min_touch_target && m.size < FAB_MIN_TOUCH_TARGET
+    if spec.disabled {
+        fab_draw_disabled(
+            mut v, key, icon, label, m.size, m.icon_size, radius, rc,
+            needs_wrap, false, false, move msg,
+        )
+        return
+    }
+    fab_draw_stateless(
+        mut v, key, icon, label, m.size, m.icon_size, radius, rc,
+        c.is_dark(), needs_wrap, false, false, move msg,
+    )
+}
+
+/// Emits an expressive M3E Floating Action Button with springy pressed corner-radius
+/// morphing and a clipped circular press ripple via `material.surface.PressAction<A>`.
+pub fn press_fab<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    spec: FabStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let m = spec.size.metrics()
+    let resting_r = spec.size.resting_radius_for(sh)
+    let pressed_r = spec.size.pressed_radius_for(sh)
+    let rc = fab_resolve_colors(c, spec.tone, spec.lowered, spec.disabled)
+    let needs_wrap = spec.min_touch_target && m.size < FAB_MIN_TOUCH_TARGET
+    if spec.disabled {
+        fab_draw_disabled(
+            mut v, key, icon, label, m.size, m.icon_size, resting_r, rc,
+            needs_wrap, false, false, on_action(.Activate(move action)),
+        )
+        return
+    }
+    fab_draw_pressable(
+        mut v, key, icon, label, m.size, m.icon_size, resting_r, pressed_r,
+        rc, c.is_dark(), mo, needs_wrap, false, false, press, on_action, move action,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 4. Extended FAB (`extended_fab` / `press_extended_fab`)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct FabIconLabelLayout {
+    box_w: f32
+    text_w: f32
+    lead_pad: f32
+    gap: f32
+}
+
+priv fn fab_measure_icon_label<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    font: ui.Font,
+    icon_size: f32,
+    icon_gap: f32,
+    edge_pad: f32,
+    min_w: f32,
+) -> FabIconLabelLayout {
+    let raw_w = v.measure_text(label, font)
+    // Reserve explicit horizontal headroom (`1.14x + 8 pt`) on the centered `Text` box so
+    // wider host/browser system fonts (e.g. Firefox Canvas 2D `TitleMedium`) never clip
+    // the leading or trailing glyphs while keeping optical padding balanced (`lp == rp`).
+    let text_w = std.f32.ceil(raw_w * 1.14 + 8.0)
+    let lead_pad = std.num.max<f32>((text_w - raw_w * 0.94) * 0.5, 0.0)
+    let gap = std.num.max<f32>(icon_gap - lead_pad, 2.0)
+    let side_pad = std.num.max<f32>(edge_pad - lead_pad, 6.0)
+    let raw_total = lead_pad + icon_size + gap + text_w + 2.0 * side_pad
+    let box_w = std.f32.ceil(std.num.max<f32>(raw_total, min_w))
+    FabIconLabelLayout { box_w, text_w, lead_pad, gap }
+}
+
+priv fn fab_measure_extended<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    font: ui.Font,
+    m: ExtendedFabMetrics,
+) -> FabIconLabelLayout {
+    fab_measure_icon_label(mut v, label, font, m.icon_size, m.icon_gap, m.lead_pad, m.height)
+}
+
+priv fn fab_draw_extended_content<Msg>(
+    mut v: ui.View<Msg>,
+    icon: material.icon.Icon,
+    label: str,
+    font: ui.Font,
+    m: ExtendedFabMetrics,
+    el: FabIconLabelLayout,
+    cur_w: f32,
+) needs { material.surface.ContentColor } {
+    let fg = material.surface.ContentColor.color()
+    let span = el.box_w - m.height
+    let progress = if span > 0.5 {
+        std.num.clamp<f32>((cur_w - m.height) / span, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    if cur_w <= m.height + FAB_EXT_COLLAPSE_EPS || !(progress > 0.01) {
+        fab_draw_centered_icon(mut v, icon, m.icon_size)
+        return
+    }
+    let label_st = v.style(ui.Style {
+        font
+        color: .Some(fg)
+        opacity: progress
+    })
+    let row_st = v.style(ui.Style {
+        pad: ui.Insets { left: el.lead_pad, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+    })
+    // Anchor the fixed-width inner row to logical start (`justify: .Start`) so the icon
+    // stays pinned near the start edge in BOTH LTR and RTL while the outer
+    // `clip_children: true` box clips the trailing label smoothly without squishing text.
+    v.row("anchor", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start }) { mut v =>
+        v.decorative()
+        v.row("content", ui.Box {
+            w: .Fixed { pt: el.box_w }
+            h: .Fill
+            style: row_st
+            gap: el.gap
+            align: .Center
+            justify: .Center
+        }) { mut v =>
+            v.decorative()
+            material.icon.draw(mut v, "icon", icon, m.icon_size, fg)
+            v.text_box("label", label, .Fixed { pt: el.text_w }, .Hug, label_st)
+            v.decorative()
+        }
+    }
+}
+
+priv fn fab_sample_extended_width<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    expanded: bool,
+    collapsed_w: f32,
+    expanded_w: f32,
+    mo: material.motion.MotionScheme,
+) -> f32 {
+    let target_w = if expanded { expanded_w } else { collapsed_w }
+    let sampled: f32 = target_w
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        sampled = sv.spring("ext_w", target_w, mo.token(.DefaultSpatial))
+    }
+    // Never shrink below the collapsed square; allow slight expressive spatial overshoot on expand.
+    std.num.max<f32>(sampled, collapsed_w)
+}
+
+priv fn fab_draw_extended_disabled<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    font: ui.Font,
+    m: ExtendedFabMetrics,
+    el: FabIconLabelLayout,
+    cur_w: f32,
+    radius: f32,
+    rc: FabResolvedColors,
+    move msg: Msg,
+) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg: .None
+        pressed_bg: .None
+        color: .Some(rc.fg)
+        radius
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+    })
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fixed { pt: cur_w }
+            h: .Fixed { pt: m.height }
+            style: box_st
+        })
+        defer v.end(move g)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            fab_draw_extended_content(mut v, icon, label, font, m, el, cur_w)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    v.describe(ui.DISABLED, "")
+}
+
+/// Emits a themed M3E Extended Floating Action Button (`56` / `80` / `96` pt) whose width
+/// smoothly springs between expanded (`icon + label`) and collapsed (`icon`-only square)
+/// when `spec.expanded` toggles.
+pub fn extended_fab<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    spec: ExtendedFabStyle,
+    move msg: Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let m = spec.size.extended_metrics()
+    let font = spec.size.extended_text_style_for(ty).font_aligned(.Center)
+    let el = fab_measure_extended(mut v, label, font, m)
+    let cur_w = fab_sample_extended_width(mut v, key, spec.expanded, m.height, el.box_w, mo)
+    let radius = spec.size.extended_resting_radius_for(sh)
+    let rc = fab_resolve_colors(c, spec.tone, spec.lowered, spec.disabled)
+    let id = v.scope_id().child(key)
+
+    if spec.disabled {
+        fab_draw_extended_disabled(mut v, key, icon, label, font, m, el, cur_w, radius, rc, move msg)
+        return
+    }
+
+    let hover_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)
+    let pressed_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.PRESSED_ALPHA)
+    let shadow = material.surface.Shadow.for_level(rc.elevation, c.is_dark())
+    let box_st = v.style(shadow.apply(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        color: .Some(rc.fg)
+        radius
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        focus_for: id
+    }))
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fixed { pt: cur_w }
+            h: .Fixed { pt: m.height }
+            style: box_st
+        })
+        defer v.end(move g)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            fab_draw_extended_content(mut v, icon, label, font, m, el, cur_w)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+}
+
+/// Emits an expressive M3E Extended Floating Action Button with spring-animated width
+/// collapse/expand, pressed corner-radius morphing, and a clipped circular press ripple
+/// via `material.surface.PressAction<A>`.
+pub fn press_extended_fab<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    spec: ExtendedFabStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let m = spec.size.extended_metrics()
+    let font = spec.size.extended_text_style_for(ty).font_aligned(.Center)
+    let el = fab_measure_extended(mut v, label, font, m)
+    let cur_w = fab_sample_extended_width(mut v, key, spec.expanded, m.height, el.box_w, mo)
+    let resting_r = spec.size.extended_resting_radius_for(sh)
+    let pressed_r = spec.size.extended_pressed_radius_for(sh)
+    let rc = fab_resolve_colors(c, spec.tone, spec.lowered, spec.disabled)
+
+    if spec.disabled {
+        fab_draw_extended_disabled(
+            mut v, key, icon, label, font, m, el, cur_w, resting_r, rc,
+            on_action(.Activate(move action)),
+        )
+        return
+    }
+
+    let id = v.scope_id().child(key)
+    let pressed = press.is_pressed(id)
+    let ripple = material.surface.sample_ripple(mut v, key, press)
+    let target_r = if pressed { pressed_r } else { resting_r }
+    let cur_r = std.num.max<f32>(v.spring(key, target_r, mo.token(.FastSpatial)), 0.0)
+    let shadow = material.surface.Shadow.for_level(rc.elevation, c.is_dark())
+
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(rc.bg), .Some(rc.bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.FOCUS_ALPHA)),
+        )
+    }
+
+    let box_st = v.style(shadow.apply(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(rc.fg)
+        radius: cur_r
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        focus_for: id
+    }))
+
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fixed { pt: cur_w }
+            h: .Fixed { pt: m.height }
+            style: box_st
+        })
+        defer v.end(move g)
+        material.surface.paint_ripple(mut v, id, press, ripple, rc.state_layer)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            fab_draw_extended_content(mut v, icon, label, font, m, el, cur_w)
+        }
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    v.describe_label(label)
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+// ---------------------------------------------------------------------------
+// 5. FAB Menu (`fab_menu` / `press_fab_menu`)
+// ---------------------------------------------------------------------------
+
+priv fn fab_measure_menu_item<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    font: ui.Font,
+) -> FabIconLabelLayout {
+    fab_measure_icon_label(
+        mut v, label, font, material.icon.SIZE_DEFAULT, FAB_MENU_ITEM_ICON_GAP,
+        FAB_MENU_ITEM_PAD_X, FAB_MENU_ITEM_HEIGHT,
+    )
+}
+
+priv fn fab_draw_menu_item_content<Msg>(
+    mut v: ui.View<Msg>,
+    icon: material.icon.Icon,
+    label: str,
+    font: ui.Font,
+    ml: FabIconLabelLayout,
+) needs { material.surface.ContentColor } {
+    let fg = material.surface.ContentColor.color()
+    let label_st = v.style(ui.Style { font, color: .Some(fg) })
+    let row_st = v.style(ui.Style {
+        pad: ui.Insets { left: ml.lead_pad, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+    })
+    v.row("content", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: row_st
+        gap: ml.gap
+        align: .Center
+        justify: .Center
+    }) { mut v =>
+        v.decorative()
+        material.icon.draw(mut v, "icon", icon, material.icon.SIZE_DEFAULT, fg)
+        v.text_box("label", label, .Fixed { pt: ml.text_w }, .Hug, label_st)
+        v.decorative()
+    }
+}
+
+priv fn fab_draw_menu_item_disabled<Msg>(
+    mut v: ui.View<Msg>,
+    item: FabMenuItem,
+    ml: FabIconLabelLayout,
+    font: ui.Font,
+    radius: f32,
+    rc: FabResolvedColors,
+    move msg: Msg,
+) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg: .None
+        pressed_bg: .None
+        color: .Some(rc.fg)
+        radius
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        fade_enter: true
+        fade_exit: true
+        enter_dy: FAB_MENU_ENTER_DY
+    })
+    {
+        let g: ui.Group = v.open_stack(item.key, ui.Box {
+            w: .Fixed { pt: ml.box_w }
+            h: .Fixed { pt: FAB_MENU_ITEM_HEIGHT }
+            style: box_st
+        })
+        defer v.end(move g)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            fab_draw_menu_item_content(mut v, item.icon, item.label, font, ml)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(item.label)
+    v.describe(ui.DISABLED, "")
+}
+
+priv fn fab_draw_menu_item_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    item: FabMenuItem,
+    index: u64,
+    font: ui.Font,
+    radius: f32,
+    rc: FabResolvedColors,
+    dark: bool,
+    on_event: fn(FabMenuEvent) -> Msg,
+) {
+    let ml = fab_measure_menu_item(mut v, item.label, font)
+    let id = v.scope_id().child(item.key)
+    let msg = on_event(.Select { index })
+
+    if item.disabled {
+        fab_draw_menu_item_disabled(mut v, item, ml, font, radius, rc, move msg)
+        return
+    }
+
+    let hover_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)
+    let pressed_bg = material.surface.state_layer(rc.bg, rc.state_layer, material.surface.PRESSED_ALPHA)
+    let shadow = material.surface.Shadow.for_level(rc.elevation, dark)
+    let box_st = v.style(shadow.apply(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        color: .Some(rc.fg)
+        radius
+        corners: .Rounded
+        pad: ui.Insets.zero()
+        fade_enter: true
+        fade_exit: true
+        enter_dy: FAB_MENU_ENTER_DY
+        focus_for: id
+    }))
+    {
+        let g: ui.Group = v.open_stack(item.key, ui.Box {
+            w: .Fixed { pt: ml.box_w }
+            h: .Fixed { pt: FAB_MENU_ITEM_HEIGHT }
+            style: box_st
+        })
+        defer v.end(move g)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            fab_draw_menu_item_content(mut v, item.icon, item.label, font, ml)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(item.label)
+}
+
+priv fn fab_draw_menu_item_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    item: FabMenuItem,
+    index: u64,
+    font: ui.Font,
+    resting_r: f32,
+    pressed_r: f32,
+    rc: FabResolvedColors,
+    dark: bool,
+    mo: material.motion.MotionScheme,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<FabMenuEvent>) -> Msg,
+) needs { Theme } {
+    let ml = fab_measure_menu_item(mut v, item.label, font)
+    let act = FabMenuEvent.Select { index }
+
+    if item.disabled {
+        fab_draw_menu_item_disabled(mut v, item, ml, font, resting_r, rc, on_action(.Activate(act)))
+        return
+    }
+
+    let id = v.scope_id().child(item.key)
+    let pressed = press.is_pressed(id)
+    let ripple = material.surface.sample_ripple(mut v, item.key, press)
+    let target_r = if pressed { pressed_r } else { resting_r }
+    let cur_r = std.num.max<f32>(v.spring(item.key, target_r, mo.token(.FastSpatial)), 0.0)
+    let shadow = material.surface.Shadow.for_level(rc.elevation, dark)
+
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(rc.bg), .Some(rc.bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(rc.bg, rc.state_layer, material.surface.FOCUS_ALPHA)),
+        )
+    }
+
+    let box_st = v.style(shadow.apply(ui.Style {
+        bg: .Some(rc.bg)
+        hover_bg
+        pressed_bg
+        color: .Some(rc.fg)
+        radius: cur_r
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        fade_enter: true
+        fade_exit: true
+        enter_dy: FAB_MENU_ENTER_DY
+        focus_for: id
+    }))
+    {
+        let g: ui.Group = v.open_stack(item.key, ui.Box {
+            w: .Fixed { pt: ml.box_w }
+            h: .Fixed { pt: FAB_MENU_ITEM_HEIGHT }
+            style: box_st
+        })
+        defer v.end(move g)
+        material.surface.paint_ripple(mut v, id, press, ripple, rc.state_layer)
+        provide { material.surface.ContentColor.Of(rc.fg) } {
+            fab_draw_menu_item_content(mut v, item.icon, item.label, font, ml)
+        }
+    }
+    v.on_click(on_action(.Activate(act)))
+    v.describe_label(item.label)
+    material.surface.attach_press(mut v, id, on_action, act)
+}
+
+@derive(Copy)
+priv struct FabMenuToggleMorph {
+    cur_size: f32
+    cur_icon_size: f32
+    resting_r: f32
+    pressed_r: f32
+    icon: material.icon.Icon
+    tone: FabTone
+    needs_wrap: bool
+}
+
+priv fn fab_sample_toggle_morph<Msg>(
+    mut v: ui.View<Msg>,
+    expanded: bool,
+    spec: FabMenuStyle,
+    sh: material.shape.Shapes,
+    mo: material.motion.MotionScheme,
+) -> FabMenuToggleMorph {
+    let m = spec.size.metrics()
+    let target_size = if expanded { FAB_MENU_CLOSE_SIZE } else { m.size }
+    let target_ic = if expanded { material.icon.SIZE_DEFAULT } else { m.icon_size }
+    let cur_size = std.num.max<f32>(v.spring("toggle_size", target_size, mo.token(.FastSpatial)), 24.0)
+    let raw_ic = std.num.max<f32>(v.spring("toggle_icon", target_ic, mo.token(.FastSpatial)), 12.0)
+    let cur_icon_size = std.num.min<f32>(raw_ic, std.num.max<f32>(cur_size - 8.0, 12.0))
+    let close_r = sh.get(.Full).resolve(FAB_MENU_CLOSE_SIZE, FAB_MENU_CLOSE_SIZE).tl
+    let close_pressed_r = sh.get(.Medium).resolve(FAB_MENU_CLOSE_SIZE, FAB_MENU_CLOSE_SIZE).tl
+    let resting_r = if expanded { close_r } else { spec.size.resting_radius_for(sh) }
+    let pressed_r = if expanded { close_pressed_r } else { spec.size.pressed_radius_for(sh) }
+    let icon = if expanded { spec.close_icon } else { spec.icon }
+    let tone = if expanded { fab_menu_close_tone(spec.tone) } else { spec.tone }
+    // Keep the outer 48×48 touch wrapper stable across collapsed/expanded transitions on Small
+    // so the toggle node's `ui.Id` and spring tracks never churn mid-morph.
+    let needs_wrap = spec.min_touch_target && m.size < FAB_MIN_TOUCH_TARGET
+    FabMenuToggleMorph { cur_size, cur_icon_size, resting_r, pressed_r, icon, tone, needs_wrap }
+}
+
+priv fn fab_menu_column_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    col_key: str,
+    expanded: bool,
+    items: [FabMenuItem],
+    spec: FabMenuStyle,
+    on_event: fn(FabMenuEvent) -> Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let dark = c.is_dark()
+    let item_font = ty.get(.TitleMedium).font_aligned(.Center)
+    let item_r = sh.get(.Full).resolve(FAB_MENU_ITEM_HEIGHT, FAB_MENU_ITEM_HEIGHT).tl
+
+    v.col(col_key, ui.Box { w: .Hug, h: .Hug, gap: FAB_MENU_TRIGGER_GAP, align: .End }) { mut v =>
+        if expanded && !spec.disabled {
+            v.key(.Escape, ui.Mods {}, on_event(.Dismiss))
+            if items.len > 0u64 {
+                v.col("items", ui.Box { w: .Hug, h: .Hug, gap: FAB_MENU_ITEM_GAP, align: .End }) { mut v =>
+                    for i in 0u64..items.len {
+                        let it = items[i]
+                        let irc = fab_resolve_colors(c, spec.tone, spec.lowered, it.disabled)
+                        fab_draw_menu_item_stateless(mut v, it, i, item_font, item_r, irc, dark, on_event)
+                    }
+                }
+            }
+        }
+        let eff_expanded = expanded && !spec.disabled
+        let tm = fab_sample_toggle_morph(mut v, eff_expanded, spec, sh, mo)
+        let cur_r = std.num.max<f32>(v.spring("toggle_r", tm.resting_r, mo.token(.FastSpatial)), 0.0)
+        let trc = fab_resolve_colors(c, tm.tone, spec.lowered, spec.disabled)
+        let tlabel = if eff_expanded { spec.close_label } else { spec.open_label }
+        if spec.disabled {
+            fab_draw_disabled(
+                mut v, "toggle", tm.icon, tlabel, tm.cur_size, tm.cur_icon_size, cur_r,
+                trc, tm.needs_wrap, true, eff_expanded, on_event(.Toggle),
+            )
+        } else {
+            fab_draw_stateless(
+                mut v, "toggle", tm.icon, tlabel, tm.cur_size, tm.cur_icon_size, cur_r,
+                trc, dark, tm.needs_wrap, true, eff_expanded, on_event(.Toggle),
+            )
+        }
+    }
+}
+
+priv fn fab_menu_column_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    col_key: str,
+    expanded: bool,
+    items: [FabMenuItem],
+    spec: FabMenuStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<FabMenuEvent>) -> Msg,
+) needs { Theme } {
+    let c = Theme.colors()
+    let mo = Theme.motion()
+    let sh = Theme.shapes()
+    let ty = Theme.typography()
+    let dark = c.is_dark()
+    let item_font = ty.get(.TitleMedium).font_aligned(.Center)
+    let item_r = sh.get(.Full).resolve(FAB_MENU_ITEM_HEIGHT, FAB_MENU_ITEM_HEIGHT).tl
+    let item_pressed_r = sh.get(.Medium).resolve(FAB_MENU_ITEM_HEIGHT, FAB_MENU_ITEM_HEIGHT).tl
+
+    v.col(col_key, ui.Box { w: .Hug, h: .Hug, gap: FAB_MENU_TRIGGER_GAP, align: .End }) { mut v =>
+        if expanded && !spec.disabled {
+            v.key(.Escape, ui.Mods {}, on_action(.Activate(.Dismiss)))
+            if items.len > 0u64 {
+                v.col("items", ui.Box { w: .Hug, h: .Hug, gap: FAB_MENU_ITEM_GAP, align: .End }) { mut v =>
+                    for i in 0u64..items.len {
+                        let it = items[i]
+                        let irc = fab_resolve_colors(c, spec.tone, spec.lowered, it.disabled)
+                        fab_draw_menu_item_pressable(
+                            mut v, it, i, item_font, item_r, item_pressed_r,
+                            irc, dark, mo, press, on_action,
+                        )
+                    }
+                }
+            }
+        }
+        let eff_expanded = expanded && !spec.disabled
+        let tm = fab_sample_toggle_morph(mut v, eff_expanded, spec, sh, mo)
+        let trc = fab_resolve_colors(c, tm.tone, spec.lowered, spec.disabled)
+        let tlabel = if eff_expanded { spec.close_label } else { spec.open_label }
+        if spec.disabled {
+            fab_draw_disabled(
+                mut v, "toggle", tm.icon, tlabel, tm.cur_size, tm.cur_icon_size, tm.resting_r,
+                trc, tm.needs_wrap, true, eff_expanded, on_action(.Activate(.Toggle)),
+            )
+        } else {
+            fab_draw_pressable(
+                mut v, "toggle", tm.icon, tlabel, tm.cur_size, tm.cur_icon_size,
+                tm.resting_r, tm.pressed_r, trc, dark, mo, tm.needs_wrap,
+                true, eff_expanded, press, on_action, .Toggle,
+            )
+        }
+    }
+}
+
+priv fn fab_draw_scrim_backdrop<Msg>(
+    mut v: ui.View<Msg>,
+    scrim_color: ui.Color,
+    move dismiss_msg: Msg,
+) {
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(scrim_color)
+        fade_enter: true
+        fade_exit: true
+    })
+    v.stack("scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        let bp_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: bp_st })
+        v.on_click(move dismiss_msg)
+        v.decorative()
+    }
+}
+
+/// Emits a themed M3E Expressive FAB Menu with zero extra press-tracking state.
+///
+/// Renders the toggle FAB morphing from a rounded square (`spec.icon`) to a circular
+/// 56×56 pt Close button (`spec.close_icon`, `ui.EXPANDED` + `aria-pressed`), mounts
+/// vibrant 56 pt pill-shaped menu items (`fade_enter`, `fade_exit`, `enter_dy: 8.0`)
+/// stacked above it when `expanded == true`, and binds `Escape` dismissal (plus an optional
+/// dismissible modal scrim when `spec.scrim == true`).
+pub fn fab_menu<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    expanded: bool,
+    items: [FabMenuItem],
+    spec: FabMenuStyle,
+    on_event: fn(FabMenuEvent) -> Msg,
+) needs { Theme } {
+    if !spec.scrim {
+        fab_menu_column_stateless(mut v, key, expanded, items, spec, on_event)
+        return
+    }
+    let c = Theme.colors()
+    let eff_expanded = expanded && !spec.disabled
+    let margin = fab_clean_nonneg(spec.margin)
+    v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if eff_expanded {
+            fab_draw_scrim_backdrop(mut v, c.scrim.with_alpha(FAB_SCRIM_ALPHA), on_event(.Dismiss))
+        }
+        let anchor_st = v.style(ui.Style {
+            pad: ui.Insets.all(margin)
+            overlay: eff_expanded
+            blocks_input: false
+        })
+        v.col("anchor", ui.Box { w: .Fill, h: .Fill, style: anchor_st }) { mut v =>
+            v.spacer("top_push", .Fixed { pt: 0.0 }, .Fill)
+            v.row("bottom_row", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
+                v.spacer("start_push", .Fill, .Fixed { pt: 0.0 })
+                fab_menu_column_stateless(mut v, "menu", expanded, items, spec, on_event)
+            }
+        }
+    }
+}
+
+/// Emits an expressive M3E FAB Menu with springy pressed corner-radius morphing and
+/// clipped circular press ripples on both the toggle FAB and every menu item via
+/// `material.surface.PressAction<FabMenuEvent>`.
+pub fn press_fab_menu<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    expanded: bool,
+    items: [FabMenuItem],
+    spec: FabMenuStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<FabMenuEvent>) -> Msg,
+) needs { Theme } {
+    if !spec.scrim {
+        fab_menu_column_pressable(mut v, key, expanded, items, spec, press, on_action)
+        return
+    }
+    let c = Theme.colors()
+    let eff_expanded = expanded && !spec.disabled
+    let margin = fab_clean_nonneg(spec.margin)
+    v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if eff_expanded {
+            fab_draw_scrim_backdrop(mut v, c.scrim.with_alpha(FAB_SCRIM_ALPHA), on_action(.Activate(.Dismiss)))
+        }
+        let anchor_st = v.style(ui.Style {
+            pad: ui.Insets.all(margin)
+            overlay: eff_expanded
+            blocks_input: false
+        })
+        v.col("anchor", ui.Box { w: .Fill, h: .Fill, style: anchor_st }) { mut v =>
+            v.spacer("top_push", .Fixed { pt: 0.0 }, .Fill)
+            v.row("bottom_row", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
+                v.spacer("start_push", .Fill, .Fixed { pt: 0.0 })
+                fab_menu_column_pressable(mut v, "menu", expanded, items, spec, press, on_action)
+            }
+        }
+    }
+}

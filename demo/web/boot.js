@@ -11,6 +11,9 @@ const PAGES = [
   { slug: 'surfaces', label: 'Elevation & Surfaces' },
   { slug: 'icons', label: 'Icons' },
   { slug: 'buttons', label: 'Buttons' },
+  { slug: 'actions', label: 'Actions & FABs' },
+  { slug: 'progress', label: 'Progress' },
+  { slug: 'selection', label: 'Selection' },
 ]
 const LABEL_TO_SLUG = new Map(PAGES.map(p => [p.label, p.slug]))
 const SLUG_TO_LABEL = new Map(PAGES.map(p => [p.slug, p.label]))
@@ -131,6 +134,9 @@ const SLUG_TO_KEY = new Map([
   ['surfaces', '5'],
   ['icons', '6'],
   ['buttons', '7'],
+  ['actions', '8'],
+  ['progress', '9'],
+  ['selection', '0'],
 ])
 const observedAccess = new WeakSet()
 
