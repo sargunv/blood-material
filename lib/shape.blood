@@ -1,0 +1,2016 @@
+/// Material 3 Expressive (M3E) Shape Scale, Corner-Radius Morphing, and Expressive Polygon Morphing.
+///
+/// Built strictly on `pkg/ui`'s portable primitive set (`ui.CornerShape`, `ui.CornerRadii`,
+/// `ui.Style`, `View.tris` / `ui.engine.TriInst`, and `ui.canvas.Ctx`) so shapes and morphs
+/// render identically across Wasm (WebGPU + Canvas 2D), macOS, Linux, Windows, iOS, and Android.
+namespace material.shape
+
+// ---------------------------------------------------------------------------
+// Part 1: M3E 10-Level Corner Radius Scale & Box Shape Morphing
+// ---------------------------------------------------------------------------
+
+/// M3E corner radius scale tokens in logical points (`dp`).
+pub const RADIUS_NONE: f32 = 0.0
+pub const RADIUS_EXTRA_SMALL: f32 = 4.0
+pub const RADIUS_SMALL: f32 = 8.0
+pub const RADIUS_MEDIUM: f32 = 12.0
+pub const RADIUS_LARGE: f32 = 16.0
+pub const RADIUS_LARGE_INCREASED: f32 = 20.0
+pub const RADIUS_EXTRA_LARGE: f32 = 28.0
+pub const RADIUS_EXTRA_LARGE_INCREASED: f32 = 32.0
+pub const RADIUS_EXTRA_EXTRA_LARGE: f32 = 48.0
+
+/// Specification of a single corner's radius: fixed points or percentage of `min(w, h)`.
+@derive(Copy, Eq, Hash, Show)
+pub enum CornerSize {
+    /// Fixed corner radius in logical points (sanitized to `>= 0.0`).
+    Pt(f32)
+    /// Percentage of the box's shortest side (`0.0..=50.0`; `50.0` = full pill/circle end).
+    Percent(f32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_unit(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 }
+    else if v >= 1.0 { 1.0 }
+    else { v }
+}
+
+/// Sharp corner (`0.0` pt).
+@budget(max_heap_allocs: 0)
+pub fn CornerSize.zero() -> CornerSize { CornerSize.Pt(0.0) }
+
+/// Fixed corner radius in logical points.
+@budget(max_heap_allocs: 0)
+pub fn CornerSize.pt(r: f32) -> CornerSize { CornerSize.Pt(clean_nonneg(r)) }
+
+/// Percentage of the shortest side, clamped to `[0.0, 50.0]`.
+@budget(max_heap_allocs: 0)
+pub fn CornerSize.percent(pct: f32) -> CornerSize {
+    let p = clean_nonneg(pct)
+    CornerSize.Percent(if p > 50.0 { 50.0 } else { p })
+}
+
+/// Fully rounded corner (`50%` of the shortest side).
+@budget(max_heap_allocs: 0)
+pub fn CornerSize.full() -> CornerSize { CornerSize.Percent(50.0) }
+
+@budget(max_heap_allocs: 0)
+priv fn corner_raw(c: CornerSize, w: f32, h: f32) -> f32 {
+    let bw = clean_nonneg(w)
+    let bh = clean_nonneg(h)
+    let min_side = std.f32.min(bw, bh)
+    if !(min_side > 0.0) { return 0.0 }
+    match c {
+        .Pt(r) => clean_nonneg(r)
+        .Percent(pct) => {
+            let p = clean_nonneg(pct)
+            let clamped = if p > 50.0 { 50.0 } else { p }
+            min_side * (clamped * 0.01)
+        }
+    }
+}
+
+/// Resolves `c` to a concrete radius in points for a box of size `(w, h)`, clamped to `[0, min(w, h)]`
+/// (percentages clamp to `[0, 50]%`, i.e., `min(w, h) * 0.5`). Use [[Shape.resolve]] for full
+/// four-corner proportional edge-sum clamping.
+@budget(max_heap_allocs: 0)
+pub fn CornerSize.resolve(c: CornerSize, w: f32, h: f32) -> f32 {
+    let bw = clean_nonneg(w)
+    let bh = clean_nonneg(h)
+    let min_side = std.f32.min(bw, bh)
+    if !(min_side > 0.0) { return 0.0 }
+    let raw = corner_raw(c, bw, bh)
+    if raw > min_side { min_side } else { raw }
+}
+
+/// Four-corner shape descriptor (`tl`, `tr`, `br`, `bl`) matching M3E rectangular/capsule containers.
+@derive(Copy, Eq, Hash, Show)
+pub struct Shape {
+    pub tl: CornerSize = CornerSize.Pt(0.0)
+    pub tr: CornerSize = CornerSize.Pt(0.0)
+    pub br: CornerSize = CornerSize.Pt(0.0)
+    pub bl: CornerSize = CornerSize.Pt(0.0)
+}
+
+/// Sharp rectangle (`0` pt on all corners).
+@budget(max_heap_allocs: 0)
+pub fn Shape.none() -> Shape { Shape {} }
+
+/// Uniform rounded rectangle with radius `r` in logical points.
+@budget(max_heap_allocs: 0)
+pub fn Shape.rounded(r: f32) -> Shape {
+    let c = CornerSize.pt(r)
+    Shape { tl: c, tr: c, br: c, bl: c }
+}
+
+/// Fully rounded pill / circle (`50%` on all corners).
+@budget(max_heap_allocs: 0)
+pub fn Shape.full() -> Shape {
+    let c = CornerSize.full()
+    Shape { tl: c, tr: c, br: c, bl: c }
+}
+
+/// Per-corner shape constructor (`tl`, `tr`, `br`, `bl`).
+@budget(max_heap_allocs: 0)
+pub fn Shape.corners(tl: CornerSize, tr: CornerSize, br: CornerSize, bl: CornerSize) -> Shape {
+    Shape { tl, tr, br, bl }
+}
+
+/// Rounded top corners only (e.g., bottom sheets, top tabs).
+@budget(max_heap_allocs: 0)
+pub fn Shape.top(r: f32) -> Shape {
+    let c = CornerSize.pt(r)
+    let z = CornerSize.zero()
+    Shape { tl: c, tr: c, br: z, bl: z }
+}
+
+/// Rounded bottom corners only.
+@budget(max_heap_allocs: 0)
+pub fn Shape.bottom(r: f32) -> Shape {
+    let c = CornerSize.pt(r)
+    let z = CornerSize.zero()
+    Shape { tl: z, tr: z, br: c, bl: c }
+}
+
+/// Rounded leading/left corners only (e.g., start-side sheets, connected button groups).
+@budget(max_heap_allocs: 0)
+pub fn Shape.start(r: f32) -> Shape {
+    let c = CornerSize.pt(r)
+    let z = CornerSize.zero()
+    Shape { tl: c, tr: z, br: z, bl: c }
+}
+
+/// Rounded trailing/right corners only.
+@budget(max_heap_allocs: 0)
+pub fn Shape.end(r: f32) -> Shape {
+    let c = CornerSize.pt(r)
+    let z = CornerSize.zero()
+    Shape { tl: z, tr: c, br: c, bl: z }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn corner_is_zero(c: CornerSize) -> bool {
+    match c {
+        .Pt(r) => clean_nonneg(r) == 0.0
+        .Percent(p) => clean_nonneg(p) == 0.0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn corner_is_full(c: CornerSize) -> bool {
+    match c {
+        .Percent(p) => std.f32.is_finite(p) && p >= 50.0
+        .Pt(_) => false
+    }
+}
+
+/// True when all four corners resolve to `0`.
+@budget(max_heap_allocs: 0)
+pub fn Shape.is_none(s: Shape) -> bool {
+    corner_is_zero(s.tl) && corner_is_zero(s.tr) && corner_is_zero(s.br) && corner_is_zero(s.bl)
+}
+
+/// True when all four corners are full (`>= 50%`).
+@budget(max_heap_allocs: 0)
+pub fn Shape.is_full(s: Shape) -> bool {
+    corner_is_full(s.tl) && corner_is_full(s.tr) && corner_is_full(s.br) && corner_is_full(s.bl)
+}
+
+/// True when all four corners carry identical `CornerSize` values.
+@budget(max_heap_allocs: 0)
+pub fn Shape.is_uniform(s: Shape) -> bool {
+    s.tl == s.tr && s.tr == s.br && s.br == s.bl
+}
+
+/// Maps `s` to `pkg/ui`'s layout-independent `ui.CornerShape`.
+@budget(max_heap_allocs: 0)
+pub fn Shape.corner_shape(s: Shape) -> ui.CornerShape {
+    if s.is_none() { ui.CornerShape.Sharp }
+    else if s.is_full() { ui.CornerShape.Capsule }
+    else { ui.CornerShape.Rounded }
+}
+
+/// Proportionally scales `(tl, tr, br, bl)` when adjacent corner sums exceed the box sides,
+/// matching CSS/Compose corner-radius clamping.
+@budget(max_heap_allocs: 0)
+priv fn clamp_box_radii(tl: f32, tr: f32, br: f32, bl: f32, w: f32, h: f32) -> ui.CornerRadii {
+    let bw = clean_nonneg(w)
+    let bh = clean_nonneg(h)
+    if !(bw > 0.0 && bh > 0.0) { return ui.CornerRadii.zero() }
+    let r_tl = clean_nonneg(tl)
+    let r_tr = clean_nonneg(tr)
+    let r_br = clean_nonneg(br)
+    let r_bl = clean_nonneg(bl)
+    let k: f32 = 1.0
+    let top_sum = r_tl + r_tr
+    if top_sum > bw { k = std.f32.min(k, bw / top_sum) }
+    let bot_sum = r_bl + r_br
+    if bot_sum > bw { k = std.f32.min(k, bw / bot_sum) }
+    let left_sum = r_tl + r_bl
+    if left_sum > bh { k = std.f32.min(k, bh / left_sum) }
+    let right_sum = r_tr + r_br
+    if right_sum > bh { k = std.f32.min(k, bh / right_sum) }
+    if k < 1.0 {
+        ui.CornerRadii.new(r_tl * k, r_tr * k, r_br * k, r_bl * k)
+    } else {
+        ui.CornerRadii.new(r_tl, r_tr, r_br, r_bl)
+    }
+}
+
+/// Resolves all four corners of `s` into concrete point radii for a box of size `(w, h)`,
+/// applying CSS/Compose proportional edge-sum clamping without over-clamping asymmetric corners.
+@budget(max_heap_allocs: 0)
+pub fn Shape.resolve(s: Shape, w: f32, h: f32) -> ui.CornerRadii {
+    clamp_box_radii(
+        corner_raw(s.tl, w, h),
+        corner_raw(s.tr, w, h),
+        corner_raw(s.br, w, h),
+        corner_raw(s.bl, w, h),
+        w,
+        h,
+    )
+}
+
+/// Applies `s` onto `st` without requiring an explicit box size.
+///
+/// Uses `CornerShape.Sharp` for `none`, `CornerShape.Capsule` for `full`, uniform `Style.radius`
+/// for uniform point shapes, and `Style.radii` for per-corner point shapes. Because `pkg/ui`'s
+/// `Style` stores concrete point radii rather than per-corner percentages, use [[Shape.apply_for]]
+/// for partial-percentage or mixed `Percent` + `Pt` shapes (e.g., connected button groups).
+@budget(max_heap_allocs: 0)
+pub fn Shape.apply(s: Shape, st: ui.Style) -> ui.Style {
+    if s.is_none() {
+        return ui.Style { corners: ui.CornerShape.Sharp, radius: 0.0, radii: .None, ..st }
+    }
+    if s.is_full() {
+        return ui.Style { corners: ui.CornerShape.Capsule, radius: 0.0, radii: .None, ..st }
+    }
+    if s.is_uniform() {
+        match s.tl {
+            .Pt(r) => return ui.Style { corners: ui.CornerShape.Rounded, radius: clean_nonneg(r), radii: .None, ..st }
+            .Percent(_) => return ui.Style { corners: ui.CornerShape.Rounded, radius: 0.0, radii: .None, ..st }
+        }
+    }
+    let tl = match s.tl { .Pt(r) => clean_nonneg(r), .Percent(_) => 0.0 }
+    let tr = match s.tr { .Pt(r) => clean_nonneg(r), .Percent(_) => 0.0 }
+    let br = match s.br { .Pt(r) => clean_nonneg(r), .Percent(_) => 0.0 }
+    let bl = match s.bl { .Pt(r) => clean_nonneg(r), .Percent(_) => 0.0 }
+    ui.Style {
+        corners: ui.CornerShape.Rounded
+        radius: 0.0
+        radii: .Some(ui.CornerRadii.new(tl, tr, br, bl))
+        ..st
+    }
+}
+
+/// Resolves `s` for a known `(w, h)` box and applies concrete per-corner radii onto `st`.
+@budget(max_heap_allocs: 0)
+pub fn Shape.apply_for(s: Shape, st: ui.Style, w: f32, h: f32) -> ui.Style {
+    if s.is_none() {
+        return ui.Style { corners: ui.CornerShape.Sharp, radius: 0.0, radii: .None, ..st }
+    }
+    let r = s.resolve(w, h)
+    if r.tl == 0.0 && r.tr == 0.0 && r.br == 0.0 && r.bl == 0.0 {
+        ui.Style { corners: ui.CornerShape.Sharp, radius: 0.0, radii: .None, ..st }
+    } else if r.tl == r.tr && r.tr == r.br && r.br == r.bl {
+        ui.Style { corners: ui.CornerShape.Rounded, radius: r.tl, radii: .None, ..st }
+    } else {
+        ui.Style { corners: ui.CornerShape.Rounded, radius: 0.0, radii: .Some(r), ..st }
+    }
+}
+
+/// Linearly interpolates per-corner radii from `a` to `b` at progress `t`.
+///
+/// Preserves expressive spring overshoot (e.g. `t` slightly below `0.0` or above `1.0`) while
+/// clamping each resulting corner to `>= 0.0`. Non-finite `t` returns `a` sanitized.
+@budget(max_heap_allocs: 0)
+pub fn lerp_radii(a: ui.CornerRadii, b: ui.CornerRadii, t: f32) -> ui.CornerRadii {
+    let at = clean_nonneg(a.tl)
+    let ar = clean_nonneg(a.tr)
+    let ab = clean_nonneg(a.br)
+    let al = clean_nonneg(a.bl)
+    if !std.f32.is_finite(t) { return ui.CornerRadii.new(at, ar, ab, al) }
+    let bt = clean_nonneg(b.tl)
+    let br = clean_nonneg(b.tr)
+    let bb = clean_nonneg(b.br)
+    let bl = clean_nonneg(b.bl)
+    ui.CornerRadii.new(
+        clean_nonneg(at + (bt - at) * t),
+        clean_nonneg(ar + (br - ar) * t),
+        clean_nonneg(ab + (bb - ab) * t),
+        clean_nonneg(al + (bl - al) * t),
+    )
+}
+
+/// Resolves `from` and `to` against box size `(w, h)` and interpolates their corner radii at `t`,
+/// clamping the result to valid box radii. Ideal for M3E spring-driven button press/checked morphs.
+@budget(max_heap_allocs: 0)
+pub fn Shape.morph(from: Shape, to: Shape, w: f32, h: f32, t: f32) -> ui.CornerRadii {
+    let ra = from.resolve(w, h)
+    let rb = to.resolve(w, h)
+    let lerped = lerp_radii(ra, rb, t)
+    clamp_box_radii(lerped.tl, lerped.tr, lerped.br, lerped.bl, w, h)
+}
+
+/// Applies the morphed corner radii between `from` and `to` at progress `t` for box `(w, h)` onto `st`.
+@budget(max_heap_allocs: 0)
+pub fn Shape.apply_morph(from: Shape, to: Shape, w: f32, h: f32, t: f32, st: ui.Style) -> ui.Style {
+    let r = Shape.morph(from, to, w, h, t)
+    if r.tl == 0.0 && r.tr == 0.0 && r.br == 0.0 && r.bl == 0.0 {
+        ui.Style { corners: ui.CornerShape.Sharp, radius: 0.0, radii: .None, ..st }
+    } else if r.tl == r.tr && r.tr == r.br && r.br == r.bl {
+        ui.Style { corners: ui.CornerShape.Rounded, radius: r.tl, radii: .None, ..st }
+    } else {
+        ui.Style { corners: ui.CornerShape.Rounded, radius: 0.0, radii: .Some(r), ..st }
+    }
+}
+
+/// Named token keys for the 10-level M3E shape scale.
+@derive(Copy, Eq, Hash, Show)
+pub enum ShapeToken {
+    None
+    ExtraSmall
+    Small
+    Medium
+    Large
+    LargeIncreased
+    ExtraLarge
+    ExtraLargeIncreased
+    ExtraExtraLarge
+    Full
+}
+
+/// M3E 10-level shape scale container (wired into `material.Theme`).
+@derive(Eq, Hash, Show)
+pub struct Shapes {
+    pub none: Shape = Shape.none()
+    pub extra_small: Shape = Shape.rounded(RADIUS_EXTRA_SMALL)
+    pub small: Shape = Shape.rounded(RADIUS_SMALL)
+    pub medium: Shape = Shape.rounded(RADIUS_MEDIUM)
+    pub large: Shape = Shape.rounded(RADIUS_LARGE)
+    pub large_increased: Shape = Shape.rounded(RADIUS_LARGE_INCREASED)
+    pub extra_large: Shape = Shape.rounded(RADIUS_EXTRA_LARGE)
+    pub extra_large_increased: Shape = Shape.rounded(RADIUS_EXTRA_LARGE_INCREASED)
+    pub extra_extra_large: Shape = Shape.rounded(RADIUS_EXTRA_EXTRA_LARGE)
+    pub full: Shape = Shape.full()
+}
+
+/// Returns the baseline Material 3 Expressive 10-level shape scale.
+@budget(max_heap_allocs: 0)
+pub fn Shapes.baseline() -> Shapes { Shapes {} }
+
+/// Looks up a shape in `s` by `ShapeToken`.
+@budget(max_heap_allocs: 0)
+pub fn Shapes.get(s: Shapes, token: ShapeToken) -> Shape {
+    match token {
+        .None => s.none
+        .ExtraSmall => s.extra_small
+        .Small => s.small
+        .Medium => s.medium
+        .Large => s.large
+        .LargeIncreased => s.large_increased
+        .ExtraLarge => s.extra_large
+        .ExtraLargeIncreased => s.extra_large_increased
+        .ExtraExtraLarge => s.extra_extra_large
+        .Full => s.full
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Part 2: Pure-Blood Expressive Polygons, Morphing & Portable Tessellation
+// ---------------------------------------------------------------------------
+
+priv const GEOM_EPS: f32 = 1.0e-4
+priv const STACK_RING_CAP: u64 = 512u64
+
+/// Default number of line segments sampled per curved cubic Bézier during tessellation.
+pub const DEFAULT_SUBDIVISIONS: u64 = 6u64
+
+/// 2D point / vector in shape coordinates.
+@derive(Copy, Eq, Show)
+pub struct Pt {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.new(x: f32, y: f32) -> Pt { Pt { x, y } }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.zero() -> Pt { Pt { x: 0.0, y: 0.0 } }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.is_finite(p: Pt) -> bool { std.f32.is_finite(p.x) && std.f32.is_finite(p.y) }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.add(a: Pt, b: Pt) -> Pt { Pt { x: a.x + b.x, y: a.y + b.y } }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.sub(a: Pt, b: Pt) -> Pt { Pt { x: a.x - b.x, y: a.y - b.y } }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.scale(p: Pt, s: f32) -> Pt { Pt { x: p.x * s, y: p.y * s } }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.dot(a: Pt, b: Pt) -> f32 { a.x * b.x + a.y * b.y }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.cross(a: Pt, b: Pt) -> f32 { a.x * b.y - a.y * b.x }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.len_sq(p: Pt) -> f32 { p.x * p.x + p.y * p.y }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.len(p: Pt) -> f32 { std.f32.sqrt(p.x * p.x + p.y * p.y) }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.dist(a: Pt, b: Pt) -> f32 { Pt.sub(a, b).len() }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.dist_sq(a: Pt, b: Pt) -> f32 { Pt.sub(a, b).len_sq() }
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.lerp(a: Pt, b: Pt, t: f32) -> Pt {
+    Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.norm(p: Pt) -> Pt {
+    let l = p.len()
+    if !(l > 1.0e-7) || !std.f32.is_finite(l) { Pt.zero() } else { Pt { x: p.x / l, y: p.y / l } }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.rotate(p: Pt, center: Pt, rad: f32) -> Pt {
+    let dx = p.x - center.x
+    let dy = p.y - center.y
+    let (s, c) = std.f32.sin_cos(rad)
+    Pt { x: center.x + dx * c - dy * s, y: center.y + dx * s + dy * c }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Pt.to_canvas(p: Pt) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x, p.y) }
+
+/// Corner rounding parameters for a `RoundedPolygon` vertex, matching `androidx.graphics.shapes.CornerRounding`.
+@derive(Copy, Eq, Show)
+pub struct CornerRounding {
+    /// Circular corner rounding radius in the polygon's coordinate space (`>= 0.0`).
+    pub radius: f32 = 0.0
+    /// Edge-to-arc curvature smoothing factor in `[0.0, 1.0]` (`0.0` = circular arc, `1.0` = full squircle transition).
+    pub smoothing: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn CornerRounding.unrounded() -> CornerRounding { CornerRounding {} }
+
+@budget(max_heap_allocs: 0)
+pub fn CornerRounding.new(radius: f32, smoothing: f32) -> CornerRounding {
+    CornerRounding { radius: clean_nonneg(radius), smoothing: clamp_unit(smoothing) }
+}
+
+/// One cubic Bézier curve segment (`p0` -> `c0` -> `c1` -> `p1`).
+@derive(Copy, Eq, Show)
+pub struct Cubic {
+    pub p0: Pt
+    pub c0: Pt
+    pub c1: Pt
+    pub p1: Pt
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Cubic.new(p0: Pt, c0: Pt, c1: Pt, p1: Pt) -> Cubic { Cubic { p0, c0, c1, p1 } }
+
+/// Straight line segment represented as a cubic Bézier with trisected control points.
+@budget(max_heap_allocs: 0)
+pub fn Cubic.straight_line(p0: Pt, p1: Pt) -> Cubic {
+    Cubic {
+        p0
+        c0: Pt.lerp(p0, p1, 1.0 / 3.0)
+        c1: Pt.lerp(p0, p1, 2.0 / 3.0)
+        p1
+    }
+}
+
+/// Cubic Bézier approximation of the circular arc around `center` from `p0` to `p1`.
+@budget(max_heap_allocs: 0)
+pub fn Cubic.circular_arc(center: Pt, p0: Pt, p1: Pt) -> Cubic {
+    let d0 = Pt.sub(p0, center)
+    let d1 = Pt.sub(p1, center)
+    let r0 = d0.len()
+    let r1 = d1.len()
+    if !(r0 > 1.0e-6 && r1 > 1.0e-6) { return Cubic.straight_line(p0, p1) }
+    let angle = std.f32.atan2(Pt.cross(d0, d1), Pt.dot(d0, d1))
+    if !std.f32.is_finite(angle) || std.f32.abs(angle) < 1.0e-5 {
+        return Cubic.straight_line(p0, p1)
+    }
+    let k = (4.0 / 3.0) * std.f32.tan(angle * 0.25)
+    let c0 = Pt { x: p0.x - d0.y * k, y: p0.y + d0.x * k }
+    let c1 = Pt { x: p1.x + d1.y * k, y: p1.y - d1.x * k }
+    Cubic { p0, c0, c1, p1 }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Cubic.is_finite(c: Cubic) -> bool {
+    c.p0.is_finite() && c.c0.is_finite() && c.c1.is_finite() && c.p1.is_finite()
+}
+
+/// Evaluates cubic Bézier `c` at parameter `t`.
+@budget(max_heap_allocs: 0)
+pub fn Cubic.eval(c: Cubic, t: f32) -> Pt {
+    let u = 1.0 - t
+    let u2 = u * u
+    let t2 = t * t
+    let b0 = u2 * u
+    let b1 = 3.0 * u2 * t
+    let b2 = 3.0 * u * t2
+    let b3 = t2 * t
+    Pt {
+        x: b0 * c.p0.x + b1 * c.c0.x + b2 * c.c1.x + b3 * c.p1.x
+        y: b0 * c.p0.y + b1 * c.c0.y + b2 * c.c1.y + b3 * c.p1.y
+    }
+}
+
+/// Splits `c` at parameter `t` in `[0, 1]` via De Casteljau's algorithm.
+@budget(max_heap_allocs: 0)
+pub fn Cubic.split(c: Cubic, t: f32) -> (Cubic, Cubic) {
+    let s = clamp_unit(t)
+    let p01 = Pt.lerp(c.p0, c.c0, s)
+    let p12 = Pt.lerp(c.c0, c.c1, s)
+    let p23 = Pt.lerp(c.c1, c.p1, s)
+    let p012 = Pt.lerp(p01, p12, s)
+    let p123 = Pt.lerp(p12, p23, s)
+    let mid = Pt.lerp(p012, p123, s)
+    (Cubic.new(c.p0, p01, p012, mid), Cubic.new(mid, p123, p23, c.p1))
+}
+
+/// Componentwise linear interpolation between two cubics at progress `t`.
+@budget(max_heap_allocs: 0)
+pub fn Cubic.lerp(a: Cubic, b: Cubic, t: f32) -> Cubic {
+    let s = if std.f32.is_finite(t) { t } else { 0.0 }
+    Cubic {
+        p0: Pt.lerp(a.p0, b.p0, s)
+        c0: Pt.lerp(a.c0, b.c0, s)
+        c1: Pt.lerp(a.c1, b.c1, s)
+        p1: Pt.lerp(a.p1, b.p1, s)
+    }
+}
+
+/// Approximates arc length of `c` via an 8-chord walk.
+@budget(max_heap_allocs: 0)
+pub fn Cubic.length(c: Cubic) -> f32 {
+    let total: f32 = 0.0
+    let prev = c.p0
+    for i in 1u64..9u64 {
+        let cur = c.eval(i.to_f32() * 0.125)
+        total += Pt.dist(prev, cur)
+        prev = cur
+    }
+    total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cubic_is_flat(c: Cubic) -> bool {
+    let chord = Pt.sub(c.p1, c.p0)
+    let len = chord.len()
+    if !(len > GEOM_EPS) { return true }
+    let d1 = std.f32.abs(Pt.cross(chord, Pt.sub(c.c0, c.p0))) / len
+    let d2 = std.f32.abs(Pt.cross(chord, Pt.sub(c.c1, c.p0))) / len
+    d1 < 1.0e-3 && d2 < 1.0e-3
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cubic_transform(c: Cubic, sx: f32, sy: f32, tx: f32, ty: f32) -> Cubic {
+    Cubic {
+        p0: Pt.new(c.p0.x * sx + tx, c.p0.y * sy + ty)
+        c0: Pt.new(c.c0.x * sx + tx, c.c0.y * sy + ty)
+        c1: Pt.new(c.c1.x * sx + tx, c.c1.y * sy + ty)
+        p1: Pt.new(c.p1.x * sx + tx, c.p1.y * sy + ty)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cubic_rotate(c: Cubic, center: Pt, rad: f32) -> Cubic {
+    Cubic {
+        p0: c.p0.rotate(center, rad)
+        c0: c.c0.rotate(center, rad)
+        c1: c.c1.rotate(center, rad)
+        p1: c.p1.rotate(center, rad)
+    }
+}
+
+/// Expands `[lo, hi]` with the exact 1D extrema of cubic Bézier `(v0, v1, v2, v3)` on `[0, 1]`.
+@budget(max_heap_allocs: 0)
+priv fn expand_cubic_1d(v0: f32, v1: f32, v2: f32, v3: f32, lo: f32, hi: f32) -> (f32, f32) {
+    let mn = std.f32.min(lo, std.f32.min(v0, v3))
+    let mx = std.f32.max(hi, std.f32.max(v0, v3))
+    // Derivative: 3 * (a*t^2 + 2*b*t + c) = 0
+    let a = -v0 + 3.0 * v1 - 3.0 * v2 + v3
+    let b = 2.0 * (v0 - 2.0 * v1 + v2)
+    let c = v1 - v0
+    if std.f32.abs(a) < 1.0e-7 {
+        if std.f32.abs(b) > 1.0e-7 {
+            let t = -c / b
+            if t > 0.0 && t < 1.0 {
+                let u = 1.0 - t
+                let val = u * u * u * v0 + 3.0 * u * u * t * v1 + 3.0 * u * t * t * v2 + t * t * t * v3
+                mn = std.f32.min(mn, val)
+                mx = std.f32.max(mx, val)
+            }
+        }
+        return (mn, mx)
+    }
+    let disc = b * b - 4.0 * a * c
+    if disc >= 0.0 {
+        let sd = std.f32.sqrt(disc)
+        let denom = 2.0 * a
+        let t1 = (-b - sd) / denom
+        if t1 > 0.0 && t1 < 1.0 {
+            let u = 1.0 - t1
+            let val = u * u * u * v0 + 3.0 * u * u * t1 * v1 + 3.0 * u * t1 * t1 * v2 + t1 * t1 * t1 * v3
+            mn = std.f32.min(mn, val)
+            mx = std.f32.max(mx, val)
+        }
+        let t2 = (-b + sd) / denom
+        if t2 > 0.0 && t2 < 1.0 {
+            let u = 1.0 - t2
+            let val = u * u * u * v0 + 3.0 * u * u * t2 * v1 + 3.0 * u * t2 * t2 * v2 + t2 * t2 * t2 * v3
+            mn = std.f32.min(mn, val)
+            mx = std.f32.max(mx, val)
+        }
+    }
+    (mn, mx)
+}
+
+/// Semantic feature tag over a contiguous range of cubics in a `RoundedPolygon`.
+@derive(Copy, Eq, Show)
+pub struct Feature {
+    pub start: u64
+    pub count: u64
+    pub is_corner: bool
+    pub is_convex: bool
+}
+
+/// A closed polygon whose vertices are rounded and optionally curvature-smoothed into cubic Béziers.
+pub struct RoundedPolygon {
+    pub cubics: Vec<Cubic>
+    pub features: Vec<Feature>
+    pub center: Pt
+}
+
+@derive(Copy)
+priv struct CornerGeom {
+    p1: Pt
+    v01: Pt
+    v21: Pt
+    radius: f32
+    smoothing: f32
+    expected_round_cut: f32
+    expected_cut: f32
+    convex: bool
+}
+
+priv fn build_corner_geom(p0: Pt, p1: Pt, p2: Pt, r: CornerRounding) -> CornerGeom {
+    let v01 = Pt.sub(p0, p1).norm()
+    let v21 = Pt.sub(p2, p1).norm()
+    let turn = Pt.cross(Pt.sub(p1, p0), Pt.sub(p2, p1))
+    let convex = turn >= 0.0
+    let radius = clean_nonneg(r.radius)
+    let smoothing = clamp_unit(r.smoothing)
+    let cos_a = std.f32.clamp(Pt.dot(v01, v21), -1.0, 1.0)
+    let sin_a = std.f32.sqrt(std.f32.max(0.0, 1.0 - cos_a * cos_a))
+    if !(radius > 1.0e-5) || !(sin_a > 1.0e-4) {
+        return CornerGeom {
+            p1, v01, v21, radius: 0.0, smoothing: 0.0,
+            expected_round_cut: 0.0, expected_cut: 0.0, convex,
+        }
+    }
+    let expected_round_cut = radius * (cos_a + 1.0) / sin_a
+    let expected_cut = (1.0 + smoothing) * expected_round_cut
+    CornerGeom {
+        p1, v01, v21, radius, smoothing,
+        expected_round_cut, expected_cut, convex,
+    }
+}
+
+priv fn emit_corner_cubics(
+    g: CornerGeom,
+    allowed_cut0: f32,
+    allowed_cut1: f32,
+    mut out: Vec<Cubic>,
+) -> (Pt, Pt) {
+    let min_cut = std.f32.min(allowed_cut0, allowed_cut1)
+    if !(g.expected_round_cut > 1.0e-5) || !(min_cut > 1.0e-5) {
+        return (g.p1, g.p1)
+    }
+    let actual_round_cut = std.f32.min(min_cut, g.expected_round_cut)
+    let actual_radius = g.radius * (actual_round_cut / g.expected_round_cut)
+    let smooth0 = if g.smoothing > 0.0 && allowed_cut0 > actual_round_cut {
+        std.f32.min(g.smoothing, (allowed_cut0 - actual_round_cut) / actual_round_cut)
+    } else { 0.0 }
+    let smooth1 = if g.smoothing > 0.0 && allowed_cut1 > actual_round_cut {
+        std.f32.min(g.smoothing, (allowed_cut1 - actual_round_cut) / actual_round_cut)
+    } else { 0.0 }
+
+    let bisector = Pt.add(g.v01, g.v21).norm()
+    let center_dist = std.f32.sqrt(actual_radius * actual_radius + actual_round_cut * actual_round_cut)
+    let center = Pt.add(g.p1, Pt.scale(bisector, center_dist))
+    let c0_tan = Pt.add(g.p1, Pt.scale(g.v01, actual_round_cut))
+    let c1_tan = Pt.add(g.p1, Pt.scale(g.v21, actual_round_cut))
+
+    let d0 = Pt.sub(c0_tan, center)
+    let d1 = Pt.sub(c1_tan, center)
+    let arc_angle = std.f32.atan2(Pt.cross(d0, d1), Pt.dot(d0, d1))
+    let abs_arc = std.f32.abs(arc_angle)
+
+    let flank0 = Pt.add(g.p1, Pt.scale(g.v01, actual_round_cut * (1.0 + smooth0)))
+    let flank1 = Pt.add(g.p1, Pt.scale(g.v21, actual_round_cut * (1.0 + smooth1)))
+
+    let phi0 = arc_angle * 0.5 * smooth0
+    let phi1 = arc_angle * 0.5 * smooth1
+    let arc_start = if smooth0 > 1.0e-4 { c0_tan.rotate(center, phi0) } else { c0_tan }
+    let arc_end = if smooth1 > 1.0e-4 { c1_tan.rotate(center, -phi1) } else { c1_tan }
+
+    if smooth0 > 1.0e-4 {
+        let t0_offset = actual_round_cut - actual_radius * std.f32.tan(abs_arc * 0.25 * smooth0)
+        let t0 = Pt.add(g.p1, Pt.scale(g.v01, std.f32.max(0.0, t0_offset)))
+        out.push(Cubic.new(flank0, c0_tan, t0, arc_start))
+    }
+    if Pt.dist(arc_start, arc_end) > 1.0e-5 {
+        out.push(Cubic.circular_arc(center, arc_start, arc_end))
+    }
+    if smooth1 > 1.0e-4 {
+        let t1_offset = actual_round_cut - actual_radius * std.f32.tan(abs_arc * 0.25 * smooth1)
+        let t1 = Pt.add(g.p1, Pt.scale(g.v21, std.f32.max(0.0, t1_offset)))
+        out.push(Cubic.new(arc_end, t1, c1_tan, flank1))
+    }
+    (flank0, flank1)
+}
+
+/// Constructs a `RoundedPolygon` from ordered vertices with per-vertex `CornerRounding`.
+///
+/// Automatically filters duplicate consecutive vertices, normalizes winding to positive signed area,
+/// limits corner cuts across shared edges so corners never overlap, and tags corners/edges as `Feature`s.
+pub fn RoundedPolygon.from_vertices_per_corner(
+    verts: [Pt],
+    roundings: [CornerRounding],
+) -> RoundedPolygon {
+    let clean_v = Vec.with_capacity<Pt>(verts.len)
+    let clean_r = Vec.with_capacity<CornerRounding>(verts.len)
+    for i in 0u64..verts.len {
+        let p = verts[i]
+        if !p.is_finite() { continue }
+        let r = if i < roundings.len { roundings[i] } else { CornerRounding.unrounded() }
+        if clean_v.len() == 0u64 || Pt.dist(clean_v[clean_v.len() - 1u64], p) > 1.0e-5 {
+            clean_v.push(p)
+            clean_r.push(r)
+        }
+    }
+    while clean_v.len() > 1u64 && Pt.dist(clean_v[0u64], clean_v[clean_v.len() - 1u64]) <= 1.0e-5 {
+        let _ = clean_v.pop() catch { NotFound { .. } => Pt.zero() }
+        let _ = clean_r.pop() catch { NotFound { .. } => CornerRounding.unrounded() }
+    }
+    let n = clean_v.len()
+    if n < 3u64 {
+        return RoundedPolygon { cubics: [], features: [], center: Pt.zero() }
+    }
+
+    // Ensure consistent positive signed area so morphs never invert winding.
+    let area2: f32 = 0.0
+    for i in 0u64..n {
+        let a = clean_v[i]
+        let b = clean_v[(i + 1u64) % n]
+        area2 += a.x * b.y - b.x * a.y
+    }
+    if area2 < 0.0 {
+        let l: u64 = 0u64
+        let r: u64 = n - 1u64
+        while l < r {
+            let tv = clean_v[l]
+            clean_v[l] = clean_v[r]
+            clean_v[r] = tv
+            let tr = clean_r[l]
+            clean_r[l] = clean_r[r]
+            clean_r[r] = tr
+            l += 1u64
+            r -= 1u64
+        }
+    }
+
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    for i in 0u64..n {
+        cx += clean_v[i].x
+        cy += clean_v[i].y
+    }
+    let center = Pt.new(cx / n.to_f32(), cy / n.to_f32())
+
+    let corners = Vec.with_capacity<CornerGeom>(n)
+    for i in 0u64..n {
+        let prev = clean_v[(i + n - 1u64) % n]
+        let curr = clean_v[i]
+        let next = clean_v[(i + 1u64) % n]
+        corners.push(build_corner_geom(prev, curr, next, clean_r[i]))
+    }
+
+    // Two-pass edge cut limiting: prioritize circular rounding before smoothing.
+    let round_ratio = Vec.with_capacity<f32>(n)
+    let smooth_ratio = Vec.with_capacity<f32>(n)
+    for i in 0u64..n {
+        let j = (i + 1u64) % n
+        let side_len = Pt.dist(clean_v[i], clean_v[j])
+        let round_sum = corners[i].expected_round_cut + corners[j].expected_round_cut
+        let cut_sum = corners[i].expected_cut + corners[j].expected_cut
+        if cut_sum > side_len && cut_sum > 1.0e-6 {
+            if round_sum > side_len && round_sum > 1.0e-6 {
+                round_ratio.push(side_len / round_sum)
+                smooth_ratio.push(0.0)
+            } else {
+                let extra = cut_sum - round_sum
+                round_ratio.push(1.0)
+                smooth_ratio.push(if extra > 1.0e-6 { (side_len - round_sum) / extra } else { 0.0 })
+            }
+        } else {
+            round_ratio.push(1.0)
+            smooth_ratio.push(1.0)
+        }
+    }
+
+    // Generate corner cubics first to know each corner's entry/exit points.
+    let corner_cubics = Vec.with_capacity<Cubic>(n * 3u64)
+    let corner_starts = Vec.with_capacity<u64>(n)
+    let corner_counts = Vec.with_capacity<u64>(n)
+    let entry_pts = Vec.with_capacity<Pt>(n)
+    let exit_pts = Vec.with_capacity<Pt>(n)
+
+    for i in 0u64..n {
+        let prev_e = (i + n - 1u64) % n
+        let g = corners[i]
+        let extra = g.expected_cut - g.expected_round_cut
+        let cut0 = g.expected_round_cut * round_ratio[prev_e] + extra * smooth_ratio[prev_e]
+        let cut1 = g.expected_round_cut * round_ratio[i] + extra * smooth_ratio[i]
+        let st = corner_cubics.len()
+        let (p_in, p_out) = emit_corner_cubics(g, cut0, cut1, mut corner_cubics)
+        corner_starts.push(st)
+        corner_counts.push(corner_cubics.len() - st)
+        entry_pts.push(p_in)
+        exit_pts.push(p_out)
+    }
+
+    // Stitch corners and connecting straight edges into one continuous closed loop.
+    let cubics = Vec.with_capacity<Cubic>(n * 4u64)
+    let features = Vec.with_capacity<Feature>(n * 2u64)
+    for i in 0u64..n {
+        let c_start = cubics.len()
+        let cs = corner_starts[i]
+        let cc = corner_counts[i]
+        for k in 0u64..cc {
+            cubics.push(corner_cubics[cs + k])
+        }
+        if cc == 0u64 {
+            // Sharp corner: zero-length sentinel cubic marks the corner feature for Morph matching.
+            cubics.push(Cubic.straight_line(clean_v[i], clean_v[i]))
+        }
+        features.push(Feature {
+            start: c_start
+            count: cubics.len() - c_start
+            is_corner: true
+            is_convex: corners[i].convex
+        })
+
+        let next = (i + 1u64) % n
+        let e_start = cubics.len()
+        let p_from = exit_pts[i]
+        let p_to = entry_pts[next]
+        if Pt.dist(p_from, p_to) > 1.0e-5 {
+            cubics.push(Cubic.straight_line(p_from, p_to))
+            features.push(Feature {
+                start: e_start
+                count: 1u64
+                is_corner: false
+                is_convex: true
+            })
+        }
+    }
+
+    // Drop redundant zero-length corner sentinels only if non-empty edges exist, keeping exact closure.
+    RoundedPolygon { cubics, features, center }
+}
+
+/// Constructs a `RoundedPolygon` from ordered vertices with uniform `CornerRounding`.
+pub fn RoundedPolygon.from_vertices(verts: [Pt], rounding: CornerRounding) -> RoundedPolygon {
+    let rs = Vec.with_capacity<CornerRounding>(verts.len)
+    for _ in 0u64..verts.len { rs.push(rounding) }
+    RoundedPolygon.from_vertices_per_corner(verts, rs.view_of())
+}
+
+/// Constructs a regular `num_vertices`-gon of radius `radius` centered at the origin.
+pub fn RoundedPolygon.regular(
+    num_vertices: u64,
+    radius: f32,
+    rounding: CornerRounding,
+) -> RoundedPolygon {
+    let n = if num_vertices < 3u64 { 3u64 } else { num_vertices }
+    let r = if std.f32.is_finite(radius) && radius > 0.0 { radius } else { 1.0 }
+    let verts = Vec.with_capacity<Pt>(n)
+    let step = std.f32.TAU / n.to_f32()
+    for i in 0u64..n {
+        let a = i.to_f32() * step
+        let (s, c) = std.f32.sin_cos(a)
+        verts.push(Pt.new(c * r, s * r))
+    }
+    RoundedPolygon.from_vertices(verts.view_of(), rounding)
+}
+
+/// Constructs a symmetric star polygon with alternating `radius` and `inner_radius` vertices.
+pub fn RoundedPolygon.star(
+    num_vertices_per_radius: u64,
+    radius: f32,
+    inner_radius: f32,
+    rounding: CornerRounding,
+    inner_rounding: CornerRounding,
+) -> RoundedPolygon {
+    let n = if num_vertices_per_radius < 2u64 { 2u64 } else { num_vertices_per_radius }
+    let r_out = if std.f32.is_finite(radius) && radius > 0.0 { radius } else { 1.0 }
+    let r_in = if std.f32.is_finite(inner_radius) && inner_radius > 0.0 { inner_radius } else { 0.5 * r_out }
+    let total = n * 2u64
+    let verts = Vec.with_capacity<Pt>(total)
+    let roundings = Vec.with_capacity<CornerRounding>(total)
+    let step = std.f32.TAU / total.to_f32()
+    for i in 0u64..total {
+        let is_outer = (i % 2u64) == 0u64
+        let rad = if is_outer { r_out } else { r_in }
+        let a = i.to_f32() * step
+        let (s, c) = std.f32.sin_cos(a)
+        verts.push(Pt.new(c * rad, s * rad))
+        roundings.push(if is_outer { rounding } else { inner_rounding })
+    }
+    RoundedPolygon.from_vertices_per_corner(verts.view_of(), roundings.view_of())
+}
+
+/// Exact tight axis-aligned bounding box of all cubic segments in `p`.
+pub fn RoundedPolygon.bounds(p: RoundedPolygon) -> ui.Rect {
+    if p.cubics.len() == 0u64 { return ui.Rect.zero() }
+    let first = p.cubics[0u64].p0
+    let min_x = first.x
+    let max_x = first.x
+    let min_y = first.y
+    let max_y = first.y
+    for i in 0u64..p.cubics.len() {
+        let c = p.cubics[i]
+        let (nx0, nx1) = expand_cubic_1d(c.p0.x, c.c0.x, c.c1.x, c.p1.x, min_x, max_x)
+        let (ny0, ny1) = expand_cubic_1d(c.p0.y, c.c0.y, c.c1.y, c.p1.y, min_y, max_y)
+        min_x = nx0
+        max_x = nx1
+        min_y = ny0
+        max_y = ny1
+    }
+    ui.Rect.new(min_x, min_y, clean_nonneg(max_x - min_x), clean_nonneg(max_y - min_y))
+}
+
+/// True when `p` has at least one cubic and every control point and center is finite.
+pub fn RoundedPolygon.is_finite(p: RoundedPolygon) -> bool {
+    if p.cubics.len() == 0u64 || !p.center.is_finite() { return false }
+    for i in 0u64..p.cubics.len() {
+        if !p.cubics[i].is_finite() { return false }
+    }
+    true
+}
+
+/// Returns a transformed copy of `p` scaled by `(sx, sy)` and translated by `(tx, ty)`.
+pub fn RoundedPolygon.transformed(p: RoundedPolygon, sx: f32, sy: f32, tx: f32, ty: f32) -> RoundedPolygon {
+    let cubics = Vec.with_capacity<Cubic>(p.cubics.len())
+    for i in 0u64..p.cubics.len() {
+        cubics.push(cubic_transform(p.cubics[i], sx, sy, tx, ty))
+    }
+    let features = Vec.with_capacity<Feature>(p.features.len())
+    for i in 0u64..p.features.len() {
+        features.push(p.features[i])
+    }
+    let center = Pt.new(p.center.x * sx + tx, p.center.y * sy + ty)
+    RoundedPolygon { cubics, features, center }
+}
+
+/// Returns a copy of `p` rotated around `p.center` by `rad` radians.
+pub fn RoundedPolygon.rotated(p: RoundedPolygon, rad: f32) -> RoundedPolygon {
+    if !std.f32.is_finite(rad) { return p.transformed(1.0, 1.0, 0.0, 0.0) }
+    let cubics = Vec.with_capacity<Cubic>(p.cubics.len())
+    for i in 0u64..p.cubics.len() {
+        cubics.push(cubic_rotate(p.cubics[i], p.center, rad))
+    }
+    let features = Vec.with_capacity<Feature>(p.features.len())
+    for i in 0u64..p.features.len() {
+        features.push(p.features[i])
+    }
+    RoundedPolygon { cubics, features, center: p.center }
+}
+
+/// Returns a copy of `p` uniformly scaled and centered to fit tightly inside `[0, 1] x [0, 1]`.
+pub fn RoundedPolygon.normalized(p: RoundedPolygon) -> RoundedPolygon {
+    let b = p.bounds()
+    let side = std.f32.max(b.w, b.h)
+    if !(side > 1.0e-6) || !std.f32.is_finite(side) {
+        return p.transformed(1.0, 1.0, 0.0, 0.0)
+    }
+    let s = 1.0 / side
+    let tx = (side - b.w) * 0.5 * s - b.x * s
+    let ty = (side - b.h) * 0.5 * s - b.y * s
+    p.transformed(s, s, tx, ty)
+}
+
+// ---------------------------------------------------------------------------
+// Morph: Feature-Matched Cyclic Cubic Interpolation
+// ---------------------------------------------------------------------------
+
+/// One aligned pair of start and end cubics inside a `Morph`.
+@derive(Copy, Eq, Show)
+pub struct CubicPair {
+    pub a: Cubic
+    pub b: Cubic
+}
+
+/// Pre-aligned morph between two `RoundedPolygon`s (`t = 0.0` = `start`, `t = 1.0` = `end`).
+pub struct Morph {
+    pub pairs: Vec<CubicPair>
+    pub start_center: Pt
+    pub end_center: Pt
+}
+
+@derive(Copy)
+priv struct MeasuredCubic {
+    cubic: Cubic
+    start_p: f32
+    end_p: f32
+}
+
+@derive(Copy)
+priv struct FeatureProgress {
+    progress: f32
+    pt: Pt
+}
+
+@derive(Copy)
+priv struct PairCandidate {
+    p1: f32
+    p2: f32
+    dist_sq: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pos_mod1(x: f32) -> f32 {
+    if !std.f32.is_finite(x) { return 0.0 }
+    let m = x - std.f32.floor(x)
+    if m >= 1.0 { 0.0 } else if m < 0.0 { m + 1.0 } else { m }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cyclic_dist(a: f32, b: f32) -> f32 {
+    let d = std.f32.abs(pos_mod1(a) - pos_mod1(b))
+    std.f32.min(d, 1.0 - d)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cyclic_between(x: f32, a: f32, b: f32) -> bool {
+    if a < b { x > a && x < b } else { x > a || x < b }
+}
+
+priv fn measure_polygon(p: RoundedPolygon) -> (Vec<MeasuredCubic>, Vec<FeatureProgress>) {
+    let n = p.cubics.len()
+    let lens = Vec.with_capacity<f32>(n)
+    let total: f32 = 0.0
+    for i in 0u64..n {
+        let l = p.cubics[i].length()
+        lens.push(l)
+        total += l
+    }
+    let measured = Vec.with_capacity<MeasuredCubic>(n)
+    let cum_start = Vec.with_capacity<f32>(n)
+    let cum_end = Vec.with_capacity<f32>(n)
+    let acc: f32 = 0.0
+    for i in 0u64..n {
+        let p0 = if total > 1.0e-6 { acc / total } else { i.to_f32() / std.f32.max(1.0, n.to_f32()) }
+        acc += lens[i]
+        let p1 = if i + 1u64 == n {
+            1.0
+        } else if total > 1.0e-6 {
+            acc / total
+        } else {
+            (i + 1u64).to_f32() / std.f32.max(1.0, n.to_f32())
+        }
+        cum_start.push(p0)
+        cum_end.push(p1)
+        if p1 - p0 > 1.0e-6 {
+            measured.push(MeasuredCubic { cubic: p.cubics[i], start_p: p0, end_p: p1 })
+        }
+    }
+    // Guarantee non-empty measured list if polygon had cubics (e.g., degenerate zero-area).
+    if measured.len() == 0u64 && n > 0u64 {
+        measured.push(MeasuredCubic { cubic: p.cubics[0u64], start_p: 0.0, end_p: 1.0 })
+    }
+    // Snap first/last boundaries exactly to 0.0 and 1.0.
+    let mlen = measured.len()
+    if mlen > 0u64 {
+        measured[0u64] = MeasuredCubic { start_p: 0.0, ..measured[0u64] }
+        measured[mlen - 1u64] = MeasuredCubic { end_p: 1.0, ..measured[mlen - 1u64] }
+    }
+
+    // Normalize feature positions into [0, 1] x [0, 1] for scale-invariant corner matching.
+    let b = p.bounds()
+    let side = std.f32.max(b.w, b.h)
+    let inv_side = if side > 1.0e-6 { 1.0 / side } else { 1.0 }
+    let ox = b.x - (side - b.w) * 0.5
+    let oy = b.y - (side - b.h) * 0.5
+
+    let feats = Vec.with_capacity<FeatureProgress>(p.features.len())
+    for i in 0u64..p.features.len() {
+        let f = p.features[i]
+        if !f.is_corner || !f.is_convex || f.count == 0u64 || f.start >= n { continue }
+        let last = std.num.min<u64>(f.start + f.count - 1u64, n - 1u64)
+        let mid_p = (cum_start[f.start] + cum_end[last]) * 0.5
+        let mid_idx = f.start + f.count / 2u64
+        let raw_pt = p.cubics[std.num.min<u64>(mid_idx, n - 1u64)].eval(0.5)
+        let norm_pt = Pt.new((raw_pt.x - ox) * inv_side, (raw_pt.y - oy) * inv_side)
+        feats.push(FeatureProgress { progress: pos_mod1(mid_p), pt: norm_pt })
+    }
+    (measured, feats)
+}
+
+priv struct DoubleMapper {
+    src: Vec<f32>
+    dst: Vec<f32>
+}
+
+priv fn double_mapper_eval(xs: [f32], ys: [f32], x: f32) -> f32 {
+    let k = xs.len
+    if k == 0u64 { return pos_mod1(x) }
+    let px = pos_mod1(x)
+    if k == 1u64 { return pos_mod1(ys[0u64] + (px - xs[0u64])) }
+    // Find segment i where px lies cyclically in [xs[i], xs[(i+1)%k]).
+    let seg: u64 = k - 1u64
+    for i in 0u64..k {
+        let j = (i + 1u64) % k
+        if xs[i] < xs[j] {
+            if px >= xs[i] && px < xs[j] { seg = i; break }
+        } else {
+            if px >= xs[i] || px < xs[j] { seg = i; break }
+        }
+    }
+    let next = (seg + 1u64) % k
+    let d_src = pos_mod1(xs[next] - xs[seg])
+    let d_dst = pos_mod1(ys[next] - ys[seg])
+    let span_src = if d_src > 1.0e-6 { d_src } else { 1.0 }
+    let span_dst = if d_dst > 1.0e-6 { d_dst } else { 1.0 }
+    let dx = pos_mod1(px - xs[seg])
+    pos_mod1(ys[seg] + (dx / span_src) * span_dst)
+}
+
+priv fn DoubleMapper.map(m: DoubleMapper, x: f32) -> f32 {
+    double_mapper_eval(m.src.view_of(), m.dst.view_of(), x)
+}
+
+/// Evaluates monotonic `[0, 1] -> [0, 1]` piecewise-linear mapping anchored at `(0, 0) -> (1, 1)`.
+priv fn linear_map_01(xs: [f32], ys: [f32], x: f32) -> f32 {
+    let k = xs.len
+    let cx = clamp_unit(x)
+    if k == 0u64 || cx <= 0.0 { return 0.0 }
+    if cx >= 1.0 { return 1.0 }
+    // Anchor at 0.0 and 1.0; xs and ys are strictly increasing in (0, 1).
+    let prev_x: f32 = 0.0
+    let prev_y: f32 = 0.0
+    for i in 0u64..k {
+        let cur_x = xs[i]
+        let cur_y = ys[i]
+        if cx <= cur_x {
+            let span = cur_x - prev_x
+            let frac = if span > 1.0e-6 { (cx - prev_x) / span } else { 0.0 }
+            return clamp_unit(prev_y + frac * (cur_y - prev_y))
+        }
+        prev_x = cur_x
+        prev_y = cur_y
+    }
+    let span = 1.0 - prev_x
+    let frac = if span > 1.0e-6 { (cx - prev_x) / span } else { 0.0 }
+    clamp_unit(prev_y + frac * (1.0 - prev_y))
+}
+
+priv fn build_feature_mapper(f1: [FeatureProgress], f2: [FeatureProgress]) -> DoubleMapper {
+    let src = Vec.new<f32>()
+    let dst = Vec.new<f32>()
+    if f1.len == 0u64 || f2.len == 0u64 {
+        src.push(0.0)
+        dst.push(0.0)
+        return DoubleMapper { src, dst }
+    }
+    let cands = Vec.with_capacity<PairCandidate>(f1.len * f2.len)
+    for i in 0u64..f1.len {
+        for j in 0u64..f2.len {
+            cands.push(PairCandidate {
+                p1: f1[i].progress
+                p2: f2[j].progress
+                dist_sq: Pt.dist_sq(f1[i].pt, f2[j].pt)
+            })
+        }
+    }
+    // Insertion sort candidates by ascending Euclidean distance squared.
+    for i in 1u64..cands.len() {
+        let key = cands[i]
+        let j = i
+        while j > 0u64 && cands[j - 1u64].dist_sq > key.dist_sq {
+            cands[j] = cands[j - 1u64]
+            j -= 1u64
+        }
+        cands[j] = key
+    }
+
+    // Greedily pick closest non-crossing cyclic pairs, keeping `src` sorted ascending.
+    for ci in 0u64..cands.len() {
+        let cand = cands[ci]
+        let k = src.len()
+        let too_close = for m in 0u64..k {
+            if cyclic_dist(src[m], cand.p1) < 1.0e-4 || cyclic_dist(dst[m], cand.p2) < 1.0e-4 {
+                break true
+            }
+        } else { false }
+        if too_close { continue }
+
+        // Find insertion index to keep `src` sorted ascending.
+        let ins: u64 = 0u64
+        while ins < k && src[ins] < cand.p1 { ins += 1u64 }
+
+        let ok = if k <= 1u64 {
+            true
+        } else {
+            let prev = if ins == 0u64 { k - 1u64 } else { ins - 1u64 }
+            let next = if ins == k { 0u64 } else { ins }
+            cyclic_between(cand.p2, dst[prev], dst[next])
+        }
+        if !ok { continue }
+
+        src.push(cand.p1)
+        dst.push(cand.p2)
+        // Shift into sorted position `ins`.
+        let pos = src.len() - 1u64
+        while pos > ins {
+            src[pos] = src[pos - 1u64]
+            dst[pos] = dst[pos - 1u64]
+            pos -= 1u64
+        }
+        src[ins] = cand.p1
+        dst[ins] = cand.p2
+    }
+
+    if src.len() == 0u64 {
+        src.push(0.0)
+        dst.push(0.0)
+    }
+    DoubleMapper { src, dst }
+}
+
+/// Rotates a measured closed cubic loop so its progress `0.0` begins at `cut_p`.
+priv fn cut_and_shift_measured(ms: [MeasuredCubic], cut_p: f32) -> Vec<MeasuredCubic> {
+    let n = ms.len
+    let cut = pos_mod1(cut_p)
+    let out = Vec.with_capacity<MeasuredCubic>(n + 1u64)
+    if n == 0u64 { return out }
+    if cut <= 1.0e-5 || cut >= 1.0 - 1.0e-5 {
+        for i in 0u64..n { out.push(ms[i]) }
+        return out
+    }
+
+    // Locate the cubic covering `cut`.
+    let idx: u64 = 0u64
+    for i in 0u64..n {
+        if cut >= ms[i].start_p && cut <= ms[i].end_p {
+            idx = i
+            break
+        }
+    }
+    let m = ms[idx]
+    let span = m.end_p - m.start_p
+    let local_t = if span > 1.0e-6 { clamp_unit((cut - m.start_p) / span) } else { 0.0 }
+    let (head, tail) = m.cubic.split(local_t)
+
+    if 1.0 - local_t > 1.0e-5 {
+        out.push(MeasuredCubic { cubic: tail, start_p: 0.0, end_p: m.end_p - cut })
+    }
+    for step in 1u64..n {
+        let cur = ms[(idx + step) % n]
+        let s0 = pos_mod1(cur.start_p - cut)
+        let s1 = pos_mod1(cur.end_p - cut)
+        let e1 = if s1 <= s0 { 1.0 } else { s1 }
+        out.push(MeasuredCubic { cubic: cur.cubic, start_p: s0, end_p: e1 })
+    }
+    if local_t > 1.0e-5 {
+        let tail_start = if out.len() > 0u64 { out[out.len() - 1u64].end_p } else { 0.0 }
+        out.push(MeasuredCubic { cubic: head, start_p: tail_start, end_p: 1.0 })
+    }
+    if out.len() > 0u64 {
+        out[0u64] = MeasuredCubic { start_p: 0.0, ..out[0u64] }
+        let last = out.len() - 1u64
+        out[last] = MeasuredCubic { end_p: 1.0, ..out[last] }
+    }
+    out
+}
+
+/// Builds a feature-matched `Morph` from `start` to `end`.
+///
+/// At `t = 0.0` the morph reproduces `start` identically; at `t = 1.0` it reproduces `end` identically.
+pub fn Morph.new(start: RoundedPolygon, end: RoundedPolygon) -> Morph {
+    let pairs = Vec.new<CubicPair>()
+    if start.cubics.len() == 0u64 || end.cubics.len() == 0u64 {
+        return Morph { pairs, start_center: start.center, end_center: end.center }
+    }
+    let (m1, f1) = measure_polygon(start)
+    let (m2_raw, f2) = measure_polygon(end)
+    let mapper = build_feature_mapper(f1.view_of(), f2.view_of())
+
+    // Shift `end` so progress 0.0 on `start` aligns directly with progress 0.0 on shifted `end`.
+    let b_shift = mapper.map(0.0)
+    let m2 = cut_and_shift_measured(m2_raw.view_of(), b_shift)
+
+    // Extract interior monotonic anchor knots in (0, 1) for the shifted [0, 1] <-> [0, 1] bijection.
+    let xs = Vec.with_capacity<f32>(mapper.src.len())
+    let ys = Vec.with_capacity<f32>(mapper.dst.len())
+    for i in 0u64..mapper.src.len() {
+        let sx = mapper.src[i]
+        let sy = pos_mod1(mapper.dst[i] - b_shift)
+        if sx > 1.0e-5 && sx < 1.0 - 1.0e-5 && sy > 1.0e-5 && sy < 1.0 - 1.0e-5 {
+            if xs.len() == 0u64 || (sx > xs[xs.len() - 1u64] + 1.0e-5 && sy > ys[ys.len() - 1u64] + 1.0e-5) {
+                xs.push(sx)
+                ys.push(sy)
+            }
+        }
+    }
+
+    // Merge-chop the two measured cubic sequences into aligned pairs.
+    let i1: u64 = 0u64
+    let i2: u64 = 0u64
+    let c1 = m1[0u64]
+    let c2 = m2[0u64]
+    let max_iters = m1.len() + m2.len() + 4u64
+    let iters: u64 = 0u64
+    while i1 < m1.len() && i2 < m2.len() && iters < max_iters {
+        iters += 1u64
+        let last1 = i1 + 1u64 == m1.len()
+        let last2 = i2 + 1u64 == m2.len()
+        let p1_end = if last1 { 1.0 } else { c1.end_p }
+        let p2_end = if last2 { 1.0 } else { c2.end_p }
+        let p2_in_1 = if last2 { 1.0 } else { linear_map_01(ys.view_of(), xs.view_of(), p2_end) }
+
+        if (last1 && last2) || (!last1 && !last2 && std.f32.abs(p1_end - p2_in_1) <= 1.0e-4) {
+            pairs.push(CubicPair { a: c1.cubic, b: c2.cubic })
+            i1 += 1u64
+            i2 += 1u64
+            if i1 < m1.len() { c1 = m1[i1] }
+            if i2 < m2.len() { c2 = m2[i2] }
+        } else if !last1 && (last2 || p1_end < p2_in_1) {
+            let cut2 = linear_map_01(xs.view_of(), ys.view_of(), p1_end)
+            let span2 = p2_end - c2.start_p
+            let t2 = if span2 > 1.0e-6 { clamp_unit((cut2 - c2.start_p) / span2) } else { 0.5 }
+            let (h2, r2) = c2.cubic.split(t2)
+            pairs.push(CubicPair { a: c1.cubic, b: h2 })
+            i1 += 1u64
+            if i1 < m1.len() { c1 = m1[i1] }
+            c2 = MeasuredCubic { cubic: r2, start_p: cut2, end_p: p2_end }
+        } else {
+            let cut1 = p2_in_1
+            let span1 = p1_end - c1.start_p
+            let t1 = if span1 > 1.0e-6 { clamp_unit((cut1 - c1.start_p) / span1) } else { 0.5 }
+            let (h1, r1) = c1.cubic.split(t1)
+            pairs.push(CubicPair { a: h1, b: c2.cubic })
+            i2 += 1u64
+            if i2 < m2.len() { c2 = m2[i2] }
+            c1 = MeasuredCubic { cubic: r1, start_p: cut1, end_p: p1_end }
+        }
+    }
+
+    Morph { pairs, start_center: start.center, end_center: end.center }
+}
+
+/// Evaluates the `idx`-th interpolated cubic of `m` at progress `t`.
+@budget(max_heap_allocs: 0)
+pub fn Morph.cubic_at(m: Morph, idx: u64, t: f32) -> Cubic {
+    let pair = m.pairs[idx]
+    Cubic.lerp(pair.a, pair.b, t)
+}
+
+/// Interpolated interior center of `m` at progress `t`.
+@budget(max_heap_allocs: 0)
+pub fn Morph.center_at(m: Morph, t: f32) -> Pt {
+    let s = if std.f32.is_finite(t) { t } else { 0.0 }
+    Pt.lerp(m.start_center, m.end_center, s)
+}
+
+/// True when `m` has at least one cubic pair and every control point and center is finite.
+pub fn Morph.is_finite(m: Morph) -> bool {
+    if m.pairs.len() == 0u64 || !m.start_center.is_finite() || !m.end_center.is_finite() {
+        return false
+    }
+    for i in 0u64..m.pairs.len() {
+        if !m.pairs[i].a.is_finite() || !m.pairs[i].b.is_finite() { return false }
+    }
+    true
+}
+
+/// Materializes the interpolated `RoundedPolygon` at morph progress `t`.
+pub fn Morph.to_polygon(m: Morph, t: f32) -> RoundedPolygon {
+    let n = m.pairs.len()
+    let cubics = Vec.with_capacity<Cubic>(n)
+    for i in 0u64..n {
+        cubics.push(m.cubic_at(i, t))
+    }
+    RoundedPolygon { cubics, features: [], center: m.center_at(t) }
+}
+
+/// Exact tight bounding box of `m` at morph progress `t`.
+@budget(max_heap_allocs: 0)
+pub fn Morph.bounds_at(m: Morph, t: f32) -> ui.Rect {
+    if m.pairs.len() == 0u64 { return ui.Rect.zero() }
+    let first = m.cubic_at(0u64, t).p0
+    let min_x = first.x
+    let max_x = first.x
+    let min_y = first.y
+    let max_y = first.y
+    for i in 0u64..m.pairs.len() {
+        let c = m.cubic_at(i, t)
+        let (nx0, nx1) = expand_cubic_1d(c.p0.x, c.c0.x, c.c1.x, c.p1.x, min_x, max_x)
+        let (ny0, ny1) = expand_cubic_1d(c.p0.y, c.c0.y, c.c1.y, c.p1.y, min_y, max_y)
+        min_x = nx0
+        max_x = nx1
+        min_y = ny0
+        max_y = ny1
+    }
+    ui.Rect.new(min_x, min_y, clean_nonneg(max_x - min_x), clean_nonneg(max_y - min_y))
+}
+
+// ---------------------------------------------------------------------------
+// Curated Expressive M3E Material Shapes (Normalized to [0, 1] x [0, 1])
+// ---------------------------------------------------------------------------
+
+/// Curated set of 13 iconic M3E Material Shapes, including the full 7-shape `LoadingIndicator` cycle.
+@derive(Copy, Eq, Hash, Show)
+pub enum Preset {
+    Circle
+    Square
+    Slanted
+    Arch
+    Pill
+    Oval
+    Pentagon
+    Clover4
+    Cookie4
+    Cookie7
+    Cookie9
+    Sunny
+    SoftBurst
+}
+
+/// All 13 curated presets in gallery order.
+pub const PRESETS: [Preset; 13] = [
+    Preset.Circle,
+    Preset.Square,
+    Preset.Slanted,
+    Preset.Arch,
+    Preset.Pill,
+    Preset.Oval,
+    Preset.Pentagon,
+    Preset.Clover4,
+    Preset.Cookie4,
+    Preset.Cookie7,
+    Preset.Cookie9,
+    Preset.Sunny,
+    Preset.SoftBurst,
+]
+
+/// Human-readable display label for a `Preset`.
+@budget(max_heap_allocs: 0)
+pub fn Preset.name(p: Preset) -> str {
+    match p {
+        .Circle => "Circle"
+        .Square => "Square"
+        .Slanted => "Slanted"
+        .Arch => "Arch"
+        .Pill => "Pill"
+        .Oval => "Oval"
+        .Pentagon => "Pentagon"
+        .Clover4 => "Clover 4"
+        .Cookie4 => "Cookie 4"
+        .Cookie7 => "Cookie 7"
+        .Cookie9 => "Cookie 9"
+        .Sunny => "Sunny"
+        .SoftBurst => "Soft Burst"
+    }
+}
+
+/// Constructs the normalized `RoundedPolygon` for preset `p`.
+pub fn Preset.polygon(p: Preset) -> RoundedPolygon {
+    match p {
+        .Circle => circle()
+        .Square => square()
+        .Slanted => slanted()
+        .Arch => arch()
+        .Pill => pill()
+        .Oval => oval()
+        .Pentagon => pentagon()
+        .Clover4 => clover4()
+        .Cookie4 => cookie4()
+        .Cookie7 => cookie7()
+        .Cookie9 => cookie9()
+        .Sunny => sunny()
+        .SoftBurst => soft_burst()
+    }
+}
+
+/// M3E `Circle`: smooth circle normalized to `[0, 1] x [0, 1]`.
+pub fn circle() -> RoundedPolygon {
+    RoundedPolygon.regular(8u64, 1.0, CornerRounding.new(1.0, 0.0)).normalized()
+}
+
+/// M3E `Square`: softly rounded square normalized to `[0, 1] x [0, 1]`.
+pub fn square() -> RoundedPolygon {
+    let verts: [Pt; 4] = [
+        Pt.new(0.0, 0.0),
+        Pt.new(1.0, 0.0),
+        Pt.new(1.0, 1.0),
+        Pt.new(0.0, 1.0),
+    ]
+    RoundedPolygon.from_vertices(verts, CornerRounding.new(0.3, 0.0)).normalized()
+}
+
+/// M3E `Slanted`: rounded parallelogram slanted ~14 deg, normalized to `[0, 1] x [0, 1]`.
+pub fn slanted() -> RoundedPolygon {
+    let verts: [Pt; 4] = [
+        Pt.new(0.18, 0.0),
+        Pt.new(1.0, 0.0),
+        Pt.new(0.82, 1.0),
+        Pt.new(0.0, 1.0),
+    ]
+    RoundedPolygon.from_vertices(verts, CornerRounding.new(0.19, 0.5)).normalized()
+}
+
+/// M3E `Arch`: semicircular top arch with softly rounded flat base, normalized to `[0, 1] x [0, 1]`.
+pub fn arch() -> RoundedPolygon {
+    let verts: [Pt; 4] = [
+        Pt.new(0.0, 0.0),
+        Pt.new(1.0, 0.0),
+        Pt.new(1.0, 1.0),
+        Pt.new(0.0, 1.0),
+    ]
+    let rs: [CornerRounding; 4] = [
+        CornerRounding.new(0.5, 0.0),
+        CornerRounding.new(0.5, 0.0),
+        CornerRounding.new(0.16, 0.2),
+        CornerRounding.new(0.16, 0.2),
+    ]
+    RoundedPolygon.from_vertices_per_corner(verts, rs).normalized()
+}
+
+/// M3E `Pill`: horizontal stadium/capsule centered inside `[0, 1] x [0, 1]`.
+pub fn pill() -> RoundedPolygon {
+    let verts: [Pt; 4] = [
+        Pt.new(0.0, 0.0),
+        Pt.new(1.36, 0.0),
+        Pt.new(1.36, 0.88),
+        Pt.new(0.0, 0.88),
+    ]
+    RoundedPolygon.from_vertices(verts, CornerRounding.new(0.44, 0.0)).normalized()
+}
+
+/// M3E `Oval`: horizontal ellipse centered inside `[0, 1] x [0, 1]`.
+pub fn oval() -> RoundedPolygon {
+    circle().transformed(1.0, 0.64, 0.0, 0.0).normalized()
+}
+
+/// M3E `Pentagon`: upright soft rounded pentagon normalized to `[0, 1] x [0, 1]`.
+pub fn pentagon() -> RoundedPolygon {
+    RoundedPolygon.regular(5u64, 1.0, CornerRounding.new(0.3, 0.5))
+        .rotated(-std.f32.HALF_PI)
+        .normalized()
+}
+
+/// M3E `Clover4Leaf`: symmetric 4-leaf clover normalized to `[0, 1] x [0, 1]`.
+pub fn clover4() -> RoundedPolygon {
+    RoundedPolygon.star(
+        4u64,
+        1.0,
+        0.352,
+        CornerRounding.new(0.32, 0.0),
+        CornerRounding.unrounded(),
+    ).rotated(std.f32.PI * 0.25).normalized()
+}
+
+/// M3E `Cookie4Sided`: 4-lobed scalloped cookie normalized to `[0, 1] x [0, 1]`.
+pub fn cookie4() -> RoundedPolygon {
+    RoundedPolygon.star(
+        4u64,
+        1.0,
+        0.72,
+        CornerRounding.new(0.35, 0.0),
+        CornerRounding.new(0.35, 0.0),
+    ).rotated(std.f32.PI * 0.25).normalized()
+}
+
+/// M3E `Cookie7Sided`: 7-lobed scalloped cookie normalized to `[0, 1] x [0, 1]`.
+pub fn cookie7() -> RoundedPolygon {
+    RoundedPolygon.star(
+        7u64,
+        1.0,
+        0.75,
+        CornerRounding.new(0.5, 0.0),
+        CornerRounding.new(0.5, 0.0),
+    ).rotated(-std.f32.HALF_PI).normalized()
+}
+
+/// M3E `Cookie9Sided`: 9-lobed scalloped cookie normalized to `[0, 1] x [0, 1]`.
+pub fn cookie9() -> RoundedPolygon {
+    RoundedPolygon.star(
+        9u64,
+        1.0,
+        0.8,
+        CornerRounding.new(0.5, 0.0),
+        CornerRounding.new(0.5, 0.0),
+    ).rotated(-std.f32.HALF_PI).normalized()
+}
+
+/// M3E `Sunny`: 8-pointed radiant sun normalized to `[0, 1] x [0, 1]`.
+pub fn sunny() -> RoundedPolygon {
+    RoundedPolygon.star(
+        8u64,
+        1.0,
+        0.8,
+        CornerRounding.new(0.15, 0.0),
+        CornerRounding.new(0.15, 0.0),
+    ).rotated(-std.f32.HALF_PI).normalized()
+}
+
+/// M3E `SoftBurst`: 10-pointed soft starburst normalized to `[0, 1] x [0, 1]`.
+pub fn soft_burst() -> RoundedPolygon {
+    RoundedPolygon.star(
+        10u64,
+        1.0,
+        0.7,
+        CornerRounding.new(0.16, 0.0),
+        CornerRounding.new(0.16, 0.0),
+    ).rotated(-std.f32.HALF_PI).normalized()
+}
+
+// ---------------------------------------------------------------------------
+// Portable Tessellation into `ui.engine.TriInst` & `ui.canvas.Ctx`
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn map_to_rect(p: Pt, rect: ui.Rect) -> Pt {
+    Pt.new(rect.x + p.x * rect.w, rect.y + p.y * rect.h)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn point_in_tri(p: Pt, a: Pt, b: Pt, c: Pt) -> bool {
+    let c1 = Pt.cross(Pt.sub(b, a), Pt.sub(p, a))
+    let c2 = Pt.cross(Pt.sub(c, b), Pt.sub(p, b))
+    let c3 = Pt.cross(Pt.sub(a, c), Pt.sub(p, c))
+    c1 >= -1.0e-5 && c2 >= -1.0e-5 && c3 >= -1.0e-5
+}
+
+/// Checks if `center` sees every directed edge `(ring[i], ring[i+1])` with positive orientation.
+@budget(max_heap_allocs: 0)
+priv fn is_star_shaped(ring: [Pt], n: u64, center: Pt) -> bool {
+    if n < 3u64 { return false }
+    for i in 0u64..n {
+        let a = ring[i]
+        let b = ring[(i + 1u64) % n]
+        if Pt.cross(Pt.sub(a, center), Pt.sub(b, center)) < -1.0e-4 {
+            return false
+        }
+    }
+    true
+}
+
+/// Emits filled triangles for a simple ring `ring[0..n]` through `emit_tri`.
+///
+/// Uses an O(N) symmetric center fan when star-shaped around `center`, and falls back to
+/// ear-clipping for arbitrary concave polygons. Marks interior shared edges with `TRI_SHARP_*`
+/// for seam-free top-left coverage while keeping outer silhouette edges anti-aliased.
+priv fn triangulate_ring_with(
+    ring: [Pt],
+    n: u64,
+    center: Pt,
+    color: ui.Color,
+    emit_tri: |ui.engine.TriInst| -> (),
+) {
+    if n < 3u64 { return }
+    // Ensure positive signed area before fan/ear-clipping.
+    let area2: f32 = 0.0
+    for i in 0u64..n {
+        let a = ring[i]
+        let b = ring[(i + 1u64) % n]
+        area2 += a.x * b.y - b.x * a.y
+    }
+    if !(std.f32.is_finite(area2)) || std.f32.abs(area2) < 1.0e-5 { return }
+
+    // Fast path: star-shaped around `center` (all M3E shapes & morphs).
+    let star_ok = if area2 > 0.0 {
+        is_star_shaped(ring, n, center)
+    } else {
+        for i in 0u64..n {
+            let a = ring[i]
+            let b = ring[(i + 1u64) % n]
+            if Pt.cross(Pt.sub(b, center), Pt.sub(a, center)) < -1.0e-4 {
+                break false
+            }
+        } else { true }
+    }
+
+    if star_ok {
+        let spoke_flags: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+        for i in 0u64..n {
+            let p0 = ring[i]
+            let p1 = ring[(i + 1u64) % n]
+            let (b, c) = if area2 > 0.0 { (p0, p1) } else { (p1, p0) }
+            if std.f32.abs(Pt.cross(Pt.sub(b, center), Pt.sub(c, center))) > 1.0e-5 {
+                emit_tri(ui.engine.tri_solid(
+                    center.x, center.y,
+                    b.x, b.y,
+                    c.x, c.y,
+                    color,
+                    1.0,
+                    ui.engine.NO_CLIP,
+                    spoke_flags,
+                ))
+            }
+        }
+        return
+    }
+
+    // Fallback: ear-clipping for arbitrary non-star-shaped concave polygons.
+    let idx = Vec.with_capacity<u64>(n)
+    if area2 > 0.0 {
+        for i in 0u64..n { idx.push(i) }
+    } else {
+        for i in 0u64..n { idx.push(n - 1u64 - i) }
+    }
+    let guard: u64 = 0u64
+    let max_guard = n * n + n
+    while idx.len() > 3u64 && guard < max_guard {
+        guard += 1u64
+        let m = idx.len()
+        let clipped = for i in 0u64..m {
+            let i_prev = (i + m - 1u64) % m
+            let i_next = (i + 1u64) % m
+            let a_ix = idx[i_prev]
+            let b_ix = idx[i]
+            let c_ix = idx[i_next]
+            let a = ring[a_ix]
+            let b = ring[b_ix]
+            let c = ring[c_ix]
+            if Pt.cross(Pt.sub(b, a), Pt.sub(c, b)) <= 1.0e-5 { continue }
+
+            let contains = for j in 0u64..m {
+                if j == i_prev || j == i || j == i_next { continue }
+                let p = ring[idx[j]]
+                if Pt.dist_sq(p, a) < 1.0e-8 || Pt.dist_sq(p, b) < 1.0e-8 || Pt.dist_sq(p, c) < 1.0e-8 {
+                    continue
+                }
+                if point_in_tri(p, a, b, c) { break true }
+            } else { false }
+            if contains { continue }
+
+            let ab_boundary = ((a_ix + 1u64) % n == b_ix) || ((b_ix + 1u64) % n == a_ix)
+            let bc_boundary = ((b_ix + 1u64) % n == c_ix) || ((c_ix + 1u64) % n == b_ix)
+            let ca_boundary = ((c_ix + 1u64) % n == a_ix) || ((a_ix + 1u64) % n == c_ix)
+            let flags: u32 = (if !ab_boundary { ui.engine.TRI_SHARP_AB } else { 0u32 })
+                | (if !bc_boundary { ui.engine.TRI_SHARP_BC } else { 0u32 })
+                | (if !ca_boundary { ui.engine.TRI_SHARP_CA } else { 0u32 })
+            emit_tri(ui.engine.tri_solid(a.x, a.y, b.x, b.y, c.x, c.y, color, 1.0, ui.engine.NO_CLIP, flags))
+
+            // Remove vertex `i` from `idx`.
+            for k in i..(m - 1u64) { idx[k] = idx[k + 1u64] }
+            let _ = idx.pop() catch { NotFound { .. } => 0u64 }
+            break true
+        } else { false }
+        if !clipped { break }
+    }
+    if idx.len() == 3u64 {
+        let a_ix = idx[0u64]
+        let b_ix = idx[1u64]
+        let c_ix = idx[2u64]
+        let a = ring[a_ix]
+        let b = ring[b_ix]
+        let c = ring[c_ix]
+        let ab_boundary = ((a_ix + 1u64) % n == b_ix) || ((b_ix + 1u64) % n == a_ix)
+        let bc_boundary = ((b_ix + 1u64) % n == c_ix) || ((c_ix + 1u64) % n == b_ix)
+        let ca_boundary = ((c_ix + 1u64) % n == a_ix) || ((a_ix + 1u64) % n == c_ix)
+        let flags: u32 = (if !ab_boundary { ui.engine.TRI_SHARP_AB } else { 0u32 })
+            | (if !bc_boundary { ui.engine.TRI_SHARP_BC } else { 0u32 })
+            | (if !ca_boundary { ui.engine.TRI_SHARP_CA } else { 0u32 })
+        emit_tri(ui.engine.tri_solid(a.x, a.y, b.x, b.y, c.x, c.y, color, 1.0, ui.engine.NO_CLIP, flags))
+    }
+}
+
+priv fn push_ring_pt(pt: Pt, mut stack: [Pt; 512], mut count: u64, mut spill: Vec<Pt>, mut spilled: bool) {
+    if !pt.is_finite() { return }
+    if !spilled {
+        if count > 0u64 && Pt.dist_sq(stack[count - 1u64], pt) < 1.0e-6 { return }
+        if count < STACK_RING_CAP {
+            stack[count] = pt
+            count += 1u64
+            return
+        }
+        for i in 0u64..count { spill.push(stack[i]) }
+        spilled = true
+    }
+    if spill.len() == 0u64 || Pt.dist_sq(spill[spill.len() - 1u64], pt) >= 1.0e-6 {
+        spill.push(pt)
+    }
+}
+
+priv fn cubic_is_degenerate(c: Cubic) -> bool {
+    Pt.dist_sq(c.p0, c.p1) < 1.0e-8
+        && Pt.dist_sq(c.p0, c.c0) < 1.0e-8
+        && Pt.dist_sq(c.p0, c.c1) < 1.0e-8
+}
+
+priv fn finish_ring_with(
+    stack: [Pt; 512],
+    count: u64,
+    mut spill: Vec<Pt>,
+    spilled: bool,
+    mapped_center: Pt,
+    color: ui.Color,
+    emit_tri: |ui.engine.TriInst| -> (),
+) {
+    if !spilled {
+        let n = count
+        while n > 1u64 && Pt.dist_sq(stack[0u64], stack[n - 1u64]) < 1.0e-6 {
+            n -= 1u64
+        }
+        triangulate_ring_with(stack, n, mapped_center, color, emit_tri)
+    } else {
+        while spill.len() > 1u64 && Pt.dist_sq(spill[0u64], spill[spill.len() - 1u64]) < 1.0e-6 {
+            let _ = spill.pop() catch { NotFound { .. } => Pt.zero() }
+        }
+        triangulate_ring_with(spill.view_of(), spill.len(), mapped_center, color, emit_tri)
+    }
+}
+
+priv fn tessellate_cubics_with(
+    cubics: [Cubic],
+    center: Pt,
+    rect: ui.Rect,
+    color: ui.Color,
+    subdivisions: u64,
+    emit_tri: |ui.engine.TriInst| -> (),
+) {
+    if cubics.len == 0u64 || !(rect.w > 0.0 && rect.h > 0.0) { return }
+    if !std.f32.is_finite(rect.x) || !std.f32.is_finite(rect.y)
+        || !std.f32.is_finite(rect.w) || !std.f32.is_finite(rect.h) {
+        return
+    }
+    let steps = if subdivisions == 0u64 { 1u64 } else { subdivisions }
+    let stack: [Pt; 512] = [Pt.zero(); 512]
+    let count: u64 = 0u64
+    let spill = Vec.new<Pt>()
+    let spilled = false
+
+    for i in 0u64..cubics.len {
+        let c = cubics[i]
+        let segs = if cubic_is_flat(c) { 1u64 } else { steps }
+        let inv = 1.0 / segs.to_f32()
+        for s in 0u64..segs {
+            let pt = map_to_rect(c.eval(s.to_f32() * inv), rect)
+            push_ring_pt(pt, mut stack, mut count, mut spill, mut spilled)
+        }
+    }
+
+    finish_ring_with(stack, count, mut spill, spilled, map_to_rect(center, rect), color, emit_tri)
+}
+
+/// Tessellates `p` (assumed normalized in `[0, 1] x [0, 1]`) mapped into `rect`, appending
+/// `ui.engine.TriInst` triangles to `out`.
+///
+/// Allocates zero heap memory on warm frames when `out` has sufficient capacity and `p` samples
+/// to `<= 512` perimeter vertices (all M3E shapes at `DEFAULT_SUBDIVISIONS`).
+pub fn RoundedPolygon.tessellate_into(
+    p: RoundedPolygon,
+    rect: ui.Rect,
+    color: ui.Color,
+    subdivisions: u64,
+    mut out: Vec<ui.engine.TriInst>,
+) {
+    tessellate_cubics_with(p.cubics.view_of(), p.center, rect, color, subdivisions, |tri| {
+        out.push(tri)
+    })
+}
+
+/// Emits a filled `RoundedPolygon` directly into `v.decl.tris` (zero warm-frame heap allocations).
+pub fn RoundedPolygon.emit<Msg>(
+    p: RoundedPolygon,
+    mut v: ui.View<Msg>,
+    rect: ui.Rect,
+    color: ui.Color,
+) {
+    tessellate_cubics_with(p.cubics.view_of(), p.center, rect, color, DEFAULT_SUBDIVISIONS, |tri| {
+        v.tri(tri)
+    })
+}
+
+/// Strokes the cubic outline of `p` mapped into `rect` onto a `ui.canvas.Ctx` (zero heap allocations).
+pub fn RoundedPolygon.stroke(
+    p: RoundedPolygon,
+    mut c: ui.canvas.Ctx,
+    rect: ui.Rect,
+    st: ui.canvas.StrokeStyle,
+) {
+    if !(rect.w > 0.0 && rect.h > 0.0) { return }
+    for i in 0u64..p.cubics.len() {
+        let cb = p.cubics[i]
+        if cubic_is_degenerate(cb) { continue }
+        let p0 = map_to_rect(cb.p0, rect).to_canvas()
+        let c0 = map_to_rect(cb.c0, rect).to_canvas()
+        let c1 = map_to_rect(cb.c1, rect).to_canvas()
+        let p1 = map_to_rect(cb.p1, rect).to_canvas()
+        c.cubic_bezier(p0, c0, c1, p1, st)
+    }
+}
+
+priv fn tessellate_morph_with(
+    m: Morph,
+    t: f32,
+    rect: ui.Rect,
+    color: ui.Color,
+    subdivisions: u64,
+    emit_tri: |ui.engine.TriInst| -> (),
+) {
+    let n = m.pairs.len()
+    if n == 0u64 || !(rect.w > 0.0 && rect.h > 0.0) { return }
+    if !std.f32.is_finite(rect.x) || !std.f32.is_finite(rect.y)
+        || !std.f32.is_finite(rect.w) || !std.f32.is_finite(rect.h) {
+        return
+    }
+    let steps = if subdivisions == 0u64 { 1u64 } else { subdivisions }
+    let stack: [Pt; 512] = [Pt.zero(); 512]
+    let count: u64 = 0u64
+    let spill = Vec.new<Pt>()
+    let spilled = false
+
+    for i in 0u64..n {
+        let c = m.cubic_at(i, t)
+        let segs = if cubic_is_flat(c) { 1u64 } else { steps }
+        let inv = 1.0 / segs.to_f32()
+        for s in 0u64..segs {
+            let pt = map_to_rect(c.eval(s.to_f32() * inv), rect)
+            push_ring_pt(pt, mut stack, mut count, mut spill, mut spilled)
+        }
+    }
+
+    finish_ring_with(stack, count, mut spill, spilled, map_to_rect(m.center_at(t), rect), color, emit_tri)
+}
+
+/// Tessellates `m` at morph progress `t` mapped into `rect`, appending `ui.engine.TriInst` triangles to `out`.
+///
+/// Zero heap allocations on warm frames when `out` has capacity and the sampled ring has `<= 512` vertices.
+pub fn Morph.tessellate_into(
+    m: Morph,
+    t: f32,
+    rect: ui.Rect,
+    color: ui.Color,
+    subdivisions: u64,
+    mut out: Vec<ui.engine.TriInst>,
+) {
+    tessellate_morph_with(m, t, rect, color, subdivisions, |tri| { out.push(tri) })
+}
+
+/// Emits a filled morphed polygon directly into `v.decl.tris` (zero warm-frame heap allocations).
+pub fn Morph.emit<Msg>(
+    m: Morph,
+    mut v: ui.View<Msg>,
+    t: f32,
+    rect: ui.Rect,
+    color: ui.Color,
+) {
+    tessellate_morph_with(m, t, rect, color, DEFAULT_SUBDIVISIONS, |tri| { v.tri(tri) })
+}
+
+/// Strokes the cubic outline of `m` at progress `t` mapped into `rect` onto a `ui.canvas.Ctx`.
+pub fn Morph.stroke(
+    m: Morph,
+    mut c: ui.canvas.Ctx,
+    t: f32,
+    rect: ui.Rect,
+    st: ui.canvas.StrokeStyle,
+) {
+    if !(rect.w > 0.0 && rect.h > 0.0) { return }
+    for i in 0u64..m.pairs.len() {
+        let cb = m.cubic_at(i, t)
+        if cubic_is_degenerate(cb) { continue }
+        let p0 = map_to_rect(cb.p0, rect).to_canvas()
+        let c0 = map_to_rect(cb.c0, rect).to_canvas()
+        let c1 = map_to_rect(cb.c1, rect).to_canvas()
+        let p1 = map_to_rect(cb.p1, rect).to_canvas()
+        c.cubic_bezier(p0, c0, c1, p1, st)
+    }
+}

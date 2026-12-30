@@ -1,0 +1,445 @@
+namespace material.shape
+
+priv fn approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.is_finite(a) && std.f32.is_finite(b) && std.f32.abs(a - b) <= eps
+}
+
+priv fn approx_pt(a: Pt, b: Pt, eps: f32) -> bool {
+    approx(a.x, b.x, eps) && approx(a.y, b.y, eps)
+}
+
+priv fn tri_signed_area_sum(tris: [ui.engine.TriInst]) -> f32 {
+    let total: f32 = 0.0
+    for i in 0u64..tris.len {
+        let a = std.simd.f32x2.to_array(tris[i].a)
+        let b = std.simd.f32x2.to_array(tris[i].b)
+        let c = std.simd.f32x2.to_array(tris[i].c)
+        let ax = a[0u64]
+        let ay = a[1u64]
+        let bx = b[0u64]
+        let by = b[1u64]
+        let cx = c[0u64]
+        let cy = c[1u64]
+        total += ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) * 0.5
+    }
+    total
+}
+
+priv fn assert_closed_and_finite(cubics: [Cubic]) needs { std.test.Asserts } {
+    assert cubics.len > 0u64
+    for i in 0u64..cubics.len {
+        let cur = cubics[i]
+        let next = cubics[(i + 1u64) % cubics.len]
+        assert cur.is_finite()
+        assert approx_pt(cur.p1, next.p0, 1.0e-3)
+    }
+}
+
+priv fn assert_tris_finite_in_rect(tris: [ui.engine.TriInst], rect: ui.Rect, margin: f32) needs { std.test.Asserts } {
+    assert tris.len > 0u64
+    let x0 = rect.x - margin
+    let y0 = rect.y - margin
+    let x1 = rect.x + rect.w + margin
+    let y1 = rect.y + rect.h + margin
+    for i in 0u64..tris.len {
+        let a = std.simd.f32x2.to_array(tris[i].a)
+        let b = std.simd.f32x2.to_array(tris[i].b)
+        let c = std.simd.f32x2.to_array(tris[i].c)
+        assert std.f32.is_finite(a[0u64]) && std.f32.is_finite(a[1u64])
+        assert std.f32.is_finite(b[0u64]) && std.f32.is_finite(b[1u64])
+        assert std.f32.is_finite(c[0u64]) && std.f32.is_finite(c[1u64])
+        assert a[0u64] >= x0 && a[0u64] <= x1 && a[1u64] >= y0 && a[1u64] <= y1
+        assert b[0u64] >= x0 && b[0u64] <= x1 && b[1u64] >= y0 && b[1u64] <= y1
+        assert c[0u64] >= x0 && c[0u64] <= x1 && c[1u64] >= y0 && c[1u64] <= y1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. M3E Shape Scale & Corner Radius Resolution Tests
+// ---------------------------------------------------------------------------
+
+test "M3E 10-level shape scale tokens match spec values and ShapeToken lookup" {
+    let s = Shapes.baseline()
+    assert s.none == Shape.none()
+    assert s.extra_small == Shape.rounded(4.0)
+    assert s.small == Shape.rounded(8.0)
+    assert s.medium == Shape.rounded(12.0)
+    assert s.large == Shape.rounded(16.0)
+    assert s.large_increased == Shape.rounded(20.0)
+    assert s.extra_large == Shape.rounded(28.0)
+    assert s.extra_large_increased == Shape.rounded(32.0)
+    assert s.extra_extra_large == Shape.rounded(48.0)
+    assert s.full == Shape.full()
+
+    assert s.get(.None) == s.none
+    assert s.get(.ExtraSmall) == s.extra_small
+    assert s.get(.Small) == s.small
+    assert s.get(.Medium) == s.medium
+    assert s.get(.Large) == s.large
+    assert s.get(.LargeIncreased) == s.large_increased
+    assert s.get(.ExtraLarge) == s.extra_large
+    assert s.get(.ExtraLargeIncreased) == s.extra_large_increased
+    assert s.get(.ExtraExtraLarge) == s.extra_extra_large
+    assert s.get(.Full) == s.full
+
+    // Resolve on a 200x120 container where no radii clamp.
+    assert approx(s.extra_small.resolve(200.0, 120.0).tl, 4.0, 1.0e-5)
+    assert approx(s.large_increased.resolve(200.0, 120.0).tl, 20.0, 1.0e-5)
+    assert approx(s.extra_large_increased.resolve(200.0, 120.0).tl, 32.0, 1.0e-5)
+    assert approx(s.extra_extra_large.resolve(200.0, 120.0).tl, 48.0, 1.0e-5)
+    assert approx(s.full.resolve(200.0, 120.0).tl, 60.0, 1.0e-5)
+}
+
+test "CornerSize and Shape.resolve clamp negative, NaN, and oversized radii proportionally" {
+    let nan = std.f32.NAN
+    assert CornerSize.pt(-5.0).resolve(100.0, 40.0) == 0.0
+    assert CornerSize.pt(nan).resolve(100.0, 40.0) == 0.0
+    assert CornerSize.percent(80.0).resolve(100.0, 40.0) == 20.0
+    assert CornerSize.percent(25.0).resolve(100.0, 40.0) == 10.0
+    assert CornerSize.full().resolve(100.0, 0.0) == 0.0
+
+    // Asymmetric top(28) on 320x30 preserves full 28pt top corners (not crushed to 15pt).
+    let top28 = Shape.top(28.0).resolve(320.0, 30.0)
+    assert approx(top28.tl, 28.0, 1.0e-5) && approx(top28.tr, 28.0, 1.0e-5)
+    assert top28.br == 0.0 && top28.bl == 0.0
+
+    // Asymmetric top(48) on 40x30 scales proportionally by k = 40 / (48 + 48) -> 20pt per CSS/Compose.
+    let top48 = Shape.top(48.0).resolve(40.0, 30.0)
+    assert approx(top48.tl, 20.0, 1.0e-5) && approx(top48.tr, 20.0, 1.0e-5)
+    assert top48.br == 0.0 && top48.bl == 0.0
+
+    // Uniform oversized rounding still scales to min(w, h) * 0.5.
+    let all48 = Shape.rounded(48.0).resolve(100.0, 40.0)
+    assert approx(all48.tl, 20.0, 1.0e-5) && approx(all48.br, 20.0, 1.0e-5)
+
+    // Style application maps Sharp, Capsule, uniform Rounded, and per-corner radii cleanly.
+    let base = ui.Style.plain()
+    let st_none = Shape.none().apply(base)
+    assert st_none.corners == ui.CornerShape.Sharp && st_none.radii is .None
+
+    let st_full = Shape.full().apply(base)
+    assert st_full.corners == ui.CornerShape.Capsule && st_full.radii is .None
+
+    let st_med = Shape.rounded(12.0).apply(base)
+    assert st_med.corners == ui.CornerShape.Rounded && approx(st_med.radius, 12.0, 1.0e-5) && st_med.radii is .None
+
+    let st_top = Shape.top(16.0).apply(base)
+    assert st_top.corners == ui.CornerShape.Rounded
+    let .Some(r_top) = st_top.radii else { assert false; return }
+    assert approx(r_top.tl, 16.0, 1.0e-5) && approx(r_top.tr, 16.0, 1.0e-5)
+    assert r_top.br == 0.0 && r_top.bl == 0.0
+}
+
+test "Shape.morph and lerp_radii interpolate M3E button press morphs with overshoot and zero allocs" {
+    let s = Shapes.baseline()
+    // Standard 40pt M3E pill button pressing to Small (8pt) square shape.
+    let r0 = Shape.morph(s.full, s.small, 120.0, 40.0, 0.0)
+    let r5 = Shape.morph(s.full, s.small, 120.0, 40.0, 0.5)
+    let r1 = Shape.morph(s.full, s.small, 120.0, 40.0, 1.0)
+    assert approx(r0.tl, 20.0, 1.0e-4) && approx(r0.br, 20.0, 1.0e-4)
+    assert approx(r5.tl, 14.0, 1.0e-4) && approx(r5.tr, 14.0, 1.0e-4)
+    assert approx(r1.tl, 8.0, 1.0e-4) && approx(r1.bl, 8.0, 1.0e-4)
+
+    // Expressive spatial spring overshoot past 1.0 moves slightly past 8pt (20 - 12*1.15 = 6.2pt)
+    // and clamps safely at 0.0 when overshooting past zero.
+    let r_over = Shape.morph(s.full, s.small, 120.0, 40.0, 1.15)
+    assert approx(r_over.tl, 6.2, 1.0e-3)
+    let r_floor = Shape.morph(s.small, s.none, 120.0, 40.0, 1.25)
+    assert r_floor.tl == 0.0 && r_floor.br == 0.0
+    // NaN progress falls back cleanly to `from`.
+    let r_nan = Shape.morph(s.full, s.small, 120.0, 40.0, std.f32.NAN)
+    assert approx(r_nan.tl, 20.0, 1.0e-4)
+
+    // Zero heap allocations on apply_morph hot path.
+    let a0 = std.perf.heap_allocs()
+    let st = Shape.apply_morph(s.full, s.small, 120.0, 40.0, 0.4, ui.Style.plain())
+    assert std.perf.heap_allocs() == a0
+    assert st.corners == ui.CornerShape.Rounded && approx(st.radius, 15.2, 1.0e-3)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Cubic & RoundedPolygon Geometry Tests
+// ---------------------------------------------------------------------------
+
+test "Cubic circular_arc and split are mathematically accurate" {
+    let arc = Cubic.circular_arc(Pt.zero(), Pt.new(1.0, 0.0), Pt.new(0.0, 1.0))
+    let mid = arc.eval(0.5)
+    let inv_sqrt2 = 0.70710678
+    assert approx(mid.x, inv_sqrt2, 5.0e-4) && approx(mid.y, inv_sqrt2, 5.0e-4)
+
+    // CW quarter arc also matches exact midpoint.
+    let arc_cw = Cubic.circular_arc(Pt.zero(), Pt.new(0.0, 1.0), Pt.new(1.0, 0.0))
+    let mid_cw = arc_cw.eval(0.5)
+    assert approx(mid_cw.x, inv_sqrt2, 5.0e-4) && approx(mid_cw.y, inv_sqrt2, 5.0e-4)
+
+    // De Casteljau split reproduces the original curve everywhere.
+    let (left, right) = arc.split(0.35)
+    assert approx_pt(left.p1, right.p0, 1.0e-6)
+    assert approx_pt(left.eval(0.5), arc.eval(0.175), 1.0e-5)
+    assert approx_pt(right.eval(0.5), arc.eval(0.675), 1.0e-5)
+}
+
+test "RoundedPolygon handles winding normalization, smoothing, cut limiting, and degenerate inputs" {
+    // Degenerate < 3 vertices returns empty polygon cleanly without NaN.
+    let empty_v: [Pt; 2] = [Pt.new(0.0, 0.0), Pt.new(1.0, 0.0)]
+    let deg = RoundedPolygon.from_vertices(empty_v, CornerRounding.new(0.2, 0.5))
+    assert deg.cubics.len() == 0u64 && !deg.is_finite()
+    assert deg.bounds() == ui.Rect.zero()
+
+    // Reversed (negative area) square normalizes to the same positive-area closed loop with smoothing.
+    let rev_sq: [Pt; 4] = [
+        Pt.new(0.0, 0.0),
+        Pt.new(0.0, 1.0),
+        Pt.new(1.0, 1.0),
+        Pt.new(1.0, 0.0),
+    ]
+    let poly = RoundedPolygon.from_vertices(rev_sq, CornerRounding.new(0.25, 0.8))
+    assert poly.is_finite()
+    assert_closed_and_finite(poly.cubics.view_of())
+    let b = poly.bounds()
+    assert approx(b.x, 0.0, 1.0e-3) && approx(b.y, 0.0, 1.0e-3)
+    assert approx(b.w, 1.0, 1.0e-3) && approx(b.h, 1.0, 1.0e-3)
+
+    // Extreme radius exceeding side length limits cuts cleanly without self-intersection or NaN.
+    let huge = RoundedPolygon.from_vertices(rev_sq, CornerRounding.new(100.0, 1.0))
+    assert huge.is_finite()
+    assert_closed_and_finite(huge.cubics.view_of())
+}
+
+// ---------------------------------------------------------------------------
+// 3. All 13 Curated M3E Material Shapes Verification
+// ---------------------------------------------------------------------------
+
+test "all 13 M3E MaterialShapes presets are finite, closed, normalized to [0,1]^2, and tessellate cleanly" {
+    let rect = ui.Rect.new(10.0, 20.0, 100.0, 100.0)
+    let ink = ui.Color.from_rgb(0x6750a4u32, 1.0)
+    let tris = Vec.with_capacity<ui.engine.TriInst>(256u64)
+
+    for i in 0u64..PRESETS.len {
+        let preset = PRESETS[i]
+        assert preset.name().len() > 0u64
+        let poly = preset.polygon()
+        assert poly.is_finite()
+        assert_closed_and_finite(poly.cubics.view_of())
+
+        // Tightly normalized inside [0, 1] x [0, 1] with largest dimension == 1.0.
+        let b = poly.bounds()
+        assert b.x >= -1.0e-3 && b.y >= -1.0e-3
+        assert b.x + b.w <= 1.001 && b.y + b.h <= 1.001
+        assert approx(std.f32.max(b.w, b.h), 1.0, 2.0e-3)
+
+        // Tessellation yields positive area triangles inside `rect` with sharp interior spokes.
+        tris.clear()
+        poly.tessellate_into(rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+        assert_tris_finite_in_rect(tris.view_of(), rect, 0.5)
+        let area = tri_signed_area_sum(tris.view_of())
+        assert area > 2000.0 && area <= 10050.0
+        let first_flags = std.simd.u32x4.to_array(tris[0u64].meta)[1u64]
+        assert (first_flags & (ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)) == (ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+    }
+
+    // Spot-check geometric area ratios of iconic shapes:
+    // Circle area inside 100x100 ~= pi * 50^2 ~= 7854.
+    tris.clear()
+    circle().tessellate_into(rect, ink, 8u64, mut tris)
+    assert approx(tri_signed_area_sum(tris.view_of()), 7853.98, 80.0)
+
+    // Oval (1.0 x 0.64) area ~= 7854 * 0.64 ~= 5026.
+    tris.clear()
+    oval().tessellate_into(rect, ink, 8u64, mut tris)
+    assert approx(tri_signed_area_sum(tris.view_of()), 5026.5, 80.0)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Morph Endpoints, Closure, LoadingIndicator Cycle & Zero-Alloc Warm Tessellation
+// ---------------------------------------------------------------------------
+
+test "Morph matches start at t=0, end at t=1, stays closed and NaN-free across mismatched vertex counts" {
+    // Full 7-shape M3E LoadingIndicator morph cycle + Circle/Arch/Clover4 cross-morphs.
+    let seq: [Preset; 10] = [
+        Preset.SoftBurst,
+        Preset.Cookie9,
+        Preset.Pentagon,
+        Preset.Pill,
+        Preset.Sunny,
+        Preset.Cookie4,
+        Preset.Oval,
+        Preset.Circle,
+        Preset.Arch,
+        Preset.Clover4,
+    ]
+    let rect = ui.Rect.new(0.0, 0.0, 80.0, 80.0)
+    let ink = ui.Color.from_rgb(0xd0bcffu32, 1.0)
+    let tris = Vec.with_capacity<ui.engine.TriInst>(512u64)
+
+    for i in 0u64..seq.len {
+        let a = seq[i].polygon()
+        let b = seq[(i + 1u64) % seq.len].polygon()
+        let m = Morph.new(a, b)
+        assert m.is_finite()
+
+        // Exact bounds parity at endpoints t=0 and t=1.
+        let ba = a.bounds()
+        let bb = b.bounds()
+        let m0 = m.bounds_at(0.0)
+        let m1 = m.bounds_at(1.0)
+        assert approx(m0.x, ba.x, 3.0e-3) && approx(m0.y, ba.y, 3.0e-3)
+        assert approx(m0.w, ba.w, 3.0e-3) && approx(m0.h, ba.h, 3.0e-3)
+        assert approx(m1.x, bb.x, 3.0e-3) && approx(m1.y, bb.y, 3.0e-3)
+        assert approx(m1.w, bb.w, 3.0e-3) && approx(m1.h, bb.h, 3.0e-3)
+
+        // Closure & tessellation at intermediate steps + slight spring overshoot.
+        let ts: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0]
+        for ti in 0u64..ts.len {
+            let poly_t = m.to_polygon(ts[ti])
+            assert_closed_and_finite(poly_t.cubics.view_of())
+            tris.clear()
+            m.tessellate_into(ts[ti], rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+            assert_tris_finite_in_rect(tris.view_of(), rect, 1.0)
+            assert tri_signed_area_sum(tris.view_of()) > 1000.0
+        }
+        // Slight spring overshoot stays finite and closed.
+        let over = m.to_polygon(1.08)
+        assert_closed_and_finite(over.cubics.view_of())
+    }
+
+    // Tiny trailing segment within 1e-4 of progress 1.0 must never be dropped.
+    let tiny_tail_v: [Pt; 5] = [
+        Pt.new(0.0, 0.0),
+        Pt.new(1.0, 0.0),
+        Pt.new(1.0, 1.0),
+        Pt.new(0.0, 1.0),
+        Pt.new(0.0, 0.0002),
+    ]
+    let tiny_tail = RoundedPolygon.from_vertices(tiny_tail_v, CornerRounding.unrounded()).normalized()
+    let m_tail = Morph.new(tiny_tail, square())
+    assert m_tail.is_finite()
+    assert_closed_and_finite(m_tail.to_polygon(0.0).cubics.view_of())
+    assert_closed_and_finite(m_tail.to_polygon(0.5).cubics.view_of())
+    assert_closed_and_finite(m_tail.to_polygon(1.0).cubics.view_of())
+    let m_tail_rev = Morph.new(square(), tiny_tail)
+    assert m_tail_rev.is_finite()
+    assert_closed_and_finite(m_tail_rev.to_polygon(0.0).cubics.view_of())
+    assert_closed_and_finite(m_tail_rev.to_polygon(1.0).cubics.view_of())
+}
+
+test "Morph.tessellate_into allocates zero heap memory on warm frames" {
+    let m = Morph.new(circle(), soft_burst())
+    let rect = ui.Rect.new(0.0, 0.0, 120.0, 120.0)
+    let ink = ui.Color.from_rgb(0x6750a4u32, 1.0)
+    let tris = Vec.with_capacity<ui.engine.TriInst>(512u64)
+
+    // Warm pass.
+    m.tessellate_into(0.5, rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+    assert tris.len() > 0u64
+
+    // Steady-state animated morph ticks allocate 0 heap blocks.
+    let a0 = std.perf.heap_allocs()
+    for step in 0u64..20u64 {
+        tris.clear()
+        m.tessellate_into(step.to_f32() / 19.0, rect, ink, DEFAULT_SUBDIVISIONS, mut tris)
+        assert tris.len() > 0u64
+    }
+    assert std.perf.heap_allocs() == a0
+}
+
+test "ear-clipping fallback triangulates non-star-shaped concave polygons with exact area" {
+    // Non-star-shaped C-bracket (centroid lies outside the solid interior in the notch).
+    // Outer 1.0 x 1.0 minus notch [0.3, 1.0] x [0.25, 0.75] -> area = 1.0 - 0.7*0.5 = 0.65.
+    let verts: [Pt; 8] = [
+        Pt.new(0.0, 0.0),
+        Pt.new(1.0, 0.0),
+        Pt.new(1.0, 0.25),
+        Pt.new(0.3, 0.25),
+        Pt.new(0.3, 0.75),
+        Pt.new(1.0, 0.75),
+        Pt.new(1.0, 1.0),
+        Pt.new(0.0, 1.0),
+    ]
+    let poly = RoundedPolygon.from_vertices(verts, CornerRounding.unrounded())
+    let rect = ui.Rect.new(0.0, 0.0, 100.0, 100.0)
+    let ink = ui.Color.from_rgb(0x6750a4u32, 1.0)
+    let tris = Vec.with_capacity<ui.engine.TriInst>(64u64)
+    poly.tessellate_into(rect, ink, 1u64, mut tris)
+    assert tris.len() == 6u64
+    assert approx(tri_signed_area_sum(tris.view_of()), 6500.0, 5.0)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Headless `ui.FakeShell` Triangle & Canvas Stroke Integration Test
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Copy)
+priv enum ShapeTestMsg { Noop }
+
+priv struct ShapeTestApp {
+    progress: f32
+    morph: Morph
+}
+
+priv fn shape_test_draw(app: ShapeTestApp, mut v: ui.View<ShapeTestMsg>) {
+    let shapes = Shapes.baseline()
+    let fill = ui.Color.from_rgb(0x6750a4u32, 1.0)
+    let outline = ui.Color.from_rgb(0xd0bcffu32, 1.0)
+
+    let root_st = v.style(ui.Style { pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { gap: 12.0, style: root_st }, |mut v| {
+        // 1. Box styled via M3E Shape.apply_morph.
+        let card_st = v.style(Shape.apply_morph(
+            shapes.full,
+            shapes.medium,
+            160.0,
+            48.0,
+            app.progress,
+            ui.Style.with_bg(ui.Style.plain(), fill),
+        ))
+        v.col("card", ui.Box { w: .Fixed(160.0), h: .Fixed(48.0), style: card_st }, |mut _v| {})
+
+        // 2. Expressive morphed polygon emitted via View.tris inside a fixed container.
+        v.col("poly", ui.Box { w: .Fixed(96.0), h: .Fixed(96.0) }, |mut v| {
+            app.morph.emit(mut v, app.progress, ui.Rect.new(0.0, 0.0, 96.0, 96.0), fill)
+        })
+
+        // 3. Stroked expressive polygon outline via ui.canvas.Ctx.
+        v.canvas("stroke", ui.Size.new(96.0, 96.0), |mut c, _| {
+            let st = ui.canvas.StrokeStyle { ink: outline, width: 2.0 }
+            app.morph.stroke(mut c, app.progress, ui.Rect.new(4.0, 4.0, 88.0, 88.0), st)
+        })
+    })
+}
+
+test "headless FakeShell emits morphed Shape quads, View.tris triangles, and canvas strokes" {
+    let app = ShapeTestApp {
+        progress: 0.5
+        morph: Morph.new(cookie7(), sunny())
+    }
+    let w = ui.Scene.open<ShapeTestMsg>(64u64, 320.0, 320.0)
+    w.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let kind = w.step_with(app, mut shell, ui.OutlineText {}, shape_test_draw)
+    assert kind is ui.engine.FrameKind.Rebuild { cause: _ }
+    assert shell.presented == 1u64
+    assert w.slab.shown.tris.len() > 20u64
+
+    let fb = ui.engine.FrameBuffers.new()
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb)
+    assert fb.quads.len() >= 1u64
+    assert fb.tris.len() == w.slab.shown.tris.len()
+    assert fb.strokes.len() > 0u64 && shell.strokes > 0u64 && shell.quads >= 1u64
+
+    // Every GPU triangle lies inside the `poly` box at x=16, y=16+48+12=76, size 96x96.
+    assert_tris_finite_in_rect(fb.tris.view_of(), ui.Rect.new(16.0, 76.0, 96.0, 96.0), 1.0)
+    assert tri_signed_area_sum(fb.tris.view_of()) > 3000.0
+
+    // Warm animated rebuild frames through Morph.emit allocate zero heap memory.
+    app.progress = 0.6
+    w.pending = .Rebuild(.Msg)
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, shape_test_draw)
+    let a0 = std.perf.heap_allocs()
+    for step in 0u64..10u64 {
+        app.progress = step.to_f32() * 0.1
+        w.pending = .Rebuild(.Msg)
+        let _ = w.step_with(app, mut shell, ui.OutlineText {}, shape_test_draw)
+    }
+    assert std.perf.heap_allocs() == a0
+}

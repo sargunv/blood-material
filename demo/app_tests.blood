@@ -1,23 +1,63 @@
 namespace material.demo
 
-test "demo increments, resets, and toggles theme headlessly" {
-    let s = Model {}
-    let w = ui.Scene.open<Msg>(128, 640.0, 480.0)
+test "demo toggles theme, dynamic color, motion, buttons, and shape morphs headlessly" {
+    let s = Model.new()
+    let w = ui.Scene.open<Msg>(512, 1260.0, 860.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 
-    let inc = ui.key("root").child("card").child("actions").child("inc")
-    let reset = ui.key("root").child("card").child("actions").child("reset")
-    let toggle = ui.key("root").child("card").child("dark-mode").child("action")
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 1260.0, 860.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+    assert w.slab.v.decl.tris.len() > 0u64
 
-    w.input_with(mut s, .Activate { id: inc }, draw, on)
-    w.input_with(mut s, .Activate { id: inc }, draw, on)
-    assert s.count == 2
+    let content = ui.key("root").child("content")
+    let top_row = content.child("top_row")
+    let controls = top_row.child("controls")
+    let theme_row = controls.child("theme_row")
+    let variant_row = controls.child("variant_row")
+    let seed_row = controls.child("seed_row")
+    let buttons_card = content.child("buttons_card")
+    let btn_top_grid = buttons_card.child("btn_top_grid")
+    let shapes_card = top_row.child("shapes_card")
 
-    w.input_with(mut s, .Activate { id: reset }, draw, on)
-    assert s.count == 0
+    // Toggle brightness dark -> light and check ColorScheme updates.
+    assert s.brightness is .Dark
+    w.input_with(mut s, .Activate { id: theme_row.child("dark_toggle") }, draw, on)
+    assert s.brightness is .Light && !s.scheme.is_dark()
 
-    assert s.dark
-    w.input_with(mut s, .Activate { id: toggle }, draw, on)
-    assert !s.dark
+    // Toggle motion Expressive -> Standard.
+    assert s.expressive_motion
+    w.input_with(mut s, .Activate { id: theme_row.child("motion_toggle") }, draw, on)
+    assert !s.expressive_motion
+
+    // Switch seed color & variant.
+    let prev_primary = s.scheme.primary
+    w.input_with(mut s, .Activate { id: seed_row.child("seed_2") }, draw, on)
+    w.input_with(mut s, .Activate { id: variant_row.child("var_tonal") }, draw, on)
+    assert s.seed_index == 2u64 && s.variant is .TonalSpot
+    assert s.scheme.primary != prev_primary
+
+    // Activate button variants and toggle demo buttons.
+    w.input_with(mut s, .Activate { id: btn_top_grid.child("variants_sec").child("variants_row").child("btn_filled") }, draw, on)
+    assert s.tap_count == 1u64 && s.last_action == 1u64
+    let tg0_before = s.toggles[0]
+    w.input_with(mut s, .Activate { id: btn_top_grid.child("toggles_sec").child("toggles_row").child("tg_filled") }, draw, on)
+    assert s.toggles[0] == !tg0_before
+
+    // Morph shape to Clover 4 (index 2).
+    w.input_with(mut s, .Activate { id: shapes_card.child("shapes_body").child("preset_controls").child("presets_grid").child("sh_2") }, draw, on)
+    assert s.morph_forward && s.shape_b == 2u64
+
+    // Light-mode layout lint check after state changes.
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let light_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 1260.0, 860.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert light_findings.len() == 0
 }

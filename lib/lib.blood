@@ -1,51 +1,54 @@
 /// Material 3 Expressive design system for Blood (`pkg/ui`).
+///
+/// Wires `material.color`, `material.motion`, and `material.shape` together through
+/// the ambient `material.Theme` service (`provide { material.Theme.BaselineDark } { ... }`).
 namespace material
 
-/// Baseline Material 3 color roles (stub; full HCT / dynamic schemes tracked in ROADMAP.md).
-@derive(Eq)
-pub struct ColorScheme {
-    pub primary: ui.Color
-    pub on_primary: ui.Color
-    pub surface: ui.Color
-    pub surface_container: ui.Color
-    pub on_surface: ui.Color
-    pub on_surface_variant: ui.Color
-    pub outline_variant: ui.Color
+/// Ambient Material 3 Expressive theme service providing color roles, motion physics,
+/// and the 10-level shape scale to all `material` components.
+pub service Theme default Theme.BaselineDark {
+    fn colors() -> material.color.ColorScheme
+    fn motion() -> material.motion.MotionScheme
+    fn shapes() -> material.shape.Shapes
 }
 
-pub fn ColorScheme.dark() -> ColorScheme {
-    ColorScheme {
-        primary: ui.Color.from_rgb(0xd0bcffu32, 1.0)
-        on_primary: ui.Color.from_rgb(0x381e72u32, 1.0)
-        surface: ui.Color.from_rgb(0x141218u32, 1.0)
-        surface_container: ui.Color.from_rgb(0x211f26u32, 1.0)
-        on_surface: ui.Color.from_rgb(0xe6e0e9u32, 1.0)
-        on_surface_variant: ui.Color.from_rgb(0xcac4d0u32, 1.0)
-        outline_variant: ui.Color.from_rgb(0x49454fu32, 1.0)
-    }
+/// Official Material 3 baseline dark theme with Expressive motion and baseline shapes.
+pub layer Theme.BaselineDark: Theme {
+    fn colors() -> material.color.ColorScheme { material.color.ColorScheme.baseline_dark() }
+    fn motion() -> material.motion.MotionScheme { material.motion.MotionScheme.expressive() }
+    fn shapes() -> material.shape.Shapes { material.shape.Shapes.baseline() }
 }
 
-pub fn ColorScheme.light() -> ColorScheme {
-    ColorScheme {
-        primary: ui.Color.from_rgb(0x6750a4u32, 1.0)
-        on_primary: ui.Color.from_rgb(0xffffffu32, 1.0)
-        surface: ui.Color.from_rgb(0xfef7ffu32, 1.0)
-        surface_container: ui.Color.from_rgb(0xf3edf7u32, 1.0)
-        on_surface: ui.Color.from_rgb(0x1d1b20u32, 1.0)
-        on_surface_variant: ui.Color.from_rgb(0x49454fu32, 1.0)
-        outline_variant: ui.Color.from_rgb(0xcac4d0u32, 1.0)
-    }
+/// Official Material 3 baseline light theme with Expressive motion and baseline shapes.
+pub layer Theme.BaselineLight: Theme {
+    fn colors() -> material.color.ColorScheme { material.color.ColorScheme.baseline_light() }
+    fn motion() -> material.motion.MotionScheme { material.motion.MotionScheme.expressive() }
+    fn shapes() -> material.shape.Shapes { material.shape.Shapes.baseline() }
 }
 
-/// Ambient Material theme service, wired via `provide { material.Theme.Dark } { ... }`.
-pub service Theme default Theme.Dark {
-    fn colors() -> ColorScheme
+/// Dynamic Material 3 theme derived once on layer entry from an `0xRRGGBB` sRGB seed,
+/// brightness polarity, dynamic variant, contrast level, and motion scheme.
+pub layer Theme.Dynamic(
+    seed: u32,
+    brightness: material.color.Brightness,
+    variant: material.color.DynamicVariant,
+    contrast: material.color.Contrast,
+    motion_scheme: material.motion.MotionScheme,
+): Theme {
+    let scheme: material.color.ColorScheme = material.color.ColorScheme.from_seed(seed, brightness, variant, contrast)
+    fn colors() -> material.color.ColorScheme { material.color.ColorScheme { ..scheme } }
+    fn motion() -> material.motion.MotionScheme { motion_scheme }
+    fn shapes() -> material.shape.Shapes { material.shape.Shapes.baseline() }
 }
 
-pub layer Theme.Dark: Theme {
-    fn colors() -> ColorScheme { ColorScheme.dark() }
-}
-
-pub layer Theme.Light: Theme {
-    fn colors() -> ColorScheme { ColorScheme.light() }
+/// Fully custom Material 3 theme wrapping precomputed colors, motion, and shapes
+/// (zero color-math cost per frame when callers cache `ColorScheme` in `Model`).
+pub layer Theme.Custom(
+    scheme: material.color.ColorScheme,
+    motion_scheme: material.motion.MotionScheme,
+    shape_scale: material.shape.Shapes,
+): Theme {
+    fn colors() -> material.color.ColorScheme { material.color.ColorScheme { ..scheme } }
+    fn motion() -> material.motion.MotionScheme { motion_scheme }
+    fn shapes() -> material.shape.Shapes { material.shape.Shapes { ..shape_scale } }
 }

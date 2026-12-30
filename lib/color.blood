@@ -1,0 +1,1614 @@
+/// Material 3 Expressive color system: pure-Blood CAM16, HCT, tonal palettes,
+/// WCAG/HCT contrast resolution, M3 baseline schemes, and dynamic color generation.
+namespace material.color
+
+// --- Standard sRGB / CIE XYZ / CAM16 constants (material-color-utilities D65) ---
+
+priv const CIE_E: f64 = 216.0 / 24389.0
+priv const CIE_KAPPA: f64 = 24389.0 / 27.0
+
+// Precomputed CAM16 default viewing conditions for sRGB D65 white point
+// [95.047, 100.0, 108.883], background L* = 50.0, adapting luminance
+// (200 / PI) * y_from_lstar(50) / 100, surround = 2.0 (average), discounting = false.
+priv const VC_C: f64 = 0.69
+priv const VC_NC: f64 = 1.0
+priv const VC_N: f64 = 0.18418651851244416
+priv const VC_Z: f64 = 1.909169568483652
+priv const VC_NBB: f64 = 1.0169191804458755
+priv const VC_NCB: f64 = 1.0169191804458755
+priv const VC_AW: f64 = 29.980997194447333
+priv const VC_FL: f64 = 0.38848145378003529
+priv const VC_FL_ROOT: f64 = 0.78948261793049368
+priv const VC_RGB_D_R: f64 = 1.02117770275752
+priv const VC_RGB_D_G: f64 = 0.98630772942801237
+priv const VC_RGB_D_B: f64 = 0.93396050828022992
+priv const VC_T_INNER: f64 = 1.1319226830134397
+
+// MCU contrast tolerance constants (accounts for 8-bit sRGB channel rounding).
+priv const CONTRAST_RATIO_EPSILON: f64 = 0.04
+priv const LUMINANCE_GAMUT_MAP_TOLERANCE: f64 = 0.4
+
+// M3 Baseline seed color (#6750A4).
+pub const BASELINE_SEED: u32 = 0x6750a4u32
+
+// --- Internal math helpers ---
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn sanitize_degrees(deg: f64) -> f64 {
+    if !std.f64.is_finite(deg) {
+        return 0.0
+    }
+    let r = std.f64.rem_euclid(deg, 360.0)
+    if !(r >= 0.0 && r < 360.0) { 0.0 } else { r }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if !(x > lo) { lo } else if x > hi { hi } else { x }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn clamp_nonneg_finite(x: f64) -> f64 {
+    if std.f64.is_finite(x) && x > 0.0 { x } else { 0.0 }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn linearized_u8(channel: u8) -> f64 {
+    let n = channel.to_f64() / 255.0
+    if n <= 0.040449936 {
+        (n / 12.92) * 100.0
+    } else {
+        std.f64.pow((n + 0.055) / 1.055, 2.4) * 100.0
+    }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn delinearized_u8(linear_100: f64) -> u8 {
+    let n = clamp_f64(linear_100, 0.0, 100.0) / 100.0
+    let s = if n <= 0.0031308 {
+        n * 12.92
+    } else {
+        1.055 * std.f64.pow(n, 1.0 / 2.4) - 0.055
+    }
+    let scaled = std.f64.round(s * 255.0)
+    if !(scaled > 0.0) {
+        0u8
+    } else if scaled >= 255.0 {
+        255u8
+    } else {
+        scaled.to_u8()
+    }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn pack_rgb(r: u8, g: u8, b: u8) -> u32 {
+    (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32()
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn lin_rgb_to_xyz(r: f64, g: f64, b: f64) -> [f64; 3] {
+    [
+        0.41233895 * r + 0.35762064 * g + 0.18051042 * b,
+        0.2126 * r + 0.7152 * g + 0.0722 * b,
+        0.01932141 * r + 0.11916382 * g + 0.95034478 * b,
+    ]
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn xyz_to_lin_rgb(x: f64, y: f64, z: f64) -> [f64; 3] {
+    [
+        3.2413774792388685 * x - 1.5376652402851851 * y - 0.49885366846268053 * z,
+        -0.9691452513005321 * x + 1.8758853451067872 * y + 0.04156585616912061 * z,
+        0.05562093689691305 * x - 0.20395524564742123 * y + 1.0571799111220335 * z,
+    ]
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn lab_f(t: f64) -> f64 {
+    if t > CIE_E {
+        std.f64.cbrt(t)
+    } else {
+        (CIE_KAPPA * t + 16.0) / 116.0
+    }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn lab_invf(ft: f64) -> f64 {
+    let ft3 = ft * ft * ft
+    if ft3 > CIE_E {
+        ft3
+    } else {
+        (116.0 * ft - 16.0) / CIE_KAPPA
+    }
+}
+
+// --- Public CIE L* / sRGB / WCAG contrast utilities ---
+
+/// Converts CIE L* (HCT tone in `0..=100`) to relative luminance `Y` in `0..=100`.
+@budget(max_heap_allocs: 0)
+pub fn y_from_lstar(lstar: f64) -> f64 {
+    100.0 * lab_invf((clamp_f64(lstar, 0.0, 100.0) + 16.0) / 116.0)
+}
+
+/// Converts relative luminance `Y` in `0..=100` to CIE L* (HCT tone in `0..=100`).
+@budget(max_heap_allocs: 0)
+pub fn lstar_from_y(y: f64) -> f64 {
+    116.0 * lab_f(clamp_f64(y, 0.0, 100.0) / 100.0) - 16.0
+}
+
+/// Returns the grayscale packed `0xRRGGBB` sRGB color with perceptual lightness `lstar`.
+@budget(max_heap_allocs: 0)
+pub fn rgb_from_lstar(lstar: f64) -> u32 {
+    let c = delinearized_u8(y_from_lstar(lstar))
+    pack_rgb(c, c, c)
+}
+
+/// Computes the CIE L* tone (`0..=100`) of a packed `0xRRGGBB` sRGB color.
+@budget(max_heap_allocs: 0)
+pub fn lstar_from_rgb(rgb: u32) -> f64 {
+    let r = linearized_u8(((rgb >> 16) & 255u32).to_u8())
+    let g = linearized_u8(((rgb >> 8) & 255u32).to_u8())
+    let b = linearized_u8((rgb & 255u32).to_u8())
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    lstar_from_y(y)
+}
+
+/// Converts a linear-sRGB `ui.Color` into a packed `0xRRGGBB` sRGB integer (ignoring alpha).
+@budget(max_heap_allocs: 0)
+pub fn ui_color_to_rgb(c: ui.Color) -> u32 {
+    let r = ui.linear_to_srgb_u8(c.r)
+    let g = ui.linear_to_srgb_u8(c.g)
+    let b = ui.linear_to_srgb_u8(c.b)
+    pack_rgb(r, g, b)
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn ratio_of_ys(y1: f64, y2: f64) -> f64 {
+    let lighter = if y1 >= y2 { y1 } else { y2 }
+    let darker = if y1 >= y2 { y2 } else { y1 }
+    (lighter + 5.0) / (darker + 5.0)
+}
+
+/// WCAG 2.1 contrast ratio between two HCT tones (`0..=100`), in `[1.0, 21.0]`.
+@budget(max_heap_allocs: 0)
+pub fn contrast_ratio_tones(tone_a: f64, tone_b: f64) -> f64 {
+    ratio_of_ys(y_from_lstar(tone_a), y_from_lstar(tone_b))
+}
+
+/// WCAG 2.1 contrast ratio between two `ui.Color` values, in `[1.0, 21.0]`.
+@budget(max_heap_allocs: 0)
+pub fn contrast_ratio(a: ui.Color, b: ui.Color) -> f64 {
+    color.contrast_ratio(
+        color.Rgb.new(a.r, a.g, a.b),
+        color.Rgb.new(b.r, b.g, b.b),
+    )
+}
+
+/// Returns a tone lighter than `tone` achieving at least `ratio` contrast, or `.None` if impossible.
+@budget(max_heap_allocs: 0)
+pub fn lighter_tone(tone: f64, ratio: f64) -> Option<f64> {
+    if !(tone >= 0.0 && tone <= 100.0) || !(ratio >= 1.0 && ratio <= 21.0) {
+        return .None
+    }
+    let dark_y = y_from_lstar(tone)
+    let light_y = ratio * (dark_y + 5.0) - 5.0
+    if !(light_y >= 0.0 && light_y <= 100.0) {
+        return .None
+    }
+    let real_contrast = ratio_of_ys(light_y, dark_y)
+    let delta = std.f64.abs(real_contrast - ratio)
+    if real_contrast < ratio && delta > CONTRAST_RATIO_EPSILON {
+        return .None
+    }
+    let value = lstar_from_y(light_y) + LUMINANCE_GAMUT_MAP_TOLERANCE
+    if !(value >= 0.0 && value <= 100.0) {
+        return .None
+    }
+    .Some(value)
+}
+
+/// Returns a tone darker than `tone` achieving at least `ratio` contrast, or `.None` if impossible.
+@budget(max_heap_allocs: 0)
+pub fn darker_tone(tone: f64, ratio: f64) -> Option<f64> {
+    if !(tone >= 0.0 && tone <= 100.0) || !(ratio >= 1.0 && ratio <= 21.0) {
+        return .None
+    }
+    let light_y = y_from_lstar(tone)
+    let dark_y = ((light_y + 5.0) / ratio) - 5.0
+    if !(dark_y >= 0.0 && dark_y <= 100.0) {
+        return .None
+    }
+    let real_contrast = ratio_of_ys(light_y, dark_y)
+    let delta = std.f64.abs(real_contrast - ratio)
+    if real_contrast < ratio && delta > CONTRAST_RATIO_EPSILON {
+        return .None
+    }
+    let value = lstar_from_y(dark_y) - LUMINANCE_GAMUT_MAP_TOLERANCE
+    if !(value >= 0.0 && value <= 100.0) {
+        return .None
+    }
+    .Some(value)
+}
+
+/// Like `lighter_tone`, clamping to `100.0` (white) when the target ratio exceeds maximum contrast.
+@budget(max_heap_allocs: 0)
+pub fn lighter_tone_clamped(tone: f64, ratio: f64) -> f64 {
+    lighter_tone(tone, ratio) ?? 100.0
+}
+
+/// Like `darker_tone`, clamping to `0.0` (black) when the target ratio exceeds maximum contrast.
+@budget(max_heap_allocs: 0)
+pub fn darker_tone_clamped(tone: f64, ratio: f64) -> f64 {
+    darker_tone(tone, ratio) ?? 0.0
+}
+
+// --- CAM16 Color Appearance Model (sRGB default viewing conditions) ---
+
+/// CAM16 color appearance correlates under standard sRGB D65 viewing conditions.
+/// 48 bytes (within the 64-byte `Copy` budget).
+@derive(Copy, Eq)
+pub struct Cam16 {
+    pub hue: f64
+    pub chroma: f64
+    pub j: f64
+    pub q: f64
+    pub m: f64
+    pub s: f64
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn cam16_adapt_cone(v: f64) -> f64 {
+    if v == 0.0 {
+        return 0.0
+    }
+    let af = std.f64.pow((VC_FL * std.f64.abs(v)) / 100.0, 0.42)
+    let sign = if v < 0.0 { -1.0 } else { 1.0 }
+    sign * (400.0 * af) / (af + 27.13)
+}
+
+/// Computes CAM16 correlates from CIE XYZ (`0..100` scale) in default sRGB viewing conditions.
+@budget(max_heap_allocs: 0)
+pub fn Cam16.from_xyz(x: f64, y: f64, z: f64) -> Cam16 {
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z) {
+        return Cam16 { hue: 0.0, chroma: 0.0, j: 0.0, q: 0.0, m: 0.0, s: 0.0 }
+    }
+    let r_t = 0.401288 * x + 0.650173 * y - 0.051461 * z
+    let g_t = -0.250268 * x + 1.204414 * y + 0.045854 * z
+    let b_t = -0.002079 * x + 0.048952 * y + 0.953127 * z
+
+    let r_a = cam16_adapt_cone(VC_RGB_D_R * r_t)
+    let g_a = cam16_adapt_cone(VC_RGB_D_G * g_t)
+    let b_a = cam16_adapt_cone(VC_RGB_D_B * b_t)
+
+    let a = (11.0 * r_a - 12.0 * g_a + b_a) / 11.0
+    let b = (r_a + g_a - 2.0 * b_a) / 9.0
+    let u = (20.0 * r_a + 20.0 * g_a + 21.0 * b_a) / 20.0
+    let p2 = (40.0 * r_a + 20.0 * g_a + b_a) / 20.0
+
+    let hue = sanitize_degrees(std.f64.atan2(b, a) * (180.0 / std.f64.PI))
+    let ac = p2 * VC_NBB
+    let j = if ac > 0.0 {
+        100.0 * std.f64.pow(ac / VC_AW, VC_C * VC_Z)
+    } else {
+        0.0
+    }
+    let j_sqrt = std.f64.sqrt(j / 100.0)
+    let q = (4.0 / VC_C) * j_sqrt * (VC_AW + 4.0) * VC_FL_ROOT
+
+    let hue_prime = if hue < 20.14 { hue + 360.0 } else { hue }
+    let e_hue = 0.25 * (std.f64.cos(hue_prime * (std.f64.PI / 180.0) + 2.0) + 3.8)
+    let p1 = (50000.0 / 13.0) * e_hue * VC_NC * VC_NCB
+    let t = (p1 * std.f64.hypot(a, b)) / (u + 0.305)
+    let alpha = if t > 0.0 {
+        std.f64.pow(t, 0.9) / VC_T_INNER
+    } else {
+        0.0
+    }
+    let chroma = alpha * j_sqrt
+    let m = chroma * VC_FL_ROOT
+    let s = 50.0 * std.f64.sqrt((alpha * VC_C) / (VC_AW + 4.0))
+
+    Cam16 { hue, chroma, j, q, m, s }
+}
+
+/// Computes CAM16 correlates from a packed `0xRRGGBB` sRGB color.
+@budget(max_heap_allocs: 0)
+pub fn Cam16.from_rgb(rgb: u32) -> Cam16 {
+    let r = linearized_u8(((rgb >> 16) & 255u32).to_u8())
+    let g = linearized_u8(((rgb >> 8) & 255u32).to_u8())
+    let b = linearized_u8((rgb & 255u32).to_u8())
+    let xyz = lin_rgb_to_xyz(r, g, b)
+    Cam16.from_xyz(xyz[0], xyz[1], xyz[2])
+}
+
+/// Computes CAM16 correlates from a `ui.Color`.
+@budget(max_heap_allocs: 0)
+pub fn Cam16.from_ui_color(c: ui.Color) -> Cam16 {
+    Cam16.from_rgb(ui_color_to_rgb(c))
+}
+
+/// Constructs a `Cam16` value directly from lightness `j`, `chroma`, and `hue` (degrees).
+@budget(max_heap_allocs: 0)
+pub fn Cam16.from_jch(j: f64, chroma: f64, hue: f64) -> Cam16 {
+    let h = sanitize_degrees(hue)
+    let jc = clamp_f64(j, 0.0, 100.0)
+    let cc = clamp_nonneg_finite(chroma)
+    let j_sqrt = std.f64.sqrt(jc / 100.0)
+    let q = (4.0 / VC_C) * j_sqrt * (VC_AW + 4.0) * VC_FL_ROOT
+    let m = cc * VC_FL_ROOT
+    let alpha = if cc == 0.0 || jc == 0.0 { 0.0 } else { cc / j_sqrt }
+    let s = 50.0 * std.f64.sqrt((alpha * VC_C) / (VC_AW + 4.0))
+    Cam16 { hue: h, chroma: cc, j: jc, q, m, s }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn cam16_unadapt_cone(a: f64) -> f64 {
+    let abs_a = std.f64.abs(a)
+    if abs_a == 0.0 || abs_a >= 400.0 {
+        return 0.0
+    }
+    let base = (27.13 * abs_a) / (400.0 - abs_a)
+    let sign = if a < 0.0 { -1.0 } else { 1.0 }
+    sign * (100.0 / VC_FL) * std.f64.pow(base, 1.0 / 0.42)
+}
+
+/// Converts CAM16 `(j, chroma, hue)` back to CIE XYZ (`0..100` scale).
+@budget(max_heap_allocs: 0)
+pub fn Cam16.to_xyz(c: Cam16) -> [f64; 3] {
+    let jc = clamp_f64(c.j, 0.0, 100.0)
+    let cc = clamp_nonneg_finite(c.chroma)
+    let h = sanitize_degrees(c.hue)
+    let alpha = if cc == 0.0 || jc == 0.0 {
+        0.0
+    } else {
+        cc / std.f64.sqrt(jc / 100.0)
+    }
+    let t = if alpha > 0.0 {
+        std.f64.pow(alpha * VC_T_INNER, 1.0 / 0.9)
+    } else {
+        0.0
+    }
+    let h_rad = h * (std.f64.PI / 180.0)
+    let e_hue = 0.25 * (std.f64.cos(h_rad + 2.0) + 3.8)
+    let ac = VC_AW * std.f64.pow(jc / 100.0, 1.0 / (VC_C * VC_Z))
+    let p1 = e_hue * (50000.0 / 13.0) * VC_NC * VC_NCB
+    let p2 = ac / VC_NBB
+    let h_sin = std.f64.sin(h_rad)
+    let h_cos = std.f64.cos(h_rad)
+    let denom = 23.0 * p1 + 11.0 * t * h_cos + 108.0 * t * h_sin
+    let gamma = if denom == 0.0 { 0.0 } else { (23.0 * (p2 + 0.305) * t) / denom }
+    let a = gamma * h_cos
+    let b = gamma * h_sin
+
+    let r_a = (460.0 * p2 + 451.0 * a + 288.0 * b) / 1403.0
+    let g_a = (460.0 * p2 - 891.0 * a - 261.0 * b) / 1403.0
+    let b_a = (460.0 * p2 - 220.0 * a - 6300.0 * b) / 1403.0
+
+    let r_f = cam16_unadapt_cone(r_a) / VC_RGB_D_R
+    let g_f = cam16_unadapt_cone(g_a) / VC_RGB_D_G
+    let b_f = cam16_unadapt_cone(b_a) / VC_RGB_D_B
+
+    [
+        1.8620678 * r_f - 1.0112547 * g_f + 0.14918678 * b_f,
+        0.38752654 * r_f + 0.62144744 * g_f - 0.00897398 * b_f,
+        -0.01584150 * r_f - 0.03412294 * g_f + 1.0499644 * b_f,
+    ]
+}
+
+/// Converts a `Cam16` value to a packed `0xRRGGBB` sRGB color (clamping channels to sRGB).
+@budget(max_heap_allocs: 0)
+pub fn Cam16.to_rgb(c: Cam16) -> u32 {
+    let xyz = c.to_xyz()
+    let lin = xyz_to_lin_rgb(xyz[0], xyz[1], xyz[2])
+    pack_rgb(delinearized_u8(lin[0]), delinearized_u8(lin[1]), delinearized_u8(lin[2]))
+}
+
+// --- HCT Solver (Newton-Raphson in-gamut + constant-Y sRGB cube boundary bisection) ---
+
+@budget(max_heap_allocs: 0)
+priv fn find_result_by_j(hue_deg: f64, chroma: f64, y: f64) -> Option<u32> {
+    let j: f64 = std.f64.sqrt(y) * 11.0
+    let prev_delta: f64 = 1000.0
+    let h_rad = hue_deg * (std.f64.PI / 180.0)
+    let e_hue = 0.25 * (std.f64.cos(h_rad + 2.0) + 3.8)
+    let p1 = e_hue * (50000.0 / 13.0) * VC_NC * VC_NCB
+    let h_sin = std.f64.sin(h_rad)
+    let h_cos = std.f64.cos(h_rad)
+
+    for _ in 0..100 {
+        let j_norm = j / 100.0
+        if !(j_norm > 0.0) {
+            return .None
+        }
+        let alpha = chroma / std.f64.sqrt(j_norm)
+        let t = std.f64.pow(alpha * VC_T_INNER, 1.0 / 0.9)
+        let ac = VC_AW * std.f64.pow(j_norm, 1.0 / (VC_C * VC_Z))
+        let p2 = ac / VC_NBB
+        let denom = 23.0 * p1 + 11.0 * t * h_cos + 108.0 * t * h_sin
+        if denom == 0.0 {
+            return .None
+        }
+        let gamma = (23.0 * (p2 + 0.305) * t) / denom
+        let a = gamma * h_cos
+        let b = gamma * h_sin
+
+        let r_a = (460.0 * p2 + 451.0 * a + 288.0 * b) / 1403.0
+        let g_a = (460.0 * p2 - 891.0 * a - 261.0 * b) / 1403.0
+        let b_a = (460.0 * p2 - 220.0 * a - 6300.0 * b) / 1403.0
+
+        if !(r_a >= 0.0 && r_a < 400.0)
+            || !(g_a >= 0.0 && g_a < 400.0)
+            || !(b_a >= 0.0 && b_a < 400.0)
+        {
+            return .None
+        }
+
+        let r_f = cam16_unadapt_cone(r_a) / VC_RGB_D_R
+        let g_f = cam16_unadapt_cone(g_a) / VC_RGB_D_G
+        let b_f = cam16_unadapt_cone(b_a) / VC_RGB_D_B
+
+        let x = 1.8620678 * r_f - 1.0112547 * g_f + 0.14918678 * b_f
+        let fnj = 0.38752654 * r_f + 0.62144744 * g_f - 0.00897398 * b_f
+        let z = -0.01584150 * r_f - 0.03412294 * g_f + 1.0499644 * b_f
+
+        if !(fnj > 0.0) {
+            return .None
+        }
+        let delta = std.f64.abs(fnj - y)
+        if delta <= 0.002 {
+            let lin = xyz_to_lin_rgb(x, fnj, z)
+            if lin[0] >= -0.001 && lin[0] <= 100.001
+                && lin[1] >= -0.001 && lin[1] <= 100.001
+                && lin[2] >= -0.001 && lin[2] <= 100.001
+            {
+                return .Some(pack_rgb(
+                    delinearized_u8(lin[0]),
+                    delinearized_u8(lin[1]),
+                    delinearized_u8(lin[2]),
+                ))
+            }
+            return .None
+        }
+        if delta > prev_delta {
+            return .None
+        }
+        prev_delta = delta
+        j = j - ((fnj - y) * j) / (2.0 * fnj)
+    }
+    .None
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn hue_of_lin_rgb(r: f64, g: f64, b: f64) -> f64 {
+    let xyz = lin_rgb_to_xyz(r, g, b)
+    let r_t = 0.401288 * xyz[0] + 0.650173 * xyz[1] - 0.051461 * xyz[2]
+    let g_t = -0.250268 * xyz[0] + 1.204414 * xyz[1] + 0.045854 * xyz[2]
+    let b_t = -0.002079 * xyz[0] + 0.048952 * xyz[1] + 0.953127 * xyz[2]
+
+    let r_a = cam16_adapt_cone(VC_RGB_D_R * r_t)
+    let g_a = cam16_adapt_cone(VC_RGB_D_G * g_t)
+    let b_a = cam16_adapt_cone(VC_RGB_D_B * b_t)
+
+    let a = (11.0 * r_a - 12.0 * g_a + b_a) / 11.0
+    let b_comp = (r_a + g_a - 2.0 * b_a) / 9.0
+    sanitize_degrees(std.f64.atan2(b_comp, a) * (180.0 / std.f64.PI))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bisect_to_limit(y: f64, target_hue: f64, tone: f64) -> u32 {
+    // Intersect the constant-Y plane `0.2126*r + 0.7152*g + 0.0722*b = y`
+    // with the 12 edges of the linear sRGB cube `[0, 100]^3`.
+    let cw_r: f64 = y
+    let cw_g: f64 = y
+    let cw_b: f64 = y
+    let cw_d: f64 = 361.0
+    let cw_h: f64 = 0.0
+
+    let ccw_r: f64 = y
+    let ccw_g: f64 = y
+    let ccw_b: f64 = y
+    let ccw_d: f64 = 361.0
+    let ccw_h: f64 = 0.0
+
+    // Evaluate all 12 cube edges (3 free axes x 4 fixed-pair corners).
+    for axis in 0..3 {
+        for corner in 0..4 {
+            let c0 = if (corner & 1) != 0 { 100.0 } else { 0.0 }
+            let c1 = if (corner & 2) != 0 { 100.0 } else { 0.0 }
+            let r: f64 = 0.0
+            let g: f64 = 0.0
+            let b: f64 = 0.0
+            let valid: bool = false
+            if axis == 0 {
+                let rv = (y - 0.7152 * c0 - 0.0722 * c1) / 0.2126
+                if rv >= 0.0 && rv <= 100.0 {
+                    r = rv
+                    g = c0
+                    b = c1
+                    valid = true
+                }
+            } else if axis == 1 {
+                let gv = (y - 0.2126 * c0 - 0.0722 * c1) / 0.7152
+                if gv >= 0.0 && gv <= 100.0 {
+                    r = c0
+                    g = gv
+                    b = c1
+                    valid = true
+                }
+            } else {
+                let bv = (y - 0.2126 * c0 - 0.7152 * c1) / 0.0722
+                if bv >= 0.0 && bv <= 100.0 {
+                    r = c0
+                    g = c1
+                    b = bv
+                    valid = true
+                }
+            }
+            if valid {
+                let h = hue_of_lin_rgb(r, g, b)
+                let d_cw = sanitize_degrees(target_hue - h)
+                if d_cw < cw_d {
+                    cw_d = d_cw
+                    cw_h = h
+                    cw_r = r
+                    cw_g = g
+                    cw_b = b
+                }
+                let d_ccw = sanitize_degrees(h - target_hue)
+                if d_ccw < ccw_d {
+                    ccw_d = d_ccw
+                    ccw_h = h
+                    ccw_r = r
+                    ccw_g = g
+                    ccw_b = b
+                }
+            }
+        }
+    }
+
+    // At extreme tones (>= 99), the tiny sRGB slice near white does not enclose CAM16's
+    // zero-chroma origin, leaving an unachievable hue gap > 180 deg; fall back to neutral gray.
+    let span = sanitize_degrees(ccw_h - cw_h)
+    if cw_d > 360.0 || ccw_d > 360.0 || (span >= 180.0 && cw_d > 0.001 && ccw_d > 0.001) {
+        return rgb_from_lstar(tone)
+    }
+
+    let lo_r: f64 = cw_r
+    let lo_g: f64 = cw_g
+    let lo_b: f64 = cw_b
+    let hi_r: f64 = ccw_r
+    let hi_g: f64 = ccw_g
+    let hi_b: f64 = ccw_b
+
+    for _ in 0..28 {
+        let mid_r = (lo_r + hi_r) * 0.5
+        let mid_g = (lo_g + hi_g) * 0.5
+        let mid_b = (lo_b + hi_b) * 0.5
+        let mid_h = hue_of_lin_rgb(mid_r, mid_g, mid_b)
+        if sanitize_degrees(target_hue - mid_h) < 180.0 {
+            lo_r = mid_r
+            lo_g = mid_g
+            lo_b = mid_b
+        } else {
+            hi_r = mid_r
+            hi_g = mid_g
+            hi_b = mid_b
+        }
+    }
+
+    pack_rgb(
+        delinearized_u8((lo_r + hi_r) * 0.5),
+        delinearized_u8((lo_g + hi_g) * 0.5),
+        delinearized_u8((lo_b + hi_b) * 0.5),
+    )
+}
+
+@budget(max_heap_allocs: 0)
+priv fn solve_hct_to_rgb(hue_deg: f64, chroma: f64, tone: f64) -> u32 {
+    let h = sanitize_degrees(hue_deg)
+    let c = clamp_nonneg_finite(chroma)
+    let t = clamp_f64(tone, 0.0, 100.0)
+    if c < 0.0001 || t < 0.0001 || t > 99.9999 {
+        return rgb_from_lstar(t)
+    }
+    let y = y_from_lstar(t)
+    if find_result_by_j(h, c, y) is .Some(rgb) {
+        return rgb
+    }
+    bisect_to_limit(y, h, t)
+}
+
+// --- HCT (Hue, Chroma, Tone) ---
+
+/// A color in Material 3's HCT color space (CAM16 hue & chroma + CIE L* tone),
+/// backed by its gamut-mapped packed `0xRRGGBB` sRGB color. 32 bytes (`Copy`).
+@derive(Copy, Eq)
+pub struct Hct {
+    pub hue: f64
+    pub chroma: f64
+    pub tone: f64
+    priv rgb: u32
+}
+
+/// Converts a packed `0xRRGGBB` sRGB color into HCT.
+@budget(max_heap_allocs: 0)
+pub fn Hct.from_rgb(rgb: u32) -> Hct {
+    let clean = rgb & 0x00ff_ffffu32
+    let cam = Cam16.from_rgb(clean)
+    let tone = lstar_from_rgb(clean)
+    Hct { hue: cam.hue, chroma: cam.chroma, tone, rgb: clean }
+}
+
+/// Converts a `ui.Color` into HCT (ignoring alpha).
+@budget(max_heap_allocs: 0)
+pub fn Hct.from_ui_color(c: ui.Color) -> Hct {
+    Hct.from_rgb(ui_color_to_rgb(c))
+}
+
+/// Solves `(hue, chroma, tone)` into the closest in-gamut sRGB HCT color,
+/// preserving exact tone and hue while clamping chroma to the sRGB boundary when needed.
+@budget(max_heap_allocs: 0)
+pub fn Hct.new(hue: f64, chroma: f64, tone: f64) -> Hct {
+    Hct.from_rgb(solve_hct_to_rgb(hue, chroma, tone))
+}
+
+/// Returns the packed `0xRRGGBB` sRGB color.
+@inline
+@budget(max_heap_allocs: 0)
+pub fn Hct.to_rgb(h: Hct) -> u32 {
+    h.rgb
+}
+
+/// Returns the opaque `ui.Color` (linear sRGB, `a = 1.0`).
+@inline
+@budget(max_heap_allocs: 0)
+pub fn Hct.to_ui_color(h: Hct) -> ui.Color {
+    ui.Color.from_rgb(h.rgb, 1.0)
+}
+
+/// Returns a new HCT color with the requested hue (degrees).
+@budget(max_heap_allocs: 0)
+pub fn Hct.with_hue(h: Hct, hue: f64) -> Hct {
+    Hct.new(hue, h.chroma, h.tone)
+}
+
+/// Returns a new HCT color with the requested chroma.
+@budget(max_heap_allocs: 0)
+pub fn Hct.with_chroma(h: Hct, chroma: f64) -> Hct {
+    Hct.new(h.hue, chroma, h.tone)
+}
+
+/// Returns a new HCT color with the requested tone (`0..=100`).
+@budget(max_heap_allocs: 0)
+pub fn Hct.with_tone(h: Hct, tone: f64) -> Hct {
+    Hct.new(h.hue, h.chroma, tone)
+}
+
+/// Whether `h` falls in the universally disliked dark yellow-green olive range
+/// (MCU `DislikeAnalyzer`: hue 90..=111, chroma > 16, tone < 65).
+@budget(max_heap_allocs: 0)
+pub fn Hct.is_disliked(h: Hct) -> bool {
+    let hue_passes = std.f64.round(h.hue) >= 90.0 && std.f64.round(h.hue) <= 111.0
+    let chroma_passes = std.f64.round(h.chroma) > 16.0
+    let tone_passes = std.f64.round(h.tone) < 65.0
+    hue_passes && chroma_passes && tone_passes
+}
+
+/// Lifts a disliked dark yellow-green color to tone 70 (a pleasant light yellow-green).
+@budget(max_heap_allocs: 0)
+pub fn Hct.fix_if_disliked(h: Hct) -> Hct {
+    if h.is_disliked() {
+        Hct.new(h.hue, h.chroma, 70.0)
+    } else {
+        h
+    }
+}
+
+// --- Tonal Palette ---
+
+/// A convenience range of tones (`0..=100`) sharing a single HCT hue and target chroma.
+/// 16 bytes (`Copy`, zero-allocation).
+@derive(Copy, Eq)
+pub struct TonalPalette {
+    pub hue: f64
+    pub chroma: f64
+}
+
+/// Creates a `TonalPalette` from HCT `hue` (degrees) and `chroma`.
+@inline
+@budget(max_heap_allocs: 0)
+pub fn TonalPalette.new(hue: f64, chroma: f64) -> TonalPalette {
+    TonalPalette {
+        hue: sanitize_degrees(hue),
+        chroma: clamp_nonneg_finite(chroma),
+    }
+}
+
+/// Creates a `TonalPalette` matching the hue and chroma of `h`.
+@inline
+@budget(max_heap_allocs: 0)
+pub fn TonalPalette.from_hct(h: Hct) -> TonalPalette {
+    TonalPalette.new(h.hue, h.chroma)
+}
+
+/// Creates a `TonalPalette` matching the hue and chroma of a packed `0xRRGGBB` sRGB color.
+@budget(max_heap_allocs: 0)
+pub fn TonalPalette.from_rgb(rgb: u32) -> TonalPalette {
+    TonalPalette.from_hct(Hct.from_rgb(rgb))
+}
+
+/// Computes the packed `0xRRGGBB` sRGB color at `tone` (`0..=100`).
+@budget(max_heap_allocs: 0)
+pub fn TonalPalette.tone_rgb(p: TonalPalette, tone: f64) -> u32 {
+    solve_hct_to_rgb(p.hue, p.chroma, tone)
+}
+
+/// Computes the opaque `ui.Color` at `tone` (`0..=100`).
+@budget(max_heap_allocs: 0)
+pub fn TonalPalette.tone(p: TonalPalette, tone: f64) -> ui.Color {
+    ui.Color.from_rgb(p.tone_rgb(tone), 1.0)
+}
+
+/// Computes the full `Hct` color at `tone` (`0..=100`).
+@budget(max_heap_allocs: 0)
+pub fn TonalPalette.tone_hct(p: TonalPalette, tone: f64) -> Hct {
+    Hct.new(p.hue, p.chroma, tone)
+}
+
+// --- Dynamic Color Configuration ---
+
+/// Light or dark color scheme polarity.
+@derive(Copy, Eq, Hash, Show)
+pub enum Brightness {
+    Light
+    Dark
+}
+
+/// Material 3 Dynamic Color scheme algorithm variant.
+@derive(Copy, Eq, Hash, Show)
+pub enum DynamicVariant {
+    /// Default Material You style: balanced primary, subdued secondary, harmonious tertiary (+60 deg).
+    TonalSpot
+    /// Playful, detached hues (+240 deg primary, piecewise secondary/tertiary rotations).
+    Expressive
+    /// Maximum colorfulness on primary (chroma 200) with vivid shifted accents.
+    Vibrant
+    /// Near-monochrome, understated low-chroma surfaces and accents.
+    Neutral
+    /// Preserves the source color's exact hue, chroma, and tone in `primary_container`.
+    Fidelity
+}
+
+/// Material 3 accessibility contrast tier.
+@derive(Copy, Eq, Hash, Show)
+pub enum Contrast {
+    Standard
+    Medium
+    High
+}
+
+/// Maps `Contrast` to the MCU continuous contrast level (`0.0`, `0.5`, or `1.0`).
+@inline
+@budget(max_heap_allocs: 0)
+pub fn Contrast.level(c: Contrast) -> f64 {
+    match c {
+        .Standard => 0.0
+        .Medium => 0.5
+        .High => 1.0
+    }
+}
+
+// --- Dynamic Palettes ---
+
+/// The six Material 3 tonal palettes derived from a seed color and `DynamicVariant`.
+/// Non-`Copy` at 96 bytes (above the 64-byte `large_copy_struct` limit); pass by borrow.
+@derive(Eq)
+pub struct Palettes {
+    pub primary: TonalPalette
+    pub secondary: TonalPalette
+    pub tertiary: TonalPalette
+    pub neutral: TonalPalette
+    pub neutral_variant: TonalPalette
+    pub error: TonalPalette
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rotated_hue(hue: f64, breakpoints: [f64; 9], rotations: [f64; 9]) -> f64 {
+    let h = sanitize_degrees(hue)
+    for i in 0..8 {
+        if h >= breakpoints[i] && h < breakpoints[i + 1] {
+            return sanitize_degrees(h + rotations[i])
+        }
+    }
+    h
+}
+
+priv const EXPRESSIVE_HUES: [f64; 9] = [0.0, 21.0, 51.0, 121.0, 151.0, 191.0, 271.0, 321.0, 360.0]
+priv const EXPRESSIVE_SECONDARY_ROT: [f64; 9] = [45.0, 95.0, 45.0, 20.0, 45.0, 90.0, 45.0, 45.0, 45.0]
+priv const EXPRESSIVE_TERTIARY_ROT: [f64; 9] = [120.0, 120.0, 20.0, 45.0, 20.0, 15.0, 20.0, 120.0, 120.0]
+
+priv const VIBRANT_HUES: [f64; 9] = [0.0, 41.0, 61.0, 101.0, 131.0, 181.0, 251.0, 301.0, 360.0]
+priv const VIBRANT_SECONDARY_ROT: [f64; 9] = [18.0, 15.0, 10.0, 12.0, 15.0, 18.0, 15.0, 12.0, 12.0]
+priv const VIBRANT_TERTIARY_ROT: [f64; 9] = [35.0, 30.0, 20.0, 25.0, 30.0, 35.0, 30.0, 25.0, 25.0]
+
+/// Derives the six Material 3 tonal palettes from an HCT seed color and variant.
+@budget(max_heap_allocs: 0)
+pub fn Palettes.from_hct(seed: Hct, variant: DynamicVariant) -> Palettes {
+    let h = seed.hue
+    let c = seed.chroma
+    let error = TonalPalette.new(25.0, 84.0)
+    match variant {
+        .TonalSpot => Palettes {
+            primary: TonalPalette.new(h, 36.0)
+            secondary: TonalPalette.new(h, 16.0)
+            tertiary: TonalPalette.new(h + 60.0, 24.0)
+            neutral: TonalPalette.new(h, 6.0)
+            neutral_variant: TonalPalette.new(h, 8.0)
+            error
+        }
+        .Expressive => Palettes {
+            primary: TonalPalette.new(h + 240.0, 40.0)
+            secondary: TonalPalette.new(rotated_hue(h, EXPRESSIVE_HUES, EXPRESSIVE_SECONDARY_ROT), 24.0)
+            tertiary: TonalPalette.new(rotated_hue(h, EXPRESSIVE_HUES, EXPRESSIVE_TERTIARY_ROT), 32.0)
+            neutral: TonalPalette.new(h + 15.0, 8.0)
+            neutral_variant: TonalPalette.new(h + 15.0, 12.0)
+            error
+        }
+        .Vibrant => Palettes {
+            primary: TonalPalette.new(h, 200.0)
+            secondary: TonalPalette.new(rotated_hue(h, VIBRANT_HUES, VIBRANT_SECONDARY_ROT), 24.0)
+            tertiary: TonalPalette.new(rotated_hue(h, VIBRANT_HUES, VIBRANT_TERTIARY_ROT), 32.0)
+            neutral: TonalPalette.new(h, 10.0)
+            neutral_variant: TonalPalette.new(h, 12.0)
+            error
+        }
+        .Neutral => Palettes {
+            primary: TonalPalette.new(h, 12.0)
+            secondary: TonalPalette.new(h, 8.0)
+            tertiary: TonalPalette.new(h, 16.0)
+            neutral: TonalPalette.new(h, 2.0)
+            neutral_variant: TonalPalette.new(h, 2.0)
+            error
+        }
+        .Fidelity => {
+            let sec_c = std.f64.max(c - 32.0, c * 0.5)
+            // Complementary hue for tertiary, lifted if it lands in the disliked olive range.
+            let comp = Hct.new(h + 180.0, c, seed.tone).fix_if_disliked()
+            Palettes {
+                primary: TonalPalette.new(h, c)
+                secondary: TonalPalette.new(h, sec_c)
+                tertiary: TonalPalette.from_hct(comp)
+                neutral: TonalPalette.new(h, c / 8.0)
+                neutral_variant: TonalPalette.new(h, c / 8.0 + 4.0)
+                error
+            }
+        }
+    }
+}
+
+/// Derives the six Material 3 tonal palettes from a packed `0xRRGGBB` seed color and variant.
+@budget(max_heap_allocs: 0)
+pub fn Palettes.from_rgb(seed: u32, variant: DynamicVariant) -> Palettes {
+    Palettes.from_hct(Hct.from_rgb(seed), variant)
+}
+
+// --- Dynamic Tone & Contrast Curve Resolution (MaterialDynamicColors) ---
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn pick_contrast(contrast: Contrast, standard: f64, medium: f64, high: f64) -> f64 {
+    match contrast {
+        .Standard => standard
+        .Medium => medium
+        .High => high
+    }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn tone_prefers_light_foreground(tone: f64) -> bool {
+    std.f64.round(tone) < 60.0
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn tone_allows_light_foreground(tone: f64) -> bool {
+    std.f64.round(tone) <= 49.0
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn enable_light_foreground(tone: f64) -> f64 {
+    if tone_prefers_light_foreground(tone) && !tone_allows_light_foreground(tone) {
+        49.0
+    } else {
+        tone
+    }
+}
+
+/// Exact MCU `DynamicColor.foregroundTone`: chooses a lighter or darker tone meeting `ratio`
+/// against `bg_tone`, preferring light foregrounds on dark backgrounds (`tone < 60`).
+@budget(max_heap_allocs: 0)
+priv fn foreground_tone(bg_tone: f64, ratio: f64) -> f64 {
+    let lighter = lighter_tone_clamped(bg_tone, ratio)
+    let darker = darker_tone_clamped(bg_tone, ratio)
+    let lighter_ratio = contrast_ratio_tones(lighter, bg_tone)
+    let darker_ratio = contrast_ratio_tones(darker, bg_tone)
+    if tone_prefers_light_foreground(bg_tone) {
+        let negligible_diff = std.f64.abs(lighter_ratio - darker_ratio) < 0.1
+            && lighter_ratio < ratio
+            && darker_ratio < ratio
+        if lighter_ratio >= ratio || lighter_ratio >= darker_ratio || negligible_diff {
+            lighter
+        } else {
+            darker
+        }
+    } else {
+        if darker_ratio >= ratio || darker_ratio >= lighter_ratio {
+            darker
+        } else {
+            lighter
+        }
+    }
+}
+
+/// Resolves a single-background role tone starting from `initial_tone` to meet `desired_ratio`
+/// against `bg_tone`, following MCU `DynamicColor.getTone` rules.
+@budget(max_heap_allocs: 0)
+priv fn resolve_tone_on(initial_tone: f64, bg_tone: f64, desired_ratio: f64, is_bg_role: bool) -> f64 {
+    let answer = initial_tone
+    let curr_ratio = contrast_ratio_tones(bg_tone, answer)
+    if curr_ratio >= desired_ratio {
+        // At Medium/High contrast, MCU keeps the initial tone if it already meets the curve
+        // (and does not decrease contrast below initial).
+        if is_bg_role {
+            return enable_light_foreground(answer)
+        }
+        return answer
+    }
+    // Need more contrast: shift in the direction that moves away from `bg_tone`.
+    let candidate = if answer >= bg_tone {
+        match lighter_tone(bg_tone, desired_ratio) {
+            .Some(t) => t
+            .None => foreground_tone(bg_tone, desired_ratio)
+        }
+    } else {
+        match darker_tone(bg_tone, desired_ratio) {
+            .Some(t) => t
+            .None => foreground_tone(bg_tone, desired_ratio)
+        }
+    }
+    if is_bg_role {
+        enable_light_foreground(candidate)
+    } else {
+        candidate
+    }
+}
+
+/// Resolves an accent (`primary`, `secondary`, `tertiary`, `error`) and its container together,
+/// honoring MCU's `ToneDeltaPair(container, accent, 10.0, nearer, false)` and contrast curves.
+@budget(max_heap_allocs: 0)
+priv fn resolve_accent_pair(
+    base_accent: f64,
+    base_container: f64,
+    highest_surface: f64,
+    is_dark: bool,
+    contrast: Contrast,
+) -> (f64, f64) {
+    let container_ratio = pick_contrast(contrast, 1.0, 3.0, 4.5)
+    let accent_ratio = pick_contrast(contrast, 4.5, 7.0, 7.0)
+
+    let container_tone = resolve_tone_on(base_container, highest_surface, container_ratio, true)
+    let accent_tone: f64 = resolve_tone_on(base_accent, highest_surface, accent_ratio, true)
+
+    // Enforce ToneDeltaPair(container, accent, 10.0, nearer):
+    // In Light mode, container is nearer to light surface -> accent stays >= 10 tones darker
+    // (or 10 tones lighter if a very dark Fidelity seed leaves no room below).
+    // In Dark mode, container is nearer to dark surface -> accent stays >= 10 tones lighter
+    // (or 10 tones darker if a very bright Fidelity seed leaves no room above).
+    if is_dark {
+        if accent_tone < container_tone + 10.0 {
+            if container_tone + 10.0 <= 100.0 {
+                accent_tone = container_tone + 10.0
+            } else {
+                let alt = container_tone - 10.0
+                accent_tone = if contrast_ratio_tones(alt, highest_surface) >= accent_ratio {
+                    alt
+                } else {
+                    100.0
+                }
+            }
+        }
+    } else {
+        if accent_tone > container_tone - 10.0 {
+            if container_tone - 10.0 >= 0.0 {
+                accent_tone = container_tone - 10.0
+            } else {
+                let alt = container_tone + 10.0
+                accent_tone = if contrast_ratio_tones(alt, highest_surface) >= accent_ratio {
+                    alt
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+    (accent_tone, container_tone)
+}
+
+/// Resolves an `on_*` foreground role against its resolved container/accent tone.
+@budget(max_heap_allocs: 0)
+priv fn resolve_on_tone(
+    bg_tone: f64,
+    standard_tone: f64,
+    ratio_std: f64,
+    ratio_med: f64,
+    ratio_high: f64,
+    contrast: Contrast,
+    fidelity: bool,
+) -> f64 {
+    let ratio = pick_contrast(contrast, ratio_std, ratio_med, ratio_high)
+    if fidelity {
+        return foreground_tone(bg_tone, ratio)
+    }
+    // Check if the canonical standard tone already meets the target contrast on the correct side.
+    if contrast is .Standard {
+        if contrast_ratio_tones(bg_tone, standard_tone) >= ratio {
+            return standard_tone
+        }
+    }
+    foreground_tone(bg_tone, ratio)
+}
+
+/// Resolves a fixed accent group (`*Fixed`, `*FixedDim`, `on*Fixed`, `on*FixedVariant`)
+/// honoring MCU's `ToneDeltaPair(fixed, fixed_dim, 10.0, Lighter, stay_together: true)`.
+@budget(max_heap_allocs: 0)
+priv fn resolve_fixed_group(highest_surface: f64, contrast: Contrast) -> [f64; 4] {
+    let fixed_ratio = pick_contrast(contrast, 1.0, 3.0, 4.5)
+    let fixed_tone: f64 = 90.0
+    let fixed_dim_tone: f64 = 80.0
+
+    if fixed_ratio > 1.0 && contrast_ratio_tones(fixed_tone, highest_surface) < fixed_ratio {
+        // Shift fixed & fixed_dim together away from highest_surface so both stay 10 tones apart.
+        if highest_surface > 50.0 {
+            // Light surface: move fixed darker, fixed_dim 10 tones darker still.
+            let target = darker_tone_clamped(highest_surface, fixed_ratio)
+            fixed_tone = clamp_f64(target, 10.0, 90.0)
+            fixed_dim_tone = clamp_f64(fixed_tone - 10.0, 0.0, 80.0)
+        } else {
+            // Dark surface: fixed_dim must also clear highest_surface, fixed 10 tones lighter.
+            let target = lighter_tone_clamped(highest_surface, fixed_ratio)
+            fixed_dim_tone = clamp_f64(target, 80.0, 90.0)
+            fixed_tone = clamp_f64(fixed_dim_tone + 10.0, 90.0, 100.0)
+        }
+    }
+
+    // Both `on_fixed` and `on_fixed_variant` must meet contrast against BOTH `fixed` and `fixed_dim`.
+    let on_fixed_ratio = pick_contrast(contrast, 7.0, 11.0, 21.0)
+    let on_fixed_var_ratio = pick_contrast(contrast, 4.5, 7.0, 11.0)
+
+    let on_fixed_t = resolve_dual_bg_on_tone(fixed_tone, fixed_dim_tone, 10.0, on_fixed_ratio, contrast)
+    let on_fixed_var_t = resolve_dual_bg_on_tone(fixed_tone, fixed_dim_tone, 30.0, on_fixed_var_ratio, contrast)
+
+    [fixed_tone, fixed_dim_tone, on_fixed_t, on_fixed_var_t]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_dual_bg_on_tone(bg1: f64, bg2: f64, standard_tone: f64, ratio: f64, contrast: Contrast) -> f64 {
+    let lo_bg = std.f64.min(bg1, bg2)
+    let hi_bg = std.f64.max(bg1, bg2)
+    if contrast is .Standard
+        && contrast_ratio_tones(lo_bg, standard_tone) >= ratio
+        && contrast_ratio_tones(hi_bg, standard_tone) >= ratio
+    {
+        return standard_tone
+    }
+    // Try darker than both first (preferring dark text on light fixed surfaces), then lighter than both.
+    let dark_candidate = darker_tone_clamped(lo_bg, ratio)
+    let light_candidate = lighter_tone_clamped(hi_bg, ratio)
+    let dark_min_ratio = std.f64.min(contrast_ratio_tones(dark_candidate, lo_bg), contrast_ratio_tones(dark_candidate, hi_bg))
+    let light_min_ratio = std.f64.min(contrast_ratio_tones(light_candidate, lo_bg), contrast_ratio_tones(light_candidate, hi_bg))
+    if tone_prefers_light_foreground(lo_bg) {
+        if light_min_ratio >= dark_min_ratio { light_candidate } else { dark_candidate }
+    } else {
+        if dark_min_ratio >= light_min_ratio { dark_candidate } else { light_candidate }
+    }
+}
+
+// --- Material 3 ColorScheme (Full 49 Roles + Brightness) ---
+
+/// Complete Material 3 color scheme covering all standard primary, secondary, tertiary,
+/// error, surface/container, outline, inverse, fixed accent, and utility roles.
+/// Non-`Copy` (~788 bytes, above the 64-byte `large_copy_struct` limit); pass by borrow.
+@derive(Eq)
+pub struct ColorScheme {
+    pub brightness: Brightness
+
+    // Primary
+    pub primary: ui.Color
+    pub on_primary: ui.Color
+    pub primary_container: ui.Color
+    pub on_primary_container: ui.Color
+    pub inverse_primary: ui.Color
+
+    // Secondary
+    pub secondary: ui.Color
+    pub on_secondary: ui.Color
+    pub secondary_container: ui.Color
+    pub on_secondary_container: ui.Color
+
+    // Tertiary
+    pub tertiary: ui.Color
+    pub on_tertiary: ui.Color
+    pub tertiary_container: ui.Color
+    pub on_tertiary_container: ui.Color
+
+    // Error
+    pub error: ui.Color
+    pub on_error: ui.Color
+    pub error_container: ui.Color
+    pub on_error_container: ui.Color
+
+    // Surfaces & Containers
+    pub surface: ui.Color
+    pub on_surface: ui.Color
+    pub surface_variant: ui.Color
+    pub on_surface_variant: ui.Color
+    pub surface_dim: ui.Color
+    pub surface_bright: ui.Color
+    pub surface_container_lowest: ui.Color
+    pub surface_container_low: ui.Color
+    pub surface_container: ui.Color
+    pub surface_container_high: ui.Color
+    pub surface_container_highest: ui.Color
+
+    // Background, Inverse, Outline & Utility
+    pub background: ui.Color
+    pub on_background: ui.Color
+    pub inverse_surface: ui.Color
+    pub inverse_on_surface: ui.Color
+    pub outline: ui.Color
+    pub outline_variant: ui.Color
+    pub scrim: ui.Color
+    pub shadow: ui.Color
+    pub surface_tint: ui.Color
+
+    // Fixed Accent Roles (theme-polarity-independent)
+    pub primary_fixed: ui.Color
+    pub primary_fixed_dim: ui.Color
+    pub on_primary_fixed: ui.Color
+    pub on_primary_fixed_variant: ui.Color
+    pub secondary_fixed: ui.Color
+    pub secondary_fixed_dim: ui.Color
+    pub on_secondary_fixed: ui.Color
+    pub on_secondary_fixed_variant: ui.Color
+    pub tertiary_fixed: ui.Color
+    pub tertiary_fixed_dim: ui.Color
+    pub on_tertiary_fixed: ui.Color
+    pub on_tertiary_fixed_variant: ui.Color
+}
+
+/// Returns `true` when the color scheme uses dark polarity.
+@inline
+@budget(max_heap_allocs: 0)
+pub fn ColorScheme.is_dark(s: ColorScheme) -> bool {
+    s.brightness is .Dark
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn rgb(hex: u32) -> ui.Color {
+    ui.Color.from_rgb(hex, 1.0)
+}
+
+/// Official Material 3 baseline light color scheme (`#6750A4` purple baseline tokens).
+@budget(max_heap_allocs: 0)
+pub fn ColorScheme.baseline_light() -> ColorScheme {
+    ColorScheme {
+        brightness: .Light
+
+        primary: rgb(0x6750a4u32)
+        on_primary: rgb(0xffffffu32)
+        primary_container: rgb(0xeaddffu32)
+        on_primary_container: rgb(0x4f378bu32)
+        inverse_primary: rgb(0xd0bcffu32)
+
+        secondary: rgb(0x625b71u32)
+        on_secondary: rgb(0xffffffu32)
+        secondary_container: rgb(0xe8def8u32)
+        on_secondary_container: rgb(0x4a4458u32)
+
+        tertiary: rgb(0x7d5260u32)
+        on_tertiary: rgb(0xffffffu32)
+        tertiary_container: rgb(0xffd8e4u32)
+        on_tertiary_container: rgb(0x633b48u32)
+
+        error: rgb(0xb3261eu32)
+        on_error: rgb(0xffffffu32)
+        error_container: rgb(0xf9dedcu32)
+        on_error_container: rgb(0x8c1d18u32)
+
+        surface: rgb(0xfef7ffu32)
+        on_surface: rgb(0x1d1b20u32)
+        surface_variant: rgb(0xe7e0ecu32)
+        on_surface_variant: rgb(0x49454fu32)
+        surface_dim: rgb(0xded8e1u32)
+        surface_bright: rgb(0xfef7ffu32)
+        surface_container_lowest: rgb(0xffffffu32)
+        surface_container_low: rgb(0xf7f2fau32)
+        surface_container: rgb(0xf3edf7u32)
+        surface_container_high: rgb(0xece6f0u32)
+        surface_container_highest: rgb(0xe6e0e9u32)
+
+        background: rgb(0xfef7ffu32)
+        on_background: rgb(0x1d1b20u32)
+        inverse_surface: rgb(0x322f35u32)
+        inverse_on_surface: rgb(0xf5eff7u32)
+        outline: rgb(0x79747eu32)
+        outline_variant: rgb(0xcac4d0u32)
+        scrim: rgb(0x000000u32)
+        shadow: rgb(0x000000u32)
+        surface_tint: rgb(0x6750a4u32)
+
+        primary_fixed: rgb(0xeaddffu32)
+        primary_fixed_dim: rgb(0xd0bcffu32)
+        on_primary_fixed: rgb(0x21005du32)
+        on_primary_fixed_variant: rgb(0x4f378bu32)
+        secondary_fixed: rgb(0xe8def8u32)
+        secondary_fixed_dim: rgb(0xccc2dcu32)
+        on_secondary_fixed: rgb(0x1d192bu32)
+        on_secondary_fixed_variant: rgb(0x4a4458u32)
+        tertiary_fixed: rgb(0xffd8e4u32)
+        tertiary_fixed_dim: rgb(0xefb8c8u32)
+        on_tertiary_fixed: rgb(0x31111du32)
+        on_tertiary_fixed_variant: rgb(0x633b48u32)
+    }
+}
+
+/// Official Material 3 baseline dark color scheme (`#6750A4` purple baseline tokens).
+@budget(max_heap_allocs: 0)
+pub fn ColorScheme.baseline_dark() -> ColorScheme {
+    ColorScheme {
+        brightness: .Dark
+
+        primary: rgb(0xd0bcffu32)
+        on_primary: rgb(0x381e72u32)
+        primary_container: rgb(0x4f378bu32)
+        on_primary_container: rgb(0xeaddffu32)
+        inverse_primary: rgb(0x6750a4u32)
+
+        secondary: rgb(0xccc2dcu32)
+        on_secondary: rgb(0x332d41u32)
+        secondary_container: rgb(0x4a4458u32)
+        on_secondary_container: rgb(0xe8def8u32)
+
+        tertiary: rgb(0xefb8c8u32)
+        on_tertiary: rgb(0x492532u32)
+        tertiary_container: rgb(0x633b48u32)
+        on_tertiary_container: rgb(0xffd8e4u32)
+
+        error: rgb(0xf2b8b5u32)
+        on_error: rgb(0x601410u32)
+        error_container: rgb(0x8c1d18u32)
+        on_error_container: rgb(0xf9dedcu32)
+
+        surface: rgb(0x141218u32)
+        on_surface: rgb(0xe6e0e9u32)
+        surface_variant: rgb(0x49454fu32)
+        on_surface_variant: rgb(0xcac4d0u32)
+        surface_dim: rgb(0x141218u32)
+        surface_bright: rgb(0x3b383eu32)
+        surface_container_lowest: rgb(0x0f0d13u32)
+        surface_container_low: rgb(0x1d1b20u32)
+        surface_container: rgb(0x211f26u32)
+        surface_container_high: rgb(0x2b2930u32)
+        surface_container_highest: rgb(0x36343bu32)
+
+        background: rgb(0x141218u32)
+        on_background: rgb(0xe6e0e9u32)
+        inverse_surface: rgb(0xe6e0e9u32)
+        inverse_on_surface: rgb(0x322f35u32)
+        outline: rgb(0x938f99u32)
+        outline_variant: rgb(0x49454fu32)
+        scrim: rgb(0x000000u32)
+        shadow: rgb(0x000000u32)
+        surface_tint: rgb(0xd0bcffu32)
+
+        primary_fixed: rgb(0xeaddffu32)
+        primary_fixed_dim: rgb(0xd0bcffu32)
+        on_primary_fixed: rgb(0x21005du32)
+        on_primary_fixed_variant: rgb(0x4f378bu32)
+        secondary_fixed: rgb(0xe8def8u32)
+        secondary_fixed_dim: rgb(0xccc2dcu32)
+        on_secondary_fixed: rgb(0x1d192bu32)
+        on_secondary_fixed_variant: rgb(0x4a4458u32)
+        tertiary_fixed: rgb(0xffd8e4u32)
+        tertiary_fixed_dim: rgb(0xefb8c8u32)
+        on_tertiary_fixed: rgb(0x31111du32)
+        on_tertiary_fixed_variant: rgb(0x633b48u32)
+    }
+}
+
+/// Returns the Material 3 baseline color scheme for the given `brightness` and `contrast`.
+/// At `.Standard`, returns the exact official M3 baseline hex tokens; at `.Medium`/`.High`,
+/// resolves the baseline purple (`#6750A4`) tonal palettes at the requested contrast tier.
+@budget(max_heap_allocs: 0)
+pub fn ColorScheme.baseline(brightness: Brightness, contrast: Contrast) -> ColorScheme {
+    if contrast is .Standard {
+        return match brightness {
+            .Light => ColorScheme.baseline_light()
+            .Dark => ColorScheme.baseline_dark()
+        }
+    }
+    let seed = Hct.from_rgb(BASELINE_SEED)
+    let palettes = Palettes {
+        primary: TonalPalette.from_hct(seed)
+        secondary: TonalPalette.new(seed.hue, 16.0)
+        tertiary: TonalPalette.new(seed.hue + 60.0, 24.0)
+        neutral: TonalPalette.new(seed.hue, 4.0)
+        neutral_variant: TonalPalette.new(seed.hue, 8.0)
+        error: TonalPalette.new(25.0, 84.0)
+    }
+    build_scheme(palettes, seed, brightness, .TonalSpot, contrast)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn build_scheme(
+    palettes: Palettes,
+    seed: Hct,
+    brightness: Brightness,
+    variant: DynamicVariant,
+    contrast: Contrast,
+) -> ColorScheme {
+    let is_dark = brightness is .Dark
+    let is_fidelity = variant is .Fidelity
+
+    // 1. Surface & surface container tones (MCU MaterialDynamicColors)
+    let surface_t = if is_dark { 6.0 } else { 98.0 }
+    let surface_dim_t = if is_dark {
+        6.0
+    } else {
+        pick_contrast(contrast, 87.0, 80.0, 75.0)
+    }
+    let surface_bright_t = if is_dark {
+        pick_contrast(contrast, 24.0, 29.0, 34.0)
+    } else {
+        98.0
+    }
+    let sc_lowest_t = if is_dark {
+        pick_contrast(contrast, 4.0, 2.0, 0.0)
+    } else {
+        100.0
+    }
+    let sc_low_t = if is_dark {
+        pick_contrast(contrast, 10.0, 11.0, 12.0)
+    } else {
+        pick_contrast(contrast, 96.0, 96.0, 95.0)
+    }
+    let sc_t = if is_dark {
+        pick_contrast(contrast, 12.0, 16.0, 20.0)
+    } else {
+        pick_contrast(contrast, 94.0, 92.0, 90.0)
+    }
+    let sc_high_t = if is_dark {
+        pick_contrast(contrast, 17.0, 21.0, 25.0)
+    } else {
+        pick_contrast(contrast, 92.0, 88.0, 85.0)
+    }
+    let sc_highest_t = if is_dark {
+        pick_contrast(contrast, 22.0, 26.0, 30.0)
+    } else {
+        pick_contrast(contrast, 90.0, 84.0, 80.0)
+    }
+
+    let highest_surface = if is_dark { surface_bright_t } else { surface_dim_t }
+
+    let on_surface_t = resolve_tone_on(
+        if is_dark { 90.0 } else { 10.0 },
+        highest_surface,
+        pick_contrast(contrast, 7.0, 11.0, 21.0),
+        false,
+    )
+    let surface_var_t = if is_dark { 30.0 } else { 90.0 }
+    let on_surface_var_t = resolve_tone_on(
+        if is_dark { 80.0 } else { 30.0 },
+        highest_surface,
+        pick_contrast(contrast, 4.5, 7.0, 11.0),
+        false,
+    )
+    let outline_t = resolve_tone_on(
+        if is_dark { 60.0 } else { 50.0 },
+        highest_surface,
+        pick_contrast(contrast, 3.0, 4.5, 7.0),
+        false,
+    )
+    let outline_var_t = resolve_tone_on(
+        if is_dark { 30.0 } else { 80.0 },
+        highest_surface,
+        pick_contrast(contrast, 1.0, 3.0, 4.5),
+        false,
+    )
+    let inv_surface_t = if is_dark { 90.0 } else { 20.0 }
+    let inv_on_surface_t = resolve_tone_on(
+        if is_dark { 20.0 } else { 95.0 },
+        inv_surface_t,
+        pick_contrast(contrast, 7.0, 11.0, 21.0),
+        false,
+    )
+    let inv_primary_t = resolve_tone_on(
+        if is_dark { 40.0 } else { 80.0 },
+        inv_surface_t,
+        pick_contrast(contrast, 4.5, 7.0, 7.0),
+        false,
+    )
+
+    // 2. Accent & container pairs (Primary, Secondary, Tertiary, Error)
+    let base_accent = if is_dark { 80.0 } else { 40.0 }
+    let base_container = if is_dark { 30.0 } else { 90.0 }
+    let std_on_accent = if is_dark { 20.0 } else { 100.0 }
+    let std_on_container = if is_dark { 90.0 } else { 30.0 }
+
+    let fidelity_pc_base = if is_fidelity {
+        seed.fix_if_disliked().tone
+    } else {
+        base_container
+    }
+
+    let (primary_t, primary_cont_t) = resolve_accent_pair(
+        base_accent,
+        fidelity_pc_base,
+        highest_surface,
+        is_dark,
+        contrast,
+    )
+    let on_primary_t = resolve_on_tone(primary_t, std_on_accent, 7.0, 11.0, 21.0, contrast, is_fidelity)
+    let on_primary_cont_t = resolve_on_tone(primary_cont_t, std_on_container, 4.5, 7.0, 11.0, contrast, is_fidelity)
+
+    let (secondary_t, secondary_cont_t) = resolve_accent_pair(
+        base_accent,
+        base_container,
+        highest_surface,
+        is_dark,
+        contrast,
+    )
+    let on_secondary_t = resolve_on_tone(secondary_t, std_on_accent, 7.0, 11.0, 21.0, contrast, false)
+    let on_secondary_cont_t = resolve_on_tone(secondary_cont_t, std_on_container, 4.5, 7.0, 11.0, contrast, false)
+
+    let (tertiary_t, tertiary_cont_t) = resolve_accent_pair(
+        base_accent,
+        base_container,
+        highest_surface,
+        is_dark,
+        contrast,
+    )
+    let on_tertiary_t = resolve_on_tone(tertiary_t, std_on_accent, 7.0, 11.0, 21.0, contrast, false)
+    let on_tertiary_cont_t = resolve_on_tone(tertiary_cont_t, std_on_container, 4.5, 7.0, 11.0, contrast, false)
+
+    let (error_t, error_cont_t) = resolve_accent_pair(
+        base_accent,
+        base_container,
+        highest_surface,
+        is_dark,
+        contrast,
+    )
+    let on_error_t = resolve_on_tone(error_t, std_on_accent, 7.0, 11.0, 21.0, contrast, false)
+    let on_error_cont_t = resolve_on_tone(error_cont_t, std_on_container, 4.5, 7.0, 11.0, contrast, false)
+
+    // 3. Fixed accent roles
+    let fixed_tones = resolve_fixed_group(highest_surface, contrast)
+
+    let primary_c = palettes.primary.tone(primary_t)
+    let surface_c = palettes.neutral.tone(surface_t)
+    let on_surface_c = palettes.neutral.tone(on_surface_t)
+    let black = palettes.neutral.tone(0.0)
+
+    ColorScheme {
+        brightness
+
+        primary: primary_c
+        on_primary: palettes.primary.tone(on_primary_t)
+        primary_container: palettes.primary.tone(primary_cont_t)
+        on_primary_container: palettes.primary.tone(on_primary_cont_t)
+        inverse_primary: palettes.primary.tone(inv_primary_t)
+
+        secondary: palettes.secondary.tone(secondary_t)
+        on_secondary: palettes.secondary.tone(on_secondary_t)
+        secondary_container: palettes.secondary.tone(secondary_cont_t)
+        on_secondary_container: palettes.secondary.tone(on_secondary_cont_t)
+
+        tertiary: palettes.tertiary.tone(tertiary_t)
+        on_tertiary: palettes.tertiary.tone(on_tertiary_t)
+        tertiary_container: palettes.tertiary.tone(tertiary_cont_t)
+        on_tertiary_container: palettes.tertiary.tone(on_tertiary_cont_t)
+
+        error: palettes.error.tone(error_t)
+        on_error: palettes.error.tone(on_error_t)
+        error_container: palettes.error.tone(error_cont_t)
+        on_error_container: palettes.error.tone(on_error_cont_t)
+
+        surface: surface_c
+        on_surface: on_surface_c
+        surface_variant: palettes.neutral_variant.tone(surface_var_t)
+        on_surface_variant: palettes.neutral_variant.tone(on_surface_var_t)
+        surface_dim: palettes.neutral.tone(surface_dim_t)
+        surface_bright: palettes.neutral.tone(surface_bright_t)
+        surface_container_lowest: palettes.neutral.tone(sc_lowest_t)
+        surface_container_low: palettes.neutral.tone(sc_low_t)
+        surface_container: palettes.neutral.tone(sc_t)
+        surface_container_high: palettes.neutral.tone(sc_high_t)
+        surface_container_highest: palettes.neutral.tone(sc_highest_t)
+
+        background: surface_c
+        on_background: on_surface_c
+        inverse_surface: palettes.neutral.tone(inv_surface_t)
+        inverse_on_surface: palettes.neutral.tone(inv_on_surface_t)
+        outline: palettes.neutral_variant.tone(outline_t)
+        outline_variant: palettes.neutral_variant.tone(outline_var_t)
+        scrim: black
+        shadow: black
+        surface_tint: primary_c
+
+        primary_fixed: palettes.primary.tone(fixed_tones[0])
+        primary_fixed_dim: palettes.primary.tone(fixed_tones[1])
+        on_primary_fixed: palettes.primary.tone(fixed_tones[2])
+        on_primary_fixed_variant: palettes.primary.tone(fixed_tones[3])
+
+        secondary_fixed: palettes.secondary.tone(fixed_tones[0])
+        secondary_fixed_dim: palettes.secondary.tone(fixed_tones[1])
+        on_secondary_fixed: palettes.secondary.tone(fixed_tones[2])
+        on_secondary_fixed_variant: palettes.secondary.tone(fixed_tones[3])
+
+        tertiary_fixed: palettes.tertiary.tone(fixed_tones[0])
+        tertiary_fixed_dim: palettes.tertiary.tone(fixed_tones[1])
+        on_tertiary_fixed: palettes.tertiary.tone(fixed_tones[2])
+        on_tertiary_fixed_variant: palettes.tertiary.tone(fixed_tones[3])
+    }
+}
+
+/// Generates a Material 3 dynamic `ColorScheme` from an HCT seed color.
+@budget(max_heap_allocs: 0)
+pub fn ColorScheme.from_hct(
+    seed: Hct,
+    brightness: Brightness,
+    variant: DynamicVariant,
+    contrast: Contrast,
+) -> ColorScheme {
+    let palettes = Palettes.from_hct(seed, variant)
+    build_scheme(palettes, seed, brightness, variant, contrast)
+}
+
+/// Generates a Material 3 dynamic `ColorScheme` from a packed `0xRRGGBB` sRGB seed color.
+@budget(max_heap_allocs: 0)
+pub fn ColorScheme.from_seed(
+    seed: u32,
+    brightness: Brightness,
+    variant: DynamicVariant,
+    contrast: Contrast,
+) -> ColorScheme {
+    ColorScheme.from_hct(Hct.from_rgb(seed), brightness, variant, contrast)
+}
+
+/// Generates a Material 3 dynamic `ColorScheme` from a `ui.Color` seed.
+@budget(max_heap_allocs: 0)
+pub fn ColorScheme.from_ui_color(
+    seed: ui.Color,
+    brightness: Brightness,
+    variant: DynamicVariant,
+    contrast: Contrast,
+) -> ColorScheme {
+    ColorScheme.from_hct(Hct.from_ui_color(seed), brightness, variant, contrast)
+}

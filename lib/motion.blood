@@ -1,0 +1,185 @@
+/// Material 3 Expressive motion physics built on Blood's `pkg/motion` and `pkg/ui`.
+///
+/// Material 3 replaces fixed duration-and-easing curves with unit-mass spring physics
+/// specified by `(damping_ratio, stiffness)` across two motion schemes (`expressive` and
+/// `standard`), two functional families (`spatial` for geometry/layout/shape morphs and
+/// `effects` for color/opacity/tint), and three speed tiers (`fast`, `default`, `slow`).
+namespace material.motion
+
+priv const MIN_DURATION: f64 = 0.01
+priv const MAX_DURATION: f64 = 1.0e6
+priv const MAX_BOUNCE: f64 = 0.999
+
+/// Converts Material 3 unit-mass spring physics `(damping_ratio, stiffness)` into a
+/// `motion.Spring { duration, bounce }`.
+///
+/// Uses `omega = sqrt(stiffness)` so `duration = 2*pi / sqrt(stiffness)` clamped to
+/// `pkg/motion`'s `[0.01, 1.0e6]` range. Underdamped and critically damped springs
+/// (`damping_ratio <= 1.0`) map to `bounce = 1.0 - damping_ratio`; overdamped springs
+/// (`damping_ratio > 1.0`) map to `bounce = 1.0 / damping_ratio - 1.0`, clamped to
+/// `[-0.999, 0.999]`. Non-finite or non-positive stiffness falls back to `0.01` s;
+/// non-finite damping falls back to `0.0` bounce (critically damped).
+@budget(max_heap_allocs: 0)
+pub fn spring(damping_ratio: f32, stiffness: f32) -> motion.Spring {
+    let duration: f32 = if !std.f32.is_finite(stiffness) || !(stiffness > 0.0) {
+        MIN_DURATION.to_f32()
+    } else {
+        let raw: f64 = motion.TAU.to_f64() / stiffness.to_f64().sqrt()
+        if !(raw > MIN_DURATION) {
+            MIN_DURATION.to_f32()
+        } else if raw > MAX_DURATION {
+            MAX_DURATION.to_f32()
+        } else {
+            raw.to_f32()
+        }
+    }
+    let bounce: f32 = if !std.f32.is_finite(damping_ratio) {
+        0.0
+    } else if !(damping_ratio > 0.0) {
+        MAX_BOUNCE.to_f32()
+    } else if damping_ratio <= 1.0 {
+        let b: f64 = 1.0 - damping_ratio.to_f64()
+        if b > MAX_BOUNCE { MAX_BOUNCE.to_f32() } else if b < 0.0 { 0.0 } else { b.to_f32() }
+    } else {
+        let b: f64 = (1.0 / damping_ratio.to_f64()) - 1.0
+        if b < -MAX_BOUNCE { (-MAX_BOUNCE).to_f32() } else if b > 0.0 { 0.0 } else { b.to_f32() }
+    }
+    motion.Spring { duration, bounce }
+}
+
+/// Recovers unit-mass stiffness `k = omega^2` from `s` (pair with `motion.zeta(s)` for
+/// the damping ratio).
+@budget(max_heap_allocs: 0)
+pub fn stiffness(s: motion.Spring) -> f32 {
+    let w: f64 = motion.omega(s).to_f64()
+    (w * w).to_f32()
+}
+
+/// Wraps `s` as a symmetric `motion.Token` (`enter == exit == s`) for `ui.View.spring`.
+@budget(max_heap_allocs: 0)
+pub fn token(s: motion.Spring) -> motion.Token {
+    motion.Token { enter: s, exit: s }
+}
+
+/// Selects one of the six spring roles in a Material 3 `MotionScheme`.
+///
+/// Spatial roles drive geometry (position, size, scale, shape morphing) and may overshoot
+/// in expressive schemes. Effects roles drive non-spatial visual properties (color,
+/// opacity, elevation tint) and are critically damped with zero overshoot.
+@derive(Eq, Hash, Show, Copy)
+pub enum SpringRole {
+    FastSpatial
+    DefaultSpatial
+    SlowSpatial
+    FastEffects
+    DefaultEffects
+    SlowEffects
+}
+
+/// True for spatial roles (geometry, layout, shape morph); false for effects roles (color, opacity).
+@budget(max_heap_allocs: 0)
+pub fn SpringRole.is_spatial(role: SpringRole) -> bool {
+    match role {
+        .FastSpatial | .DefaultSpatial | .SlowSpatial => true
+        .FastEffects | .DefaultEffects | .SlowEffects => false
+    }
+}
+
+/// Maps `role` to its `ui.motion.Channel` (`.Geometry` for spatial, `.Fade` for effects)
+/// so reduced-motion policy snaps spatial movement while preserving smooth fades.
+@budget(max_heap_allocs: 0)
+pub fn SpringRole.channel(role: SpringRole) -> ui.motion.Channel {
+    if role.is_spatial() { .Geometry } else { .Fade }
+}
+
+/// Material 3 motion scheme pairing spatial and effects springs across fast, default, and
+/// slow tiers.
+///
+/// Use `MotionScheme.expressive()` for playful, bouncy M3 Expressive motion or
+/// `MotionScheme.standard()` for calm, functional motion.
+@derive(Eq, Hash, Show, Copy)
+pub struct MotionScheme {
+    /// Small spatial interactions: switches, buttons, chips, small shape morphs.
+    pub fast_spatial: motion.Spring
+    /// Mid-sized spatial transitions: cards, menus, dialogs, sheets, FABs.
+    pub default_spatial: motion.Spring
+    /// Large or full-screen spatial transitions: drawers, pages, large containers.
+    pub slow_spatial: motion.Spring
+    /// Small non-spatial effects: state layers, button/icon color and opacity changes.
+    pub fast_effects: motion.Spring
+    /// Standard non-spatial effects: cross-fades and surface color transitions.
+    pub default_effects: motion.Spring
+    /// Large non-spatial effects: full-screen scrims and backdrop fades.
+    pub slow_effects: motion.Spring
+}
+
+/// Material 3 Expressive motion scheme (`ExpressiveMotionTokens`): lively underdamped
+/// spatial springs paired with critically damped effects springs.
+@budget(max_heap_allocs: 0)
+pub fn MotionScheme.expressive() -> MotionScheme {
+    MotionScheme {
+        fast_spatial: spring(0.6, 800.0)
+        default_spatial: spring(0.8, 380.0)
+        slow_spatial: spring(0.8, 200.0)
+        fast_effects: spring(1.0, 3800.0)
+        default_effects: spring(1.0, 1600.0)
+        slow_effects: spring(1.0, 800.0)
+    }
+}
+
+/// Material 3 Standard motion scheme (`StandardMotionTokens`): high-damping spatial
+/// springs with minimal overshoot paired with critically damped effects springs.
+@budget(max_heap_allocs: 0)
+pub fn MotionScheme.standard() -> MotionScheme {
+    MotionScheme {
+        fast_spatial: spring(0.9, 1400.0)
+        default_spatial: spring(0.9, 700.0)
+        slow_spatial: spring(0.9, 300.0)
+        fast_effects: spring(1.0, 3800.0)
+        default_effects: spring(1.0, 1600.0)
+        slow_effects: spring(1.0, 800.0)
+    }
+}
+
+/// Looks up the `motion.Spring` for `role`.
+@budget(max_heap_allocs: 0)
+pub fn MotionScheme.spring(m: MotionScheme, role: SpringRole) -> motion.Spring {
+    match role {
+        .FastSpatial => m.fast_spatial
+        .DefaultSpatial => m.default_spatial
+        .SlowSpatial => m.slow_spatial
+        .FastEffects => m.fast_effects
+        .DefaultEffects => m.default_effects
+        .SlowEffects => m.slow_effects
+    }
+}
+
+/// Looks up `role` as a symmetric `motion.Token` for `ui.View.spring`.
+@budget(max_heap_allocs: 0)
+pub fn MotionScheme.token(m: MotionScheme, role: SpringRole) -> motion.Token {
+    token(m.spring(role))
+}
+
+/// Resolves `role` against `pref` via `ui.motion.Curve.resolve`: `.Full` animates all
+/// roles, `.Reduced` snaps spatial roles while keeping effects animated, and `.Instant`
+/// snaps everything.
+@budget(max_heap_allocs: 0)
+pub fn MotionScheme.curve(m: MotionScheme, role: SpringRole, pref: ui.MotionPref) -> ui.motion.Curve {
+    ui.motion.Curve.resolve(.Spring(m.spring(role)), pref, role.channel(), .None)
+}
+
+/// Converts `role` into a `ui.Transition.Curve` for `ui.Style.transition`.
+///
+/// `pkg/ui` automatically applies the window's active `ui.MotionPref` per animated
+/// property channel (`.Geometry` vs `.Fade`). Use an effects role on nodes that only
+/// animate color or opacity so those properties never overshoot.
+@budget(max_heap_allocs: 0)
+pub fn MotionScheme.transition(m: MotionScheme, role: SpringRole) -> ui.Transition {
+    .Curve(m.spring(role))
+}
+
+/// Returns `s` with its `transition` set to `m.transition(role)`.
+@budget(max_heap_allocs: 0)
+pub fn MotionScheme.style(m: MotionScheme, s: ui.Style, role: SpringRole) -> ui.Style {
+    s.with_transition(m.transition(role))
+}

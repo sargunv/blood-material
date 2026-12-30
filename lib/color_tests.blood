@@ -1,0 +1,467 @@
+/// Unit & invariant tests for `material.color` (CAM16, HCT, TonalPalette,
+/// WCAG/HCT contrast, M3 baseline, and dynamic color schemes).
+namespace material.color
+
+priv fn approx(a: f64, b: f64, tol: f64) -> bool {
+    std.f64.abs(a - b) <= tol
+}
+
+priv fn hue_diff(a: f64, b: f64) -> f64 {
+    let d = std.f64.rem_euclid(a - b + 180.0, 360.0) - 180.0
+    std.f64.abs(d)
+}
+
+test "precomputed CAM16 viewing conditions match D65 closed-form formulas" {
+    let la = (200.0 / std.f64.PI) * y_from_lstar(50.0) / 100.0
+    let rw = 0.401288 * 95.047 + 0.650173 * 100.0 - 0.051461 * 108.883
+    let gw = -0.250268 * 95.047 + 1.204414 * 100.0 + 0.045854 * 108.883
+    let bw = -0.002079 * 95.047 + 0.048952 * 100.0 + 0.953127 * 108.883
+    let d = std.f64.clamp(1.0 - (1.0 / 3.6) * std.f64.exp((-la - 42.0) / 92.0), 0.0, 1.0)
+    let dr = d * (100.0 / rw) + 1.0 - d
+    let dg = d * (100.0 / gw) + 1.0 - d
+    let db = d * (100.0 / bw) + 1.0 - d
+    let k = 1.0 / (5.0 * la + 1.0)
+    let k4 = k * k * k * k
+    let k4f = 1.0 - k4
+    let fl = k4 * la + 0.1 * k4f * k4f * std.f64.cbrt(5.0 * la)
+    let n = y_from_lstar(50.0) / 100.0
+    let z = 1.48 + std.f64.sqrt(n)
+    let nbb = 0.725 / std.f64.pow(n, 0.2)
+    let raf = std.f64.pow((fl * dr * rw) / 100.0, 0.42)
+    let gaf = std.f64.pow((fl * dg * gw) / 100.0, 0.42)
+    let baf = std.f64.pow((fl * db * bw) / 100.0, 0.42)
+    let ra = (400.0 * raf) / (raf + 27.13)
+    let ga = (400.0 * gaf) / (gaf + 27.13)
+    let ba = (400.0 * baf) / (baf + 27.13)
+    let aw = (2.0 * ra + ga + 0.05 * ba) * nbb
+    let t_inner = 1.0 / std.f64.pow(1.64 - std.f64.pow(0.29, n), 0.73)
+
+    assert approx(VC_N, n, 1e-12)
+    assert approx(VC_Z, z, 1e-12)
+    assert approx(VC_NBB, nbb, 1e-12)
+    assert approx(VC_AW, aw, 1e-12)
+    assert approx(VC_FL, fl, 1e-12)
+    assert approx(VC_FL_ROOT, std.f64.pow(fl, 0.25), 1e-12)
+    assert approx(VC_RGB_D_R, dr, 1e-12)
+    assert approx(VC_RGB_D_G, dg, 1e-12)
+    assert approx(VC_RGB_D_B, db, 1e-12)
+    assert approx(VC_T_INNER, t_inner, 1e-12)
+}
+
+test "CIE L* and Y round-trip and endpoints" {
+    assert approx(y_from_lstar(0.0), 0.0, 1e-9)
+    assert approx(y_from_lstar(50.0), 18.418651851244416, 1e-9)
+    assert approx(y_from_lstar(100.0), 100.0, 1e-9)
+    assert approx(lstar_from_y(0.0), 0.0, 1e-9)
+    assert approx(lstar_from_y(100.0), 100.0, 1e-9)
+
+    let samples: [f64; 7] = [0.0, 4.0, 8.0, 25.0, 50.0, 80.0, 100.0]
+    for i in 0..7 {
+        let l = samples[i]
+        assert approx(lstar_from_y(y_from_lstar(l)), l, 1e-9)
+    }
+
+    assert rgb_from_lstar(0.0) == 0x000000u32
+    assert rgb_from_lstar(100.0) == 0xffffffu32
+    assert approx(lstar_from_rgb(0x000000u32), 0.0, 1e-9)
+    assert approx(lstar_from_rgb(0xffffffu32), 100.0, 1e-9)
+}
+
+test "HCT and CAM16 golden values match material-color-utilities" {
+    // Pure red #FF0000
+    let red = Hct.from_rgb(0xff0000u32)
+    assert approx(red.hue, 27.408, 0.01)
+    assert approx(red.chroma, 113.358, 0.01)
+    assert approx(red.tone, 53.233, 0.01)
+
+    // Pure green #00FF00
+    let green = Hct.from_rgb(0x00ff00u32)
+    assert approx(green.hue, 142.140, 0.01)
+    assert approx(green.chroma, 108.410, 0.01)
+    assert approx(green.tone, 87.737, 0.01)
+
+    // Pure blue #0000FF
+    let blue = Hct.from_rgb(0x0000ffu32)
+    assert approx(blue.hue, 282.788, 0.01)
+    assert approx(blue.chroma, 87.231, 0.01)
+    assert approx(blue.tone, 32.303, 0.01)
+
+    // Material 3 baseline purple #6750A4
+    let m3 = Hct.from_rgb(BASELINE_SEED)
+    assert approx(m3.hue, 298.981, 0.01)
+    assert approx(m3.chroma, 47.857, 0.01)
+    assert approx(m3.tone, 40.083, 0.01)
+
+    // Google Blue #4285F4
+    let gblue = Hct.from_rgb(0x4285f4u32)
+    assert approx(gblue.hue, 265.979, 0.01)
+    assert approx(gblue.chroma, 62.269, 0.01)
+    assert approx(gblue.tone, 56.550, 0.01)
+
+    // CAM16 JCH round-trip
+    let cam = Cam16.from_rgb(0x6750a4u32)
+    let rt = Cam16.from_jch(cam.j, cam.chroma, cam.hue)
+    assert rt.to_rgb() == 0x6750a4u32
+}
+
+test "HCT solver exact round-trip and gamut clamping" {
+    let colors: [u32; 8] = [
+        0xff0000u32,
+        0x00ff00u32,
+        0x0000ffu32,
+        0x6750a4u32,
+        0x4285f4u32,
+        0x006e1cu32,
+        0xffb300u32,
+        0x000000u32,
+    ]
+    for i in 0..8 {
+        let c = colors[i]
+        let h = Hct.from_rgb(c)
+        let solved = Hct.new(h.hue, h.chroma, h.tone)
+        assert solved.to_rgb() == c
+        assert ui_color_to_rgb(solved.to_ui_color()) == c
+        assert Hct.from_ui_color(solved.to_ui_color()).to_rgb() == c
+    }
+
+    // Out-of-gamut chroma (120 at tone 92) clips chroma while holding tone and hue.
+    let clipped = Hct.new(280.0, 120.0, 92.0)
+    assert approx(clipped.tone, 92.0, 0.5)
+    assert hue_diff(clipped.hue, 280.0) < 3.0
+    assert clipped.chroma < 120.0 && clipped.chroma > 5.0
+
+    // Extreme near-white and near-black tones stay monotonic and valid without wrap glitches.
+    let near_white = Hct.new(30.0, 80.0, 99.5)
+    assert approx(near_white.tone, 99.5, 0.6)
+    let near_black = Hct.new(30.0, 80.0, 0.5)
+    assert approx(near_black.tone, 0.5, 0.6)
+    assert Hct.new(120.0, 50.0, 0.0).to_rgb() == 0x000000u32
+    assert Hct.new(120.0, 50.0, 100.0).to_rgb() == 0xffffffu32
+}
+
+test "HCT mutators and DislikeAnalyzer" {
+    let base = Hct.from_rgb(BASELINE_SEED)
+    let shifted = base.with_tone(80.0)
+    assert approx(shifted.tone, 80.0, 0.5)
+    assert hue_diff(shifted.hue, base.hue) < 2.0
+
+    let rotated = base.with_hue(150.0)
+    assert hue_diff(rotated.hue, 150.0) < 2.0
+    assert approx(rotated.tone, base.tone, 0.5)
+
+    let muted = base.with_chroma(12.0)
+    assert approx(muted.chroma, 12.0, 1.0)
+
+    // Dark olive yellow-green is disliked and fixed to tone 70.
+    let olive = Hct.new(100.0, 40.0, 40.0)
+    assert olive.is_disliked()
+    let fixed = olive.fix_if_disliked()
+    assert !fixed.is_disliked()
+    assert approx(fixed.tone, 70.0, 0.6)
+
+    // Purple is not disliked.
+    assert !base.is_disliked()
+    assert base.fix_if_disliked() == base
+}
+
+priv fn wcag_ratio(a: ui.Color, b: ui.Color) -> f64 {
+    color.contrast_ratio(
+        color.Rgb.new(a.r, a.g, a.b),
+        color.Rgb.new(b.r, b.g, b.b),
+    )
+}
+
+test "contrast helpers agree with color package WCAG contrast" {
+    assert approx(contrast_ratio_tones(0.0, 100.0), 21.0, 1e-6)
+    assert approx(contrast_ratio_tones(50.0, 50.0), 1.0, 1e-6)
+
+    let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let black = ui.Color.from_rgb(0x000000u32, 1.0)
+    assert approx(contrast_ratio(white, black), 21.0, 1e-3)
+    assert approx(wcag_ratio(white, black), 21.0, 1e-3)
+
+    // Cross-check tone-based contrast against sRGB-based color.contrast_ratio.
+    let c40 = ui.Color.from_rgb(rgb_from_lstar(40.0), 1.0)
+    let c90 = ui.Color.from_rgb(rgb_from_lstar(90.0), 1.0)
+    assert approx(contrast_ratio_tones(40.0, 90.0), wcag_ratio(c40, c90), 0.15)
+
+    // Lighter / darker tone solving guarantees requested contrast.
+    let .Some(lt) = lighter_tone(20.0, 7.0) else { assert false; return }
+    assert contrast_ratio_tones(20.0, lt) >= 7.0
+
+    let .Some(dt) = darker_tone(90.0, 4.5) else { assert false; return }
+    assert contrast_ratio_tones(90.0, dt) >= 4.5
+
+    // Impossible targets return None, clamped variants hit bounds.
+    assert lighter_tone(95.0, 7.0).is_none()
+    assert darker_tone(5.0, 7.0).is_none()
+    assert lighter_tone_clamped(95.0, 7.0) == 100.0
+    assert darker_tone_clamped(5.0, 7.0) == 0.0
+}
+
+test "TonalPalette tones are strictly monotonic across the tone ramp" {
+    let pal = TonalPalette.from_rgb(0x4285f4u32)
+    let ramp: [f64; 13] = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 95.0, 99.0, 100.0]
+    let prev_l: f64 = -1.0
+    for i in 0..13 {
+        let t = ramp[i]
+        let rgb = pal.tone_rgb(t)
+        let actual_l = lstar_from_rgb(rgb)
+        assert actual_l > prev_l
+        assert approx(actual_l, t, 0.6)
+        assert ui_color_to_rgb(pal.tone(t)) == rgb
+        assert pal.tone_hct(t).to_rgb() == rgb
+        prev_l = actual_l
+    }
+}
+
+test "M3 baseline light and dark schemes match official tokens and pass WCAG contrast" {
+    let light = ColorScheme.baseline_light()
+    let dark = ColorScheme.baseline_dark()
+
+    assert !light.is_dark()
+    assert dark.is_dark()
+    assert ColorScheme.baseline(.Light, .Standard) == light
+    assert ColorScheme.baseline(.Dark, .Standard) == dark
+
+    // Spot-check official M3 baseline hex tokens.
+    assert ui_color_to_rgb(light.primary) == 0x6750a4u32
+    assert ui_color_to_rgb(light.on_primary) == 0xffffffu32
+    assert ui_color_to_rgb(light.primary_container) == 0xeaddffu32
+    assert ui_color_to_rgb(light.on_primary_container) == 0x4f378bu32
+    assert ui_color_to_rgb(light.surface) == 0xfef7ffu32
+    assert ui_color_to_rgb(light.surface_container) == 0xf3edf7u32
+    assert ui_color_to_rgb(light.on_surface) == 0x1d1b20u32
+    assert ui_color_to_rgb(light.outline) == 0x79747eu32
+
+    assert ui_color_to_rgb(dark.primary) == 0xd0bcffu32
+    assert ui_color_to_rgb(dark.on_primary) == 0x381e72u32
+    assert ui_color_to_rgb(dark.primary_container) == 0x4f378bu32
+    assert ui_color_to_rgb(dark.on_primary_container) == 0xeaddffu32
+    assert ui_color_to_rgb(dark.surface) == 0x141218u32
+    assert ui_color_to_rgb(dark.surface_container) == 0x211f26u32
+    assert ui_color_to_rgb(dark.on_surface) == 0xe6e0e9u32
+    assert ui_color_to_rgb(dark.outline) == 0x938f99u32
+
+    // Fixed roles remain identical across Light and Dark themes.
+    assert light.primary_fixed == dark.primary_fixed
+    assert light.primary_fixed_dim == dark.primary_fixed_dim
+    assert light.on_primary_fixed == dark.on_primary_fixed
+    assert light.on_primary_fixed_variant == dark.on_primary_fixed_variant
+    assert light.secondary_fixed == dark.secondary_fixed
+    assert light.tertiary_fixed == dark.tertiary_fixed
+
+    // Baseline foreground/background contrast checks via color.contrast_ratio (>= 4.5 WCAG AA).
+    assert wcag_ratio(light.on_primary, light.primary) >= 4.5
+    assert wcag_ratio(light.on_primary_container, light.primary_container) >= 4.5
+    assert wcag_ratio(light.on_secondary, light.secondary) >= 4.5
+    assert wcag_ratio(light.on_tertiary, light.tertiary) >= 4.5
+    assert wcag_ratio(light.on_error, light.error) >= 4.5
+    assert wcag_ratio(light.on_surface, light.surface) >= 4.5
+    assert wcag_ratio(light.on_surface_variant, light.surface) >= 4.5
+    assert wcag_ratio(light.inverse_on_surface, light.inverse_surface) >= 4.5
+
+    assert wcag_ratio(dark.on_primary, dark.primary) >= 4.5
+    assert wcag_ratio(dark.on_primary_container, dark.primary_container) >= 4.5
+    assert wcag_ratio(dark.on_secondary, dark.secondary) >= 4.5
+    assert wcag_ratio(dark.on_tertiary, dark.tertiary) >= 4.5
+    assert wcag_ratio(dark.on_error, dark.error) >= 4.5
+    assert wcag_ratio(dark.on_surface, dark.surface) >= 4.5
+    assert wcag_ratio(dark.on_surface_variant, dark.surface) >= 4.5
+    assert wcag_ratio(dark.inverse_on_surface, dark.inverse_surface) >= 4.5
+
+    // Medium and High contrast baseline schemes achieve stronger contrast than Standard.
+    let light_hi = ColorScheme.baseline(.Light, .High)
+    let dark_hi = ColorScheme.baseline(.Dark, .High)
+    assert contrast_ratio(light_hi.on_surface, light_hi.surface) >= contrast_ratio(light.on_surface, light.surface)
+    assert contrast_ratio(dark_hi.on_surface, dark_hi.surface) >= contrast_ratio(dark.on_surface, dark.surface)
+}
+
+priv fn assert_scheme_invariants(s: ColorScheme, contrast: Contrast) {
+    // Surface container hierarchy is strictly monotonic.
+    let l0 = lstar_from_rgb(ui_color_to_rgb(s.surface_container_lowest))
+    let l1 = lstar_from_rgb(ui_color_to_rgb(s.surface_container_low))
+    let l2 = lstar_from_rgb(ui_color_to_rgb(s.surface_container))
+    let l3 = lstar_from_rgb(ui_color_to_rgb(s.surface_container_high))
+    let l4 = lstar_from_rgb(ui_color_to_rgb(s.surface_container_highest))
+    if s.is_dark() {
+        assert l0 < l1 && l1 < l2 && l2 < l3 && l3 < l4
+    } else {
+        assert l0 > l1 && l1 > l2 && l2 > l3 && l3 > l4
+    }
+
+    // Core semantic roles meet WCAG AA (4.5:1) at all contrast levels (evaluated via color.contrast_ratio).
+    let min_text: f64 = match contrast {
+        .Standard => 4.5
+        .Medium => 7.0
+        .High => 7.0
+    }
+    assert wcag_ratio(s.on_surface, s.surface) >= min_text
+    assert wcag_ratio(s.on_surface, s.surface_dim) >= min_text
+    assert wcag_ratio(s.on_surface, s.surface_bright) >= min_text
+    assert wcag_ratio(s.on_surface_variant, s.surface) >= 4.5
+    assert wcag_ratio(s.inverse_on_surface, s.inverse_surface) >= min_text
+
+    assert wcag_ratio(s.on_primary, s.primary) >= 4.5
+    assert wcag_ratio(s.on_primary_container, s.primary_container) >= 4.5
+    assert wcag_ratio(s.on_secondary, s.secondary) >= 4.5
+    assert wcag_ratio(s.on_secondary_container, s.secondary_container) >= 4.5
+    assert wcag_ratio(s.on_tertiary, s.tertiary) >= 4.5
+    assert wcag_ratio(s.on_tertiary_container, s.tertiary_container) >= 4.5
+    assert wcag_ratio(s.on_error, s.error) >= 4.5
+    assert wcag_ratio(s.on_error_container, s.error_container) >= 4.5
+
+    assert wcag_ratio(s.on_primary_fixed, s.primary_fixed) >= 4.5
+    assert wcag_ratio(s.on_primary_fixed, s.primary_fixed_dim) >= 4.5
+    assert wcag_ratio(s.on_primary_fixed_variant, s.primary_fixed) >= 4.5
+    assert wcag_ratio(s.on_primary_fixed_variant, s.primary_fixed_dim) >= 4.5
+
+    // Primary / secondary / tertiary / error accents & outline stand out against highest surface.
+    let highest = if s.is_dark() { s.surface_bright } else { s.surface_dim }
+    assert wcag_ratio(s.primary, highest) >= 4.5
+    assert wcag_ratio(s.secondary, highest) >= 4.5
+    assert wcag_ratio(s.tertiary, highest) >= 4.5
+    assert wcag_ratio(s.error, highest) >= 4.5
+
+    let min_outline: f64 = match contrast {
+        .Standard => 3.0
+        .Medium => 4.5
+        .High => 7.0
+    }
+    assert wcag_ratio(s.outline, highest) >= min_outline
+    if contrast is .Medium {
+        assert wcag_ratio(s.outline_variant, highest) >= 3.0
+    } else if contrast is .High {
+        assert wcag_ratio(s.outline_variant, highest) >= 4.5
+    }
+
+    // Surface tint matches primary; scrim & shadow are black.
+    assert s.surface_tint == s.primary
+    assert ui_color_to_rgb(s.scrim) == 0x000000u32
+    assert ui_color_to_rgb(s.shadow) == 0x000000u32
+}
+
+test "dynamic color schemes satisfy invariants across all variants, polarities, contrasts, and seeds" {
+    let seeds: [u32; 6] = [
+        0x6750a4u32, // M3 purple
+        0x4285f4u32, // Google blue
+        0xff0000u32, // Pure red
+        0xffe600u32, // Bright yellow
+        0x4a4300u32, // Disliked dark olive
+        0x101010u32, // Near-black
+    ]
+    let variants: [DynamicVariant; 5] = [.TonalSpot, .Expressive, .Vibrant, .Neutral, .Fidelity]
+    let brightnesses: [Brightness; 2] = [.Light, .Dark]
+    let contrasts: [Contrast; 3] = [.Standard, .Medium, .High]
+
+    for si in 0..6 {
+        for vi in 0..5 {
+            for bi in 0..2 {
+                for ci in 0..3 {
+                    let s = ColorScheme.from_seed(seeds[si], brightnesses[bi], variants[vi], contrasts[ci])
+                    assert_scheme_invariants(s, contrasts[ci])
+                }
+            }
+        }
+    }
+}
+
+test "dynamic variants produce distinct palette signatures" {
+    let seed = 0x4285f4u32
+    let seed_hct = Hct.from_rgb(seed)
+
+    let tonal = Palettes.from_rgb(seed, .TonalSpot)
+    let expr = Palettes.from_rgb(seed, .Expressive)
+    let vib = Palettes.from_rgb(seed, .Vibrant)
+    let neut = Palettes.from_rgb(seed, .Neutral)
+    let fid = Palettes.from_rgb(seed, .Fidelity)
+
+    // Expressive shifts primary hue by +240 deg.
+    let expected_expr_hue = std.f64.rem_euclid(seed_hct.hue + 240.0, 360.0)
+    assert hue_diff(expr.primary.hue, expected_expr_hue) < 0.01
+
+    // Chroma ordering: Vibrant > TonalSpot > Neutral.
+    assert vib.primary.chroma > tonal.primary.chroma
+    assert tonal.primary.chroma > neut.primary.chroma
+
+    // Fidelity preserves seed hue & chroma in primary palette.
+    assert approx(fid.primary.hue, seed_hct.hue, 0.01)
+    assert approx(fid.primary.chroma, seed_hct.chroma, 0.01)
+
+    // Google Blue (tone ~56.6) falls in the 50..59 awkward zone so Fidelity snaps primary_container to 49
+    // so white text achieves >= 4.5:1 contrast; purple (#6750A4, tone ~40.1) preserves its exact tone.
+    let fid_blue = ColorScheme.from_seed(seed, .Light, .Fidelity, .Standard)
+    let blue_pc = Hct.from_ui_color(fid_blue.primary_container)
+    assert hue_diff(blue_pc.hue, seed_hct.hue) < 1.5
+    assert approx(blue_pc.tone, 49.0, 0.6)
+
+    let purple_hct = Hct.from_rgb(BASELINE_SEED)
+    let fid_purple = ColorScheme.from_seed(BASELINE_SEED, .Light, .Fidelity, .Standard)
+    let purple_pc = Hct.from_ui_color(fid_purple.primary_container)
+    assert hue_diff(purple_pc.hue, purple_hct.hue) < 1.5
+    assert approx(purple_pc.tone, purple_hct.tone, 0.6)
+
+    // from_ui_color agrees with from_seed.
+    let via_ui = ColorScheme.from_ui_color(ui.Color.from_rgb(seed, 1.0), .Dark, .Expressive, .Medium)
+    let via_rgb = ColorScheme.from_seed(seed, .Dark, .Expressive, .Medium)
+    assert via_ui == via_rgb
+}
+
+test "Contrast.level returns canonical MCU levels" {
+    assert Contrast.Standard.level() == 0.0
+    assert Contrast.Medium.level() == 0.5
+    assert Contrast.High.level() == 1.0
+}
+
+test "non-finite inputs and invalid contrast ratios are handled safely" {
+    let nan = std.f64.NAN
+    let inf = std.f64.INFINITY
+    let ninf = std.f64.NEG_INFINITY
+
+    // Invalid contrast ratios (< 1.0, > 21.0, NaN) and NaN tones return None.
+    assert lighter_tone(nan, 4.5).is_none()
+    assert darker_tone(nan, 4.5).is_none()
+    assert lighter_tone(50.0, nan).is_none()
+    assert darker_tone(50.0, nan).is_none()
+    assert lighter_tone(50.0, 0.5).is_none()
+    assert darker_tone(50.0, 0.5).is_none()
+    assert lighter_tone(50.0, 25.0).is_none()
+    assert darker_tone(50.0, 25.0).is_none()
+    assert lighter_tone_clamped(nan, 4.5) == 100.0
+    assert darker_tone_clamped(nan, 4.5) == 0.0
+
+    // Non-finite hue/chroma/tone sanitize to finite values without NaN leakage.
+    let h_nan = Hct.new(nan, nan, nan)
+    assert std.f64.is_finite(h_nan.hue) && std.f64.is_finite(h_nan.chroma) && std.f64.is_finite(h_nan.tone)
+    assert h_nan.to_rgb() == 0x000000u32
+
+    let h_inf = Hct.new(inf, inf, inf)
+    assert std.f64.is_finite(h_inf.hue) && std.f64.is_finite(h_inf.chroma) && std.f64.is_finite(h_inf.tone)
+    assert h_inf.to_rgb() == 0xffffffu32
+
+    let pal_nan = TonalPalette.new(nan, ninf)
+    assert pal_nan.hue == 0.0 && pal_nan.chroma == 0.0
+    assert pal_nan.tone_rgb(nan) == 0x000000u32
+
+    let cam_nan = Cam16.from_xyz(nan, 50.0, 50.0)
+    assert cam_nan.j == 0.0 && cam_nan.chroma == 0.0
+    let jch_nan = Cam16.from_jch(nan, inf, ninf)
+    assert jch_nan.j == 0.0 && jch_nan.chroma == 0.0 && jch_nan.hue == 0.0
+    assert jch_nan.to_rgb() == 0x000000u32
+
+    // Extreme low-tone in-gamut color converges via Newton solver without snapping to max chroma.
+    let dark_low_c = Hct.new(280.0, 5.0, 2.0)
+    assert approx(dark_low_c.tone, 2.0, 0.6)
+    assert dark_low_c.chroma < 12.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_dynamic_probe() -> u32 {
+    let s = ColorScheme.from_seed(0x4285f4u32, .Dark, .Expressive, .Medium)
+    ui_color_to_rgb(s.primary) ^ ui_color_to_rgb(s.surface_container)
+}
+
+test "dynamic scheme generation is completely allocation-free" {
+    let h = zero_alloc_dynamic_probe()
+    assert h != 0u32
+}

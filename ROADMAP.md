@@ -23,13 +23,13 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 
 ## Foundations & Tokens
 
-- [ ] **Design Tokens & Theme Service (`material.Theme` via `service`/`provide`)** — [Design tokens](https://m3.material.io/foundations/design-tokens/overview) · [Applying M3 Expressive](https://m3.material.io/foundations/usability/applying-m3-expressive)
-- [ ] **Color System (HCT, Tonal Palettes, 40+ Roles, Baseline & Contrast)** — [Color system](https://m3.material.io/styles/color/system/overview) · [Color roles](https://m3.material.io/styles/color/roles) · [Baseline scheme](https://m3.material.io/styles/color/static/baseline) · [Contrast](https://m3.material.io/foundations/designing/color-contrast)
-- [ ] **Dynamic Color Schemes (TonalSpot, Expressive, Vibrant, Fidelity, Neutral)** — [Dynamic color](https://m3.material.io/styles/color/dynamic/choosing-a-source) · [Choosing a scheme](https://m3.material.io/styles/color/choosing-a-scheme)
+- [x] **Design Tokens & Theme Service (`material.Theme` via `service`/`provide`)** — [Design tokens](https://m3.material.io/foundations/design-tokens/overview) · [Applying M3 Expressive](https://m3.material.io/foundations/usability/applying-m3-expressive)
+- [x] **Color System (HCT, Tonal Palettes, 40+ Roles, Baseline & Contrast)** — [Color system](https://m3.material.io/styles/color/system/overview) · [Color roles](https://m3.material.io/styles/color/roles) · [Baseline scheme](https://m3.material.io/styles/color/static/baseline) · [Contrast](https://m3.material.io/foundations/designing/color-contrast)
+- [x] **Dynamic Color Schemes (TonalSpot, Expressive, Vibrant, Fidelity, Neutral)** — [Dynamic color](https://m3.material.io/styles/color/dynamic/choosing-a-source) · [Choosing a scheme](https://m3.material.io/styles/color/choosing-a-scheme)
 - [ ] **Typography Scale & Editorial Treatments** — [Typography overview](https://m3.material.io/styles/typography/overview) · [Type scale tokens](https://m3.material.io/styles/typography/type-scale-tokens) · [Editorial treatments](https://m3.material.io/styles/typography/editorial-treatments)
-- [ ] **Shape Scale & Corner Radius Tokens** — [Shape overview](https://m3.material.io/styles/shape/overview-principles) · [Corner radius scale](https://m3.material.io/styles/shape/corner-radius-scale)
-- [ ] **Expressive Shape Library & Morphing (`RoundedPolygon`, `Morph`, 35 Material Shapes)** — [Shape morph](https://m3.material.io/styles/shape/shape-morph)
-- [ ] **Motion Physics (`MotionScheme` Expressive & Standard Spatial/Effects Springs)** — [Motion overview](https://m3.material.io/styles/motion/overview/how-it-works) · [Motion specs](https://m3.material.io/styles/motion/overview/specs) · [Transition patterns](https://m3.material.io/styles/motion/transitions/transition-patterns)
+- [x] **Shape Scale & Corner Radius Tokens** — [Shape overview](https://m3.material.io/styles/shape/overview-principles) · [Corner radius scale](https://m3.material.io/styles/shape/corner-radius-scale)
+- [ ] **Expressive Shape Library & Morphing (`RoundedPolygon`, `Morph`, 35 Material Shapes)** *(core `RoundedPolygon`, `Morph`, portable tessellator & 13/35 curated presets implemented)* — [Shape morph](https://m3.material.io/styles/shape/shape-morph)
+- [x] **Motion Physics (`MotionScheme` Expressive & Standard Spatial/Effects Springs)** — [Motion overview](https://m3.material.io/styles/motion/overview/how-it-works) · [Motion specs](https://m3.material.io/styles/motion/overview/specs) · [Transition patterns](https://m3.material.io/styles/motion/transitions/transition-patterns)
 - [ ] **Elevation & Tonal Surfaces** — [Elevation overview](https://m3.material.io/styles/elevation/overview) · [Elevation tokens](https://m3.material.io/styles/elevation/tokens)
 - [ ] **Interaction States, State Layers & Ripples** — [States overview](https://m3.material.io/foundations/interaction/states/overview) · [State layers](https://m3.material.io/foundations/interaction/states/state-layers)
 - [ ] **Icons Integration** — [Icons overview](https://m3.material.io/styles/icons/overview) · [Applying icons](https://m3.material.io/styles/icons/applying-icons)
@@ -41,7 +41,7 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 
 ### Actions
 
-- [ ] **Buttons (Filled, Tonal, Elevated, Outlined, Text, Toggle & Shape Morphing)** — [Overview](https://m3.material.io/components/buttons/overview) · [Specs](https://m3.material.io/components/buttons/specs) · [Guidelines](https://m3.material.io/components/buttons/guidelines)
+- [x] **Buttons (Filled, Tonal, Elevated, Outlined, Text, Toggle & Shape Morphing)** — [Overview](https://m3.material.io/components/buttons/overview) · [Specs](https://m3.material.io/components/buttons/specs) · [Guidelines](https://m3.material.io/components/buttons/guidelines)
 - [ ] **Icon Buttons (Standard, Filled, Tonal, Outlined, Toggle & Widths)** — [Overview](https://m3.material.io/components/icon-buttons/overview) · [Specs](https://m3.material.io/components/icon-buttons/specs) · [Guidelines](https://m3.material.io/components/icon-buttons/guidelines)
 - [ ] **Split Button** — [Overview](https://m3.material.io/components/split-button/overview) · [Specs](https://m3.material.io/components/split-button/specs) · [Guidelines](https://m3.material.io/components/split-button/guidelines)
 - [ ] **Button Groups (Standard & Connected)** — [Overview](https://m3.material.io/components/button-groups/overview) · [Specs](https://m3.material.io/components/button-groups/specs) · [Guidelines](https://m3.material.io/components/button-groups/guidelines)

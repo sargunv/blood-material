@@ -1,99 +1,575 @@
-/// Minimal Blood UI showcase stub for blood-material.
+/// Interactive Material 3 Expressive showcase for `blood-material`.
+///
+/// Demonstrates `material.Theme`, HCT/CAM16 dynamic color schemes (`material.color`),
+/// Expressive vs Standard spring physics (`material.motion`), polygon morphing
+/// (`material.shape`), and M3E Buttons (Filled, Tonal, Elevated, Outlined, Text, Toggle,
+/// XS..XL sizes, Round/Square shapes, press corner morphing, and clipped circular ripples).
 namespace material.demo
+
+priv const SEED_COUNT: u64 = 5u64
+priv const SHAPE_COUNT: u64 = 8u64
 
 @derive(Copy, Eq)
 pub enum Msg {
-    Increment
-    Reset
-    ToggleTheme
+    ToggleBrightness
+    ToggleMotion
+    ToggleContrast
+    ToggleShapeStyle
+    SetSeed { index: u64 }
+    SetVariant { variant: material.color.DynamicVariant }
+    TapAction { tag: u64 }
+    ToggleDemo { index: u64 }
+    SelectShape { index: u64 }
+    NextShape
+    Press { ev: material.PressEvent }
 }
 
-@derive(Copy)
+priv fn wrap_press(ev: material.PressEvent) -> Msg {
+    .Press { ev }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn seed_hex(index: u64) -> u32 {
+    match index % SEED_COUNT {
+        0u64 => material.color.BASELINE_SEED
+        1u64 => 0xd94e4eu32
+        2u64 => 0x006a6au32
+        3u64 => 0x2e7d32u32
+        _ => 0x9c6b00u32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn seed_name(index: u64) -> str {
+    match index % SEED_COUNT {
+        0u64 => "Baseline"
+        1u64 => "Coral"
+        2u64 => "Teal"
+        3u64 => "Emerald"
+        _ => "Amber"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn showcase_preset(index: u64) -> material.shape.Preset {
+    match index % SHAPE_COUNT {
+        0u64 => .SoftBurst
+        1u64 => .Cookie9
+        2u64 => .Clover4
+        3u64 => .Sunny
+        4u64 => .Arch
+        5u64 => .Circle
+        6u64 => .Pill
+        _ => .Slanted
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn variant_name(v: material.color.DynamicVariant) -> str {
+    match v {
+        .TonalSpot => "TonalSpot"
+        .Expressive => "Expressive"
+        .Vibrant => "Vibrant"
+        .Neutral => "Neutral"
+        .Fidelity => "Fidelity"
+    }
+}
+
+/// Application state for the M3E showcase. Caches the active `ColorScheme` and polygon
+/// `Morph` so animation frames perform zero HCT math and zero polygon allocations.
 pub struct Model {
-    pub count: u64 = 0
-    pub dark: bool = true
+    pub brightness: material.color.Brightness = .Dark
+    pub seed_index: u64 = 0u64
+    pub variant: material.color.DynamicVariant = .Expressive
+    pub contrast: material.color.Contrast = .Standard
+    pub expressive_motion: bool = true
+    pub button_shape: material.ButtonShape = .Round
+    pub toggles: [bool; 4] = [true, false, false, true]
+    pub tap_count: u64 = 0u64
+    pub last_action: u64 = 0u64
+    pub shape_a: u64 = 0u64
+    pub shape_b: u64 = 1u64
+    pub morph_forward: bool = false
+    pub press: material.Press = material.Press {}
+    pub scheme: material.color.ColorScheme = material.color.ColorScheme.from_seed(
+        material.color.BASELINE_SEED,
+        .Dark,
+        .Expressive,
+        .Standard,
+    )
+    pub morph: material.shape.Morph = material.shape.Morph.new(
+        material.shape.soft_burst(),
+        material.shape.cookie9(),
+    )
+}
+
+pub fn Model.new() -> Model {
+    let m = Model {}
+    m.recompute_scheme()
+    move m
+}
+
+priv fn Model.recompute_scheme(mut s: Model) {
+    if s.seed_index == 0u64 && s.variant is .TonalSpot && s.contrast is .Standard {
+        s.scheme = match s.brightness {
+            .Dark => material.color.ColorScheme.baseline_dark()
+            .Light => material.color.ColorScheme.baseline_light()
+        }
+    } else {
+        s.scheme = material.color.ColorScheme.from_seed(
+            seed_hex(s.seed_index),
+            s.brightness,
+            s.variant,
+            s.contrast,
+        )
+    }
+}
+
+priv fn Model.active_shape_index(s: Model) -> u64 {
+    if s.morph_forward { s.shape_b } else { s.shape_a }
+}
+
+priv fn Model.morph_to(mut s: Model, next_index: u64) {
+    let target = next_index % SHAPE_COUNT
+    if target == s.active_shape_index() { return }
+    if s.morph_forward {
+        s.shape_a = target
+        s.morph = material.shape.Morph.new(
+            showcase_preset(s.shape_a).polygon(),
+            showcase_preset(s.shape_b).polygon(),
+        )
+        s.morph_forward = false
+    } else {
+        s.shape_b = target
+        s.morph = material.shape.Morph.new(
+            showcase_preset(s.shape_a).polygon(),
+            showcase_preset(s.shape_b).polygon(),
+        )
+        s.morph_forward = true
+    }
+}
+
+priv fn draw_swatch(mut v: ui.View<Msg>, key: str, label: str, fill: ui.Color, ink: ui.Color) {
+    let chip_st = v.style(ui.Style {
+        bg: .Some(fill)
+        radius: material.shape.RADIUS_MEDIUM
+        corners: .Rounded
+        pad: ui.Insets.zero()
+    })
+    let text_st = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+        color: .Some(ink)
+    })
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, style: chip_st }) { mut v =>
+        v.text_box("lbl", label, .Fill, .Fill, text_st)
+    }
 }
 
 priv fn draw_themed(s: Model, mut v: ui.View<Msg>) needs { material.Theme } {
     let c = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let sh = material.Theme.shapes()
 
-    let root = v.style(ui.Style {
+    let surface_transition = mo.transition(.DefaultEffects)
+    let root_st = v.style(ui.Style {
         bg: .Some(c.surface)
-        pad: ui.Insets.all(24.0)
-        transition: .Curve(motion.SETTLE.enter)
+        pad: ui.Insets.all(20.0)
+        clip_children: true
+        transition: surface_transition
     })
-    let card = v.style(ui.Style {
-        bg: .Some(c.surface_container)
+    let card_st = v.style(sh.extra_large.apply(ui.Style {
+        bg: .Some(c.surface_container_low)
         border: .Some(c.outline_variant)
         border_w: 1.0
-        radius: 16.0
-        corners: .Rounded
-        pad: ui.Insets.all(20.0)
-        transition: .Curve(motion.SETTLE.enter)
-    })
-    let heading = v.style(ui.Style {
-        font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD)
+        pad: ui.Insets.all(16.0)
+        transition: surface_transition
+    }))
+    let subcard_st = v.style(sh.large.apply(ui.Style {
+        bg: .Some(c.surface)
+        border: .Some(c.outline_variant)
+        border_w: 1.0
+        pad: ui.Insets.xy(14.0, 12.0)
+        transition: surface_transition
+    }))
+    let title_st = v.style(ui.Style {
+        font: ui.Font { line_height: 34.0, trim_line_height: false, ..ui.Font.sized(26.0, ui.FACE_SEMIBOLD) }
         color: .Some(c.on_surface)
     })
-    let body = v.style(ui.Style {
-        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+    let section_st = v.style(ui.Style {
+        font: ui.Font { line_height: 24.0, trim_line_height: false, ..ui.Font.sized(17.0, ui.FACE_SEMIBOLD) }
+        color: .Some(c.on_surface)
+    })
+    let label_st = v.style(ui.Style {
+        font: ui.Font { line_height: 20.0, trim_line_height: false, ..ui.Font.sized(13.0, ui.FACE_MEDIUM) }
         color: .Some(c.on_surface_variant)
     })
-    let pill = v.style(ui.Style {
-        bg: .Some(c.primary)
-        hover_bg: .Some(ui.Color.over_srgb(c.primary, c.on_primary, 0.08))
-        pressed_bg: .Some(ui.Color.over_srgb(c.primary, c.on_primary, 0.12))
-        color: .Some(c.on_primary)
-        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+    let badge_st = v.style(ui.Style {
+        bg: .Some(c.tertiary_container)
         corners: .Capsule
-        pad: ui.Insets.xy(20.0, 10.0)
-        transition: .Curve(motion.SNAP.enter)
+        pad: ui.Insets.zero()
+        transition: surface_transition
     })
-    let tonal = v.style(ui.Style {
-        bg: .Some(c.surface)
-        hover_bg: .Some(ui.Color.over_srgb(c.surface, c.on_surface, 0.08))
-        pressed_bg: .Some(ui.Color.over_srgb(c.surface, c.on_surface, 0.12))
-        border: .Some(c.outline_variant)
-        border_w: 1.0
-        color: .Some(c.on_surface)
-        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
-        corners: .Capsule
-        pad: ui.Insets.xy(16.0, 10.0)
-        transition: .Curve(motion.SNAP.enter)
+    let badge_font = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+    let badge_text_st = v.style(ui.Style {
+        font: badge_font
+        color: .Some(c.on_tertiary_container)
     })
 
-    v.col("root", ui.Box { h: .Fill, style: root, justify: .Center, align: .Center }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed(380.0), gap: 16.0, style: card }) { mut v =>
-            v.col("header", ui.Box { gap: 4.0 }) { mut v =>
-                v.text("title", "blood-material", heading)
-                v.text("subtitle", "Material 3 Expressive for Blood UI (stub)", body)
+    let is_dark = s.brightness is .Dark
+    let is_high = s.contrast is .High
+    let is_square = s.button_shape is .Square
+    let active_shape = s.active_shape_index()
+
+    let snap_row_st = v.style(ui.Style { snap_children: true })
+
+    v.scroll("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.col("content", ui.Box { w: .Fill, max_w: 1200.0, gap: 14.0 }) { mut v =>
+            // Header
+            v.row("header", ui.Box { w: .Fill, style: snap_row_st, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+                v.col("titles", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text_box("title", "blood-material", .Fill, .Hug, title_st)
+                    v.describe_heading()
+                    v.text_box("subtitle", "Material 3 Expressive · Color, Motion, Shapes & Buttons", .Fill, .Hug, label_st)
+                }
+                let mode_lbl = if is_dark { "Dark" } else { "Light" }
+                let motion_lbl = if s.expressive_motion { "Expressive" } else { "Standard" }
+                let badge_txt = "${seed_name(s.seed_index)} · ${variant_name(s.variant)} · $mode_lbl · $motion_lbl · Taps ${s.tap_count}"
+                let badge_w = std.f32.ceil(v.measure_text(badge_txt, badge_font) * 1.12 + 32.0)
+                v.stack("status_badge", ui.Box { w: .Fixed { pt: badge_w }, h: .Fixed { pt: 34.0 }, style: badge_st }) { mut v =>
+                    v.text_box("text", badge_txt, .Fill, .Fill, badge_text_st)
+                }
             }
-            if s.dark {
-                ui.kit.switch(mut v, "dark-mode", "Dark theme", s.dark, .ToggleTheme, .Dark)
-            } else {
-                ui.kit.switch(mut v, "dark-mode", "Dark theme", s.dark, .ToggleTheme, .Light)
+
+            // Top Bento Row: Theme / Color / Motion controls + Live Morphing Material Shape
+            v.row("top_row", ui.Box { w: .Fill, gap: 14.0, align: .Start }) { mut v =>
+                v.col("controls", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+                    v.text_box("controls_hdr", "Theme, Dynamic Color & Motion", .Fill, .Hug, section_st)
+                    v.describe_heading()
+
+                    v.row("theme_row", ui.Box { w: .Fill, style: snap_row_st, gap: 8.0, align: .Center }) { mut v =>
+                        material.press_toggle_button(
+                            mut v, "dark_toggle", if is_dark { "Dark" } else { "Light" },
+                            is_dark,
+                            material.ToggleButtonStyle { variant: .Filled, size: .Small, shape: s.button_shape },
+                            s.press, wrap_press, .ToggleBrightness,
+                        )
+                        material.press_toggle_button(
+                            mut v, "motion_toggle",
+                            if s.expressive_motion { "Expressive motion" } else { "Standard motion" },
+                            s.expressive_motion,
+                            material.ToggleButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape },
+                            s.press, wrap_press, .ToggleMotion,
+                        )
+                        material.press_toggle_button(
+                            mut v, "contrast_toggle",
+                            if is_high { "High contrast" } else { "Standard contrast" },
+                            is_high,
+                            material.ToggleButtonStyle { variant: .Outlined, size: .Small, shape: s.button_shape },
+                            s.press, wrap_press, .ToggleContrast,
+                        )
+                        material.press_toggle_button(
+                            mut v, "shape_toggle",
+                            if is_square { "Square" } else { "Round" },
+                            is_square,
+                            material.ToggleButtonStyle { variant: .Elevated, size: .Small, shape: s.button_shape },
+                            s.press, wrap_press, .ToggleShapeStyle,
+                        )
+                    }
+
+                    v.row("variant_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("var_lbl", "Scheme:", .Fixed { pt: 64.0 }, .Fixed { pt: 22.0 }, label_st)
+                        material.press_toggle_button(
+                            mut v, "var_expressive", "Expressive",
+                            s.variant is .Expressive,
+                            material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, shape: .Round },
+                            s.press, wrap_press, .SetVariant { variant: .Expressive },
+                        )
+                        material.press_toggle_button(
+                            mut v, "var_tonal", "TonalSpot",
+                            s.variant is .TonalSpot,
+                            material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, shape: .Round },
+                            s.press, wrap_press, .SetVariant { variant: .TonalSpot },
+                        )
+                        material.press_toggle_button(
+                            mut v, "var_vibrant", "Vibrant",
+                            s.variant is .Vibrant,
+                            material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, shape: .Round },
+                            s.press, wrap_press, .SetVariant { variant: .Vibrant },
+                        )
+                    }
+
+                    v.row("seed_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("seed_lbl", "Seed:", .Fixed { pt: 46.0 }, .Fixed { pt: 22.0 }, label_st)
+                        for i in 0u64..SEED_COUNT {
+                            let key = match i {
+                                0u64 => "seed_0"
+                                1u64 => "seed_1"
+                                2u64 => "seed_2"
+                                3u64 => "seed_3"
+                                _ => "seed_4"
+                            }
+                            material.press_toggle_button(
+                                mut v, key, seed_name(i),
+                                s.seed_index == i,
+                                material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, shape: .Round },
+                                s.press, wrap_press, .SetSeed { index: i },
+                            )
+                        }
+                    }
+
+                    let swatch_cols = [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]
+                    v.grid("swatches", ui.Box { w: .Fill, gap: 6.0 }, swatch_cols) { mut v =>
+                        draw_swatch(mut v, "sw_p", "Primary", c.primary, c.on_primary)
+                        draw_swatch(mut v, "sw_s", "Secondary", c.secondary, c.on_secondary)
+                        draw_swatch(mut v, "sw_t", "Tertiary", c.tertiary, c.on_tertiary)
+                        draw_swatch(mut v, "sw_pc", "Primary Cont.", c.primary_container, c.on_primary_container)
+                        draw_swatch(mut v, "sw_sc", "Secondary Cont.", c.secondary_container, c.on_secondary_container)
+                        draw_swatch(mut v, "sw_tc", "Tertiary Cont.", c.tertiary_container, c.on_tertiary_container)
+                    }
+                }
+
+                // Expressive Shape Morphing Card
+                v.col("shapes_card", ui.Box { w: .Fixed { pt: 470.0 }, gap: 10.0, style: card_st }) { mut v =>
+                    v.row("shapes_hdr_row", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                        v.text_box("sh_hdr", "Shape Morphing", .Fill, .Hug, section_st)
+                        v.describe_heading()
+                        material.press_button(
+                            mut v, "next_shape", "Morph next",
+                            material.ButtonStyle { variant: .Filled, size: .ExtraSmall, shape: s.button_shape },
+                            s.press, wrap_press, .NextShape,
+                        )
+                    }
+
+                    v.row("shapes_body", ui.Box { w: .Fill, gap: 14.0, align: .Center }) { mut v =>
+                        let stage_st = v.style(sh.extra_large.apply(ui.Style {
+                            bg: .Some(c.primary_container)
+                            transition: surface_transition
+                        }))
+                        let morph_t = v.spring(
+                            "shape_morph",
+                            if s.morph_forward { 1.0 } else { 0.0 },
+                            mo.token(.DefaultSpatial),
+                        )
+                        let shape_rect = ui.Rect.new(18.0, 18.0, 116.0, 116.0)
+                        let outline_st = ui.canvas.StrokeStyle {
+                            ink: c.primary
+                            width: 8.0
+                            caps: ui.CAP_ROUND
+                        }
+                        let core_st = ui.canvas.StrokeStyle {
+                            ink: c.on_primary_container.with_alpha(0.28)
+                            width: 24.0
+                            caps: ui.CAP_ROUND
+                        }
+                        v.stack("stage", ui.Box { w: .Fixed { pt: 152.0 }, h: .Fixed { pt: 152.0 }, style: stage_st }) { mut v =>
+                            // Filled triangles for native GPU backends + cubic Bézier canvas stroke for ui.web Canvas 2D / WebGPU.
+                            s.morph.emit(mut v, morph_t, shape_rect, c.primary)
+                            v.canvas("shape_art", ui.Size.new(152.0, 152.0)) { mut ctx, _t =>
+                                ctx.ring(ui.canvas.Pt.new(76.0, 76.0), 22.0, 0.0, 6.2831853, 1.0, core_st)
+                                s.morph.stroke(mut ctx, morph_t, shape_rect, outline_st)
+                            }
+                            v.describe_image(showcase_preset(active_shape).name())
+                        }
+
+                        v.col("preset_controls", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                            v.text("active_lbl", "Active: ${showcase_preset(active_shape).name()}", label_st)
+                            let preset_cols = [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]
+                            v.grid("presets_grid", ui.Box { w: .Fill, gap: 6.0 }, preset_cols) { mut v =>
+                                for i in 0u64..SHAPE_COUNT {
+                                    let key = match i {
+                                        0u64 => "sh_0"
+                                        1u64 => "sh_1"
+                                        2u64 => "sh_2"
+                                        3u64 => "sh_3"
+                                        4u64 => "sh_4"
+                                        5u64 => "sh_5"
+                                        6u64 => "sh_6"
+                                        _ => "sh_7"
+                                    }
+                                    material.press_toggle_button(
+                                        mut v, key, showcase_preset(i).name(),
+                                        active_shape == i,
+                                        material.ToggleButtonStyle {
+                                            variant: .Tonal
+                                            size: .ExtraSmall
+                                            shape: .Round
+                                            fill: true
+                                        },
+                                        s.press, wrap_press, .SelectShape { index: i },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                v.button_box("inc", "Tapped ${s.count}", .Hug, .Fixed(40.0), pill, .Increment)
-                v.button_box("reset", "Reset", .Hug, .Fixed(40.0), tonal, .Reset)
+
+            // M3E Buttons showcase card
+            v.col("buttons_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+                v.text_box("btn_hdr", "Material 3 Expressive Buttons", .Fill, .Hug, section_st)
+                v.describe_heading()
+
+                v.row("btn_top_grid", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { mut v =>
+                    v.col("variants_sec", ui.Box { w: .Fill, gap: 8.0, style: subcard_st }) { mut v =>
+                        v.text_box("v_lbl", "Variants & disabled (press for corner morph + ripple)", .Fill, .Hug, label_st)
+                        v.row("variants_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            material.press_button(
+                                mut v, "btn_filled", "Filled",
+                                material.ButtonStyle { variant: .Filled, size: .Small, shape: s.button_shape },
+                                s.press, wrap_press, .TapAction { tag: 1 },
+                            )
+                            material.press_button(
+                                mut v, "btn_tonal", "Tonal",
+                                material.ButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape },
+                                s.press, wrap_press, .TapAction { tag: 2 },
+                            )
+                            material.press_button(
+                                mut v, "btn_elevated", "Elevated",
+                                material.ButtonStyle { variant: .Elevated, size: .Small, shape: s.button_shape },
+                                s.press, wrap_press, .TapAction { tag: 3 },
+                            )
+                            material.press_button(
+                                mut v, "btn_outlined", "Outlined",
+                                material.ButtonStyle { variant: .Outlined, size: .Small, shape: s.button_shape },
+                                s.press, wrap_press, .TapAction { tag: 4 },
+                            )
+                            material.press_button(
+                                mut v, "btn_text", "Text",
+                                material.ButtonStyle { variant: .Text, size: .Small, shape: s.button_shape },
+                                s.press, wrap_press, .TapAction { tag: 5 },
+                            )
+                            material.button(
+                                mut v, "btn_dis_filled", "Disabled",
+                                material.ButtonStyle { variant: .Filled, size: .Small, shape: s.button_shape, disabled: true },
+                                .TapAction { tag: 99 },
+                            )
+                        }
+                    }
+
+                    v.col("toggles_sec", ui.Box { w: .Fixed { pt: 430.0 }, gap: 8.0, style: subcard_st }) { mut v =>
+                        v.text_box("t_lbl", "Toggle buttons (morph Round <-> Square on selection)", .Fill, .Hug, label_st)
+                        v.row("toggles_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            material.press_toggle_button(
+                                mut v, "tg_filled", "Filled",
+                                s.toggles[0],
+                                material.ToggleButtonStyle { variant: .Filled, size: .Small, shape: s.button_shape },
+                                s.press, wrap_press, .ToggleDemo { index: 0 },
+                            )
+                            material.press_toggle_button(
+                                mut v, "tg_tonal", "Tonal",
+                                s.toggles[1],
+                                material.ToggleButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape },
+                                s.press, wrap_press, .ToggleDemo { index: 1 },
+                            )
+                            material.press_toggle_button(
+                                mut v, "tg_elevated", "Elevated",
+                                s.toggles[2],
+                                material.ToggleButtonStyle { variant: .Elevated, size: .Small, shape: s.button_shape },
+                                s.press, wrap_press, .ToggleDemo { index: 2 },
+                            )
+                            material.press_toggle_button(
+                                mut v, "tg_outlined", "Outlined",
+                                s.toggles[3],
+                                material.ToggleButtonStyle { variant: .Outlined, size: .Small, shape: s.button_shape },
+                                s.press, wrap_press, .ToggleDemo { index: 3 },
+                            )
+                        }
+                    }
+                }
+
+                v.col("sizes_sec", ui.Box { w: .Fill, gap: 8.0, style: subcard_st }) { mut v =>
+                    v.text_box("sz_lbl", "M3E 5-tier size scale (XS 32 · S 40 · M 56 · L 96 · XL 136 pt)", .Fill, .Hug, label_st)
+                    v.row("sizes_row", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                        material.press_button(
+                            mut v, "sz_xs", "XS",
+                            material.ButtonStyle { variant: .Tonal, size: .ExtraSmall, shape: s.button_shape },
+                            s.press, wrap_press, .TapAction { tag: 10 },
+                        )
+                        material.press_button(
+                            mut v, "sz_sm", "Small",
+                            material.ButtonStyle { variant: .Tonal, size: .Small, shape: s.button_shape },
+                            s.press, wrap_press, .TapAction { tag: 11 },
+                        )
+                        material.press_button(
+                            mut v, "sz_md", "Medium",
+                            material.ButtonStyle { variant: .Filled, size: .Medium, shape: s.button_shape },
+                            s.press, wrap_press, .TapAction { tag: 12 },
+                        )
+                        material.press_button(
+                            mut v, "sz_lg", "Large",
+                            material.ButtonStyle { variant: .Filled, size: .Large, shape: s.button_shape },
+                            s.press, wrap_press, .TapAction { tag: 13 },
+                        )
+                        material.press_button(
+                            mut v, "sz_xl", "XL",
+                            material.ButtonStyle { variant: .Tonal, size: .ExtraLarge, shape: s.button_shape },
+                            s.press, wrap_press, .TapAction { tag: 14 },
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
-    if s.dark {
-        provide { material.Theme.Dark } { draw_themed(s, mut v) }
+    let mo = if s.expressive_motion {
+        material.motion.MotionScheme.expressive()
     } else {
-        provide { material.Theme.Light } { draw_themed(s, mut v) }
+        material.motion.MotionScheme.standard()
+    }
+    let shapes = material.shape.Shapes.baseline()
+    provide { material.Theme.Custom(s.scheme, mo, shapes) } {
+        draw_themed(s, mut v)
     }
 }
 
 pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
-        .Increment => s.count += 1
-        .Reset => s.count = 0
-        .ToggleTheme => s.dark = !s.dark
+        .Press { ev } => {
+            s.press.apply(ev)
+            return move cmds
+        }
+        _ => s.press.release()
+    }
+    match msg {
+        .ToggleBrightness => {
+            s.brightness = if s.brightness is .Dark { .Light } else { .Dark }
+            s.recompute_scheme()
+        }
+        .ToggleMotion => {
+            s.expressive_motion = !s.expressive_motion
+        }
+        .ToggleContrast => {
+            s.contrast = if s.contrast is .Standard { .High } else { .Standard }
+            s.recompute_scheme()
+        }
+        .ToggleShapeStyle => {
+            s.button_shape = if s.button_shape is .Round { .Square } else { .Round }
+        }
+        .SetSeed { index } => {
+            s.seed_index = index % SEED_COUNT
+            s.recompute_scheme()
+        }
+        .SetVariant { variant } => {
+            s.variant = variant
+            s.recompute_scheme()
+        }
+        .TapAction { tag } => {
+            s.tap_count += 1u64
+            s.last_action = tag
+        }
+        .ToggleDemo { index } => {
+            let ix = index % 4u64
+            s.toggles[ix] = !s.toggles[ix]
+        }
+        .SelectShape { index } => {
+            s.morph_to(index)
+        }
+        .NextShape => {
+            s.morph_to(s.active_shape_index() + 1u64)
+        }
+        .Press { .. } => {}
     }
     move cmds
 }

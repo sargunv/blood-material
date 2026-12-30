@@ -1,0 +1,237 @@
+/// Tests for `material.motion`: M3E physics conversion, closed-form spring dynamics,
+/// expressive vs standard schemes, reduced-motion resolution, and zero-alloc budgets.
+namespace material.motion
+
+priv fn approx(a: f32, b: f32, tol: f32) -> bool {
+    (a - b).abs() <= tol
+}
+
+priv fn unit_step_peak(s: motion.Spring, max_t: f32, steps: u64) -> f32 {
+    let seg = motion.segment(s, 0.0, 0.0, 1.0)
+    loop (i: u64 = 0, peak: f32 = 0.0) {
+        if i > steps {
+            break peak
+        } else {
+            let t: f32 = (i.to_f32() / steps.to_f32()) * max_t
+            let x: f32 = motion.pose(seg, t).x
+            continue(i + 1, if x > peak { x } else { peak })
+        }
+    }
+}
+
+priv fn check_physics_roundtrip(z: f32, k: f32) {
+    let s = spring(z, k)
+    assert approx(motion.zeta(s), z, 1.0e-5)
+    assert approx(stiffness(s), k, k * 1.0e-5)
+}
+
+test "all 12 M3E spring tokens preserve exact damping ratio and stiffness" {
+    let expr = MotionScheme.expressive()
+    let std = MotionScheme.standard()
+
+    // Expressive spatial: (0.6, 800), (0.8, 380), (0.8, 200)
+    assert approx(motion.zeta(expr.fast_spatial), 0.6, 1.0e-5)
+    assert approx(stiffness(expr.fast_spatial), 800.0, 0.02)
+    assert approx(motion.zeta(expr.default_spatial), 0.8, 1.0e-5)
+    assert approx(stiffness(expr.default_spatial), 380.0, 0.01)
+    assert approx(motion.zeta(expr.slow_spatial), 0.8, 1.0e-5)
+    assert approx(stiffness(expr.slow_spatial), 200.0, 0.01)
+
+    // Standard spatial: (0.9, 1400), (0.9, 700), (0.9, 300)
+    assert approx(motion.zeta(std.fast_spatial), 0.9, 1.0e-5)
+    assert approx(stiffness(std.fast_spatial), 1400.0, 0.03)
+    assert approx(motion.zeta(std.default_spatial), 0.9, 1.0e-5)
+    assert approx(stiffness(std.default_spatial), 700.0, 0.02)
+    assert approx(motion.zeta(std.slow_spatial), 0.9, 1.0e-5)
+    assert approx(stiffness(std.slow_spatial), 300.0, 0.01)
+
+    // Shared effects: (1.0, 3800), (1.0, 1600), (1.0, 800)
+    assert expr.fast_effects == std.fast_effects
+    assert expr.default_effects == std.default_effects
+    assert expr.slow_effects == std.slow_effects
+    assert approx(motion.zeta(expr.fast_effects), 1.0, 1.0e-5)
+    assert approx(stiffness(expr.fast_effects), 3800.0, 0.1)
+    assert approx(motion.zeta(expr.default_effects), 1.0, 1.0e-5)
+    assert approx(stiffness(expr.default_effects), 1600.0, 0.05)
+    assert approx(motion.zeta(expr.slow_effects), 1.0, 1.0e-5)
+    assert approx(stiffness(expr.slow_effects), 800.0, 0.02)
+}
+
+test "spring conversion round-trips across underdamped, critical, and overdamped regimes" {
+    check_physics_roundtrip(0.4, 500.0)
+    check_physics_roundtrip(0.6, 800.0)
+    check_physics_roundtrip(1.0, 1600.0)
+    check_physics_roundtrip(1.5, 400.0)
+    check_physics_roundtrip(2.5, 120.0)
+
+    let under = motion.segment(spring(0.6, 800.0), 0.0, 0.0, 1.0)
+    let crit = motion.segment(spring(1.0, 1600.0), 0.0, 0.0, 1.0)
+    let over = motion.segment(spring(2.0, 400.0), 0.0, 0.0, 1.0)
+    assert under.form is .Under { .. }
+    assert crit.form is .Critical { .. }
+    assert over.form is .Over { .. }
+}
+
+test "effects springs are critically damped and never overshoot" {
+    let expr = MotionScheme.expressive()
+    let roles: [SpringRole; 3] = [.FastEffects, .DefaultEffects, .SlowEffects]
+    for role in roles {
+        let s = expr.spring(role)
+        let seg = motion.segment(s, 0.0, 0.0, 1.0)
+        assert seg.form is .Critical { .. }
+        let prev: f32 = 0.0
+        for i in 0..=400u64 {
+            let t: f32 = (i.to_f32() / 400.0) * 0.8
+            let x: f32 = motion.pose(seg, t).x
+            assert x >= prev - 1.0e-6
+            assert x <= 1.0 + 1.0e-6
+            prev = x
+        }
+        assert approx(motion.pose(seg, 0.8).x, 1.0, 1.0e-3)
+    }
+    assert motion.settling(expr.fast_effects, 0.001) < motion.settling(expr.default_effects, 0.001)
+    assert motion.settling(expr.default_effects, 0.001) < motion.settling(expr.slow_effects, 0.001)
+}
+
+test "expressive spatial springs overshoot to analytical peaks and out-bounce standard" {
+    let expr = MotionScheme.expressive()
+    let std = MotionScheme.standard()
+
+    // Analytical unit-step overshoot: exp(-pi * zeta / sqrt(1 - zeta^2))
+    // zeta = 0.6 -> +0.09478; zeta = 0.8 -> +0.01516; zeta = 0.9 -> +0.00152
+    let peak_expr_fast = unit_step_peak(expr.fast_spatial, 1.0, 1000)
+    let peak_expr_def = unit_step_peak(expr.default_spatial, 1.5, 1000)
+    let peak_expr_slow = unit_step_peak(expr.slow_spatial, 2.0, 1000)
+    let peak_std_fast = unit_step_peak(std.fast_spatial, 1.0, 1000)
+    let peak_std_def = unit_step_peak(std.default_spatial, 1.5, 1000)
+    let peak_std_slow = unit_step_peak(std.slow_spatial, 2.0, 1000)
+
+    assert approx(peak_expr_fast, 1.09478, 0.002)
+    assert approx(peak_expr_def, 1.01516, 0.001)
+    assert approx(peak_expr_slow, 1.01516, 0.001)
+    assert approx(peak_std_fast, 1.00152, 0.0005)
+    assert approx(peak_std_def, 1.00152, 0.0005)
+    assert approx(peak_std_slow, 1.00152, 0.0005)
+
+    // Expressive is strictly bouncier and less stiff than Standard across all spatial tiers.
+    assert peak_expr_fast > peak_std_fast
+    assert peak_expr_def > peak_std_def
+    assert peak_expr_slow > peak_std_slow
+    assert expr.fast_spatial.bounce > std.fast_spatial.bounce
+    assert expr.default_spatial.bounce > std.default_spatial.bounce
+    assert expr.slow_spatial.bounce > std.slow_spatial.bounce
+    assert stiffness(expr.fast_spatial) < stiffness(std.fast_spatial)
+    assert stiffness(expr.default_spatial) < stiffness(std.default_spatial)
+    assert stiffness(expr.slow_spatial) < stiffness(std.slow_spatial)
+
+    // Speed tier ordering within each scheme.
+    assert motion.settling(expr.fast_spatial, 0.001) < motion.settling(expr.default_spatial, 0.001)
+    assert motion.settling(expr.default_spatial, 0.001) < motion.settling(expr.slow_spatial, 0.001)
+    assert motion.settling(std.fast_spatial, 0.001) < motion.settling(std.default_spatial, 0.001)
+    assert motion.settling(std.default_spatial, 0.001) < motion.settling(std.slow_spatial, 0.001)
+}
+
+test "non-finite and extreme physics inputs clamp safely without NaN" {
+    let zero: f32 = 0.0
+    let nan: f32 = zero / zero
+    let pinf: f32 = 1.0 / zero
+    let ninf: f32 = -1.0 / zero
+
+    let bad_cases: [motion.Spring; 7] = [
+        spring(nan, 800.0)
+        spring(0.8, nan)
+        spring(pinf, pinf)
+        spring(ninf, ninf)
+        spring(0.0, 0.0)
+        spring(-2.0, -50.0)
+        spring(1.0e6, 1.0e-20)
+    ]
+    for s in bad_cases {
+        assert std.f32.is_finite(s.duration) && s.duration >= 0.01 && s.duration <= 1.0e6
+        assert std.f32.is_finite(s.bounce) && s.bounce >= -0.999 && s.bounce <= 0.999
+        let p = motion.sample(s, 0.0, 0.0, 1.0, 0.1)
+        assert std.f32.is_finite(p.x) && std.f32.is_finite(p.v)
+    }
+
+    assert spring(nan, 800.0).bounce == 0.0
+    assert spring(0.8, -10.0).duration == 0.01
+    assert spring(0.8, 1.0e12).duration == 0.01
+    assert spring(0.0, 400.0).bounce == 0.999
+    assert spring(1.0e6, 400.0).bounce == -0.999
+}
+
+test "roles, tokens, transitions, styles, and reduced-motion resolution" {
+    let expr = MotionScheme.expressive()
+    let all_roles: [SpringRole; 6] = [
+        .FastSpatial, .DefaultSpatial, .SlowSpatial,
+        .FastEffects, .DefaultEffects, .SlowEffects,
+    ]
+
+    for role in all_roles {
+        let s = expr.spring(role)
+        let tok = expr.token(role)
+        assert tok == token(s)
+        assert tok.enter == s && tok.exit == s
+        assert expr.transition(role) == .Curve(s)
+        assert expr.curve(role, .Full) == .Spring(s)
+        assert expr.curve(role, .Instant) == .Snap
+
+        if role.is_spatial() {
+            assert role.channel() == .Geometry
+            assert expr.curve(role, .Reduced) == .Snap
+        } else {
+            assert role.channel() == .Fade
+            assert expr.curve(role, .Reduced) == .Spring(s)
+        }
+    }
+
+    let base = ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x6750a4u32, 1.0))
+        radius: 16.0
+        corners: .Rounded
+        opacity: 0.9
+    }
+    let styled = expr.style(base, .FastEffects)
+    assert styled.transition == .Curve(expr.fast_effects)
+    assert styled.bg == base.bg && styled.radius == 16.0 && styled.opacity == 0.9
+}
+
+test "ui.motion.Track integrates with MotionScheme curves across MotionPref modes" {
+    let expr = MotionScheme.expressive()
+
+    // Under Full motion, expressive fast_spatial animates smoothly and overshoots 1.0.
+    let spatial = ui.motion.Track.rest(0.0)
+    spatial.retarget(1.0, expr.curve(.FastSpatial, .Full), 0u64)
+    assert spatial.is_active(0u64)
+    let mid = spatial.sample(140_000_000u64)
+    assert mid.x > 1.05 && mid.x < 1.12
+
+    // Under Reduced motion, spatial snaps immediately while effects stay smoothly animated.
+    let reduced_spatial = ui.motion.Track.rest(0.0)
+    reduced_spatial.retarget(1.0, expr.curve(.FastSpatial, .Reduced), 0u64)
+    assert !reduced_spatial.is_active(0u64)
+    assert reduced_spatial.sample(0u64).x == 1.0
+
+    let reduced_effects = ui.motion.Track.rest(0.0)
+    reduced_effects.retarget(1.0, expr.curve(.DefaultEffects, .Reduced), 0u64)
+    assert reduced_effects.is_active(0u64)
+    let mid_fx = reduced_effects.sample(50_000_000u64)
+    assert mid_fx.x > 0.1 && mid_fx.x < 1.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn exercise_zero_alloc() -> f32 {
+    let expr = MotionScheme.expressive()
+    let std = MotionScheme.standard()
+    let tok = expr.token(.FastSpatial)
+    let _ = expr.transition(.DefaultEffects)
+    let _ = expr.curve(.SlowEffects, .Reduced)
+    let _ = std.style(ui.Style.plain(), .DefaultSpatial)
+    let p = motion.pose(motion.segment(tok.enter, 0.0, 0.0, 1.0), 0.1)
+    p.x + stiffness(std.default_spatial)
+}
+
+test "motion conversions, scheme lookups, and style helpers are zero-alloc" {
+    let v = exercise_zero_alloc()
+    assert std.f32.is_finite(v) && v > 699.0
+}
