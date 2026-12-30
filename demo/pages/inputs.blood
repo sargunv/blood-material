@@ -192,6 +192,7 @@ pub fn draw_page_inputs(
     let ty = material.Theme.typography()
     let is_compact = wc is .Compact
     let is_narrow = v.vp().w > 0.0 && v.vp().w < 360.0
+    let is_tight = is_compact || wc is .Medium
     let card_pad = ui.Insets.all(18.0)
 
     let card_spec = material.surface.SurfaceSpec {
@@ -207,7 +208,7 @@ pub fn draw_page_inputs(
     draw_section_heading(
         mut v, "inputs_hdr",
         "Inputs, Pickers & Carousel",
-        if is_narrow {
+        if is_compact {
             "Sliders, Text Fields, Pickers & Carousel."
         } else {
             "Sliders, Text Fields, Date & Time Pickers, and Keyline Carousel."
@@ -227,10 +228,10 @@ pub fn draw_page_inputs(
 
     material.surface.surface(mut v, "slider_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("slc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
-            v.text_box("t", if is_narrow { "Sliders (M3E)" } else { "Sliders (Continuous, Centered, Discrete & Range)" }, .Fill, .Hug, card_title_st)
+            v.text_box("t", if is_compact { "Sliders (M3E)" } else { "Sliders (Continuous, Centered, Discrete & Range)" }, .Fill, .Hug, card_title_st)
             v.text_box(
                 "s",
-                if is_narrow {
+                if is_tight {
                     "16 pt track, 4->2 pt handle & stops."
                 } else {
                     "16 pt rounded track, 4->2 pt spring handle, 4 pt stop indicators & LabelLarge value pills."
@@ -341,10 +342,10 @@ pub fn draw_page_inputs(
 
     material.surface.surface(mut v, "tf_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("tfc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
-            v.text_box("t", if is_narrow { "Text Fields" } else { "Text Fields (Filled & Outlined)" }, .Fill, .Hug, card_title_st)
+            v.text_box("t", if is_compact { "Text Fields" } else { "Text Fields (Filled & Outlined)" }, .Fill, .Hug, card_title_st)
             v.text_box(
                 "s",
-                if is_narrow {
+                if is_tight {
                     "56 pt inputs, clear button & counter."
                 } else {
                     "56 pt Filled & Outlined inputs with leading icons, prefix/suffix, clear button, error & counter."
@@ -433,10 +434,10 @@ pub fn draw_page_inputs(
 
     material.surface.surface(mut v, "dp_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("dpc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
-            v.text_box("t", if is_narrow { "Date Pickers" } else { "Date Pickers (Docked, Modal, Range & Input)" }, .Fill, .Hug, card_title_st)
+            v.text_box("t", if is_compact { "Date Pickers" } else { "Date Pickers (Docked, Modal, Range & Input)" }, .Fill, .Hug, card_title_st)
             v.text_box(
                 "s",
-                if is_narrow {
+                if is_tight {
                     "Calendar, year grid, ISO input & modal."
                 } else {
                     "O(1) Gregorian calendar, year grid, range selection, YYYY-MM-DD Input mode & Modal dialog."
@@ -483,10 +484,10 @@ pub fn draw_page_inputs(
     // -----------------------------------------------------------------------
     material.surface.surface(mut v, "tp_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("tpc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
-            v.text_box("t", if is_narrow { "Time Pickers" } else { "Time Pickers (Clock Dial & Input)" }, .Fill, .Hug, card_title_st)
+            v.text_box("t", if is_compact { "Time Pickers" } else { "Time Pickers (Clock Dial & Input)" }, .Fill, .Hug, card_title_st)
             v.text_box(
                 "s",
-                if is_narrow {
+                if is_tight {
                     "Circular dial, AM/PM, 24h & Input."
                 } else {
                     "256 pt portable clock dial (Canvas 2D & WebGPU identical), 12h/24h rings & Input mode."
@@ -526,10 +527,10 @@ pub fn draw_page_inputs(
 
     material.surface.surface(mut v, "car_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("carc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
-            v.text_box("t", if is_narrow { "Carousel (M3E)" } else { "Carousel (Multi-browse, Uncontained & Hero)" }, .Fill, .Hug, card_title_st)
+            v.text_box("t", if is_compact { "Carousel (M3E)" } else { "Carousel (Multi-browse, Uncontained & Hero)" }, .Fill, .Hug, card_title_st)
             v.text_box(
                 "s",
-                if is_narrow {
+                if is_tight {
                     "Keylines, 28 pt masks & scrubbing."
                 } else {
                     "Compose 1.4.0 Arrangement & Keylines solver, 28 pt CornerExtraLarge masks, drag scrubbing & Prev/Next."

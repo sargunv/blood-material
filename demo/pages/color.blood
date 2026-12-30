@@ -5,20 +5,31 @@ namespace material.demo
 /// `on_surface` / `surface` roles and falling back to pure white/black only for mid-tones.
 @budget(max_heap_allocs: 0)
 pub fn legible_swatch_ink(c: material.color.ColorScheme, fill: ui.Color) -> ui.Color {
-    let cr_on = material.color.contrast_ratio(fill, c.on_surface)
-    let cr_sf = material.color.contrast_ratio(fill, c.surface)
-    let best_theme = if cr_on >= cr_sf { c.on_surface } else { c.surface }
-    let best_cr = if cr_on >= cr_sf { cr_on } else { cr_sf }
-    if best_cr >= 4.5 {
+    let best_theme = material.a11y.best_on_color(fill, c.on_surface, c.surface)
+    if material.a11y.meets_aa_normal(best_theme, fill) {
         return best_theme
     }
-    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
-    let black = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
-    if material.color.contrast_ratio(fill, white) >= material.color.contrast_ratio(fill, black) {
-        white
-    } else {
-        black
-    }
+    material.a11y.best_on_color(
+        fill,
+        ui.Color.srgb(255u8, 255u8, 255u8, 1.0),
+        ui.Color.srgb(0u8, 0u8, 0u8, 1.0),
+    )
+}
+
+@budget(max_heap_allocs: 0)
+priv fn format_contrast_badge(rep: material.a11y.ContrastReport) -> str {
+    let clamped = if rep.ratio < 1.0 { 1.0 } else if rep.ratio > 21.0 { 21.0 } else { rep.ratio }
+    let tenths = std.f64.round(clamped * 10.0).to_u64()
+    let whole = tenths / 10u64
+    let frac = tenths % 10u64
+    let tier = if rep.aaa_normal { "AAA" } else if rep.aa_normal { "AA" } else if rep.aa_large { "AA-L" } else { "Low" }
+    let out = ""
+    std.text.push_u64(mut out, whole)
+    out.push(".")
+    std.text.push_u64(mut out, frac)
+    out.push(":1 · ")
+    out.push(tier)
+    out
 }
 
 priv fn draw_role_swatch(
@@ -55,14 +66,14 @@ pub fn draw_page_color(s: Model, wc: material.layout.WidthClass, mut v: ui.View<
     let c = material.Theme.colors()
     let sh = material.Theme.shapes()
     let is_compact = wc is .Compact
-    let col_n: u64 = if is_compact { 2u64 } else { 4u64 }
+    let col_n: u64 = if is_compact || wc is .Medium { 2u64 } else { 4u64 }
     let cols = FR_TRACKS[0u64..col_n]
 
     draw_section_heading(
         mut v, "color_hdr",
         "Dynamic Color System",
         if is_compact {
-            "CAM16 & HCT palettes · 40+ accessible roles."
+            "CAM16 & HCT · 40+ color roles."
         } else {
             "Pure-Blood CAM16 & HCT palettes · 40+ roles across 5 variants & 3 contrasts."
         },
@@ -128,6 +139,53 @@ pub fn draw_page_color(s: Model, wc: material.layout.WidthClass, mut v: ui.View<
         }
     }
 
+    // Live WCAG 2.1 Contrast Audit Strip (`material.a11y.evaluate_contrast` + `live_region`)
+    let rep_surf = material.a11y.evaluate_contrast(c.on_surface, c.surface)
+    let rep_pri = material.a11y.evaluate_contrast(c.on_primary, c.primary)
+    let rep_sec = material.a11y.evaluate_contrast(c.on_secondary_container, c.secondary_container)
+    let rep_err = material.a11y.evaluate_contrast(c.on_error, c.error)
+    let all_aa = rep_surf.aa_normal && rep_pri.aa_normal && rep_sec.aa_normal && rep_err.aa_normal
+    let ty = material.Theme.typography()
+    material.surface.surface(
+        mut v, "wcag_audit",
+        ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 12.0) },
+        material.surface.SurfaceSpec {
+            tonal: .Level2
+            shape: sh.large
+            border_w: 1.0
+            border: .Some(c.outline_variant)
+        },
+    ) { mut v, move fg =>
+        let k_st = v.style(ty.get(.LabelSmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+        let v_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(fg) }))
+        let audit_n: u64 = if is_compact { 2u64 } else { 4u64 }
+        v.col("wcag_col", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            material.a11y.live_region(
+                mut v, "wcag_live",
+                if all_aa { "WCAG 2.1 AA contrast verified" } else { "WCAG 2.1 contrast check" },
+                .LabelLarge, .Some(c.primary),
+            )
+            v.grid("wcag_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..audit_n]) { mut v =>
+                v.col("wc_s", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text_box("k", "On Surface", .Fill, .Hug, k_st)
+                    v.text_box("v", format_contrast_badge(rep_surf), .Fill, .Hug, v_st)
+                }
+                v.col("wc_p", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text_box("k", "On Primary", .Fill, .Hug, k_st)
+                    v.text_box("v", format_contrast_badge(rep_pri), .Fill, .Hug, v_st)
+                }
+                v.col("wc_sc", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text_box("k", "Sec. Cont.", .Fill, .Hug, k_st)
+                    v.text_box("v", format_contrast_badge(rep_sec), .Fill, .Hug, v_st)
+                }
+                v.col("wc_e", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text_box("k", "On Error", .Fill, .Hug, k_st)
+                    v.text_box("v", format_contrast_badge(rep_err), .Fill, .Hug, v_st)
+                }
+            }
+        }
+    }
+
     // Accent & Container Roles
     draw_section_heading(mut v, "acc_hdr", "Accent & Container Roles", "")
     v.grid("accent_grid", ui.Box { w: .Fill, gap: 10.0 }, cols) { mut v =>
@@ -138,7 +196,7 @@ pub fn draw_page_color(s: Model, wc: material.layout.WidthClass, mut v: ui.View<
 
         draw_role_swatch(mut v, "r_sec", "Secondary", c.secondary, c.on_secondary, false)
         draw_role_swatch(mut v, "r_ons", "On Secondary", c.on_secondary, c.secondary, true)
-        draw_role_swatch(mut v, "r_sc", "Secondary Cont.", c.secondary_container, c.on_secondary_container, false)
+        draw_role_swatch(mut v, "r_sc", if is_compact { "Sec. Cont." } else { "Secondary Cont." }, c.secondary_container, c.on_secondary_container, false)
         draw_role_swatch(mut v, "r_onsc", "On Sec. Cont.", c.on_secondary_container, c.secondary_container, true)
 
         draw_role_swatch(mut v, "r_ter", "Tertiary", c.tertiary, c.on_tertiary, false)
@@ -153,7 +211,7 @@ pub fn draw_page_color(s: Model, wc: material.layout.WidthClass, mut v: ui.View<
     }
 
     // Surface Hierarchy Roles
-    draw_section_heading(mut v, "surf_hdr", "Surface Container Hierarchy", "")
+    draw_section_heading(mut v, "surf_hdr", if is_compact { "Surface Containers" } else { "Surface Container Hierarchy" }, "")
     v.grid("surface_grid", ui.Box { w: .Fill, gap: 10.0 }, cols) { mut v =>
         draw_role_swatch(mut v, "s_dim", "Surface Dim", c.surface_dim, c.on_surface, true)
         draw_role_swatch(mut v, "s_def", "Surface", c.surface, c.on_surface, true)
@@ -166,15 +224,15 @@ pub fn draw_page_color(s: Model, wc: material.layout.WidthClass, mut v: ui.View<
     }
 
     // Inverse, Outline & Fixed Roles
-    draw_section_heading(mut v, "inv_hdr", "Inverse, Outline & Fixed Accent Roles", "")
+    draw_section_heading(mut v, "inv_hdr", if is_compact { "Inverse, Outline & Fixed" } else { "Inverse, Outline & Fixed Accent Roles" }, "")
     v.grid("inv_grid", ui.Box { w: .Fill, gap: 10.0 }, cols) { mut v =>
-        draw_role_swatch(mut v, "i_surf", "Inverse Surface", c.inverse_surface, c.inverse_on_surface, false)
-        draw_role_swatch(mut v, "i_pri", "Inverse Primary", c.inverse_primary, c.inverse_surface, false)
+        draw_role_swatch(mut v, "i_surf", if is_compact { "Inv. Surface" } else { "Inverse Surface" }, c.inverse_surface, c.inverse_on_surface, false)
+        draw_role_swatch(mut v, "i_pri", if is_compact { "Inv. Primary" } else { "Inverse Primary" }, c.inverse_primary, c.inverse_surface, false)
         draw_role_swatch(mut v, "o_out", "Outline", c.outline, legible_swatch_ink(c, c.outline), false)
-        draw_role_swatch(mut v, "o_var", "Outline Variant", c.outline_variant, legible_swatch_ink(c, c.outline_variant), true)
+        draw_role_swatch(mut v, "o_var", if is_compact { "Outline Var." } else { "Outline Variant" }, c.outline_variant, legible_swatch_ink(c, c.outline_variant), true)
         draw_role_swatch(mut v, "f_pri", "Primary Fixed", c.primary_fixed, c.on_primary_fixed, false)
-        draw_role_swatch(mut v, "f_sec", "Secondary Fixed", c.secondary_fixed, c.on_secondary_fixed, false)
+        draw_role_swatch(mut v, "f_sec", if is_compact { "Sec. Fixed" } else { "Secondary Fixed" }, c.secondary_fixed, c.on_secondary_fixed, false)
         draw_role_swatch(mut v, "f_ter", "Tertiary Fixed", c.tertiary_fixed, c.on_tertiary_fixed, false)
-        draw_role_swatch(mut v, "o_var_txt", "On Surface Var.", c.on_surface_variant, legible_swatch_ink(c, c.on_surface_variant), false)
+        draw_role_swatch(mut v, "o_var_txt", if is_compact { "On Surf. Var." } else { "On Surface Var." }, c.on_surface_variant, legible_swatch_ink(c, c.on_surface_variant), false)
     }
 }

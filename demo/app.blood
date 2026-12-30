@@ -91,10 +91,10 @@ pub fn Page.short_label(p: Page) -> str {
         .Icons => "Icons"
         .Buttons => "Buttons"
         .Actions => "Actions"
-        .Progress => "Progress"
+        .Progress => "Meters"
         .Selection => "Select"
         .Containment => "Cards"
-        .Overlays => "Overlays"
+        .Overlays => "Modals"
         .Navigation => "Nav"
         .Inputs => "Inputs"
     }
@@ -879,11 +879,10 @@ priv fn Model.morph_to(mut s: Model, next_index: u64) {
 pub fn draw_section_heading(mut v: ui.View<Msg>, key: str, title: str, subtitle: str) needs { material.Theme } {
     let c = material.Theme.colors()
     let ty = material.Theme.typography()
-    let title_st = v.style(ty.emphasized(.TitleLarge).apply(ui.Style { color: .Some(c.on_surface) }))
-    let sub_st = v.style(ty.get(.BodyMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+    let align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let sub_st = v.style(ty.get(.BodyMedium).apply_aligned(ui.Style { color: .Some(c.on_surface_variant) }, align))
     v.col(key, ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-        v.text_box("title", title, .Fill, .Hug, title_st)
-        v.describe_heading()
+        material.a11y.heading(mut v, "title", title, .TitleLarge, .Some(c.on_surface), true, .Fill, align)
         if !subtitle.is_empty() {
             v.text_box("sub", subtitle, .Fill, .Hug, sub_st)
         }
@@ -976,7 +975,7 @@ priv fn draw_navigation(
                 mut v, "rail_col", rail_dests, s.page.key(),
                 material.navigation.NavRailStyle {
                     mode: if expanded { .Expanded } else { .Collapsed }
-                    width: if expanded { 264.0 } else { 80.0 }
+                    width: if expanded { 272.0 } else { 80.0 }
                     narrow: !expanded
                     end_divider: false
                     top_space: 14.0
@@ -1533,7 +1532,7 @@ priv fn draw_themed(s: Model, mut v: ui.View<Msg>) needs { material.Theme } {
 
     let spec = material.layout.ScaffoldSpec {
         width_class: .Some(wc)
-        expanded_rail_width: 264.0
+        expanded_rail_width: 272.0
         nav_bar_height: material.layout.NAV_BAR_HEIGHT
         supporting_width: sup_w
         // Docked supporting pane on Large/ExtraLarge; Compact/Medium/Expanded dogfoods

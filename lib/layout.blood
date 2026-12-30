@@ -578,12 +578,14 @@ priv fn render_supporting_overlay<Msg>(
             if scroll_supporting {
                 v.scroll("supporting", panel_box) { mut v =>
                     v.describe_dialog()
+                    v.describe_pane_title("Supporting pane")
                     if move esc_msg is .Some(msg) { v.key(.Escape, ui.Mods {}, move msg) }
                     supporting(mut v)
                 }
             } else {
                 v.col("supporting", panel_box) { mut v =>
                     v.describe_dialog()
+                    v.describe_pane_title("Supporting pane")
                     if move esc_msg is .Some(msg) { v.key(.Escape, ui.Mods {}, move msg) }
                     supporting(mut v)
                 }

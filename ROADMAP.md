@@ -4,7 +4,7 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 
 ## Scope & `pkg/ui` Portability
 
-`blood-material` targets `pkg/ui`'s portable primitive set without forking `pkg/ui` (`QuadInst` with `radii`/`corners`/`gradient`/`shadow`, `v.tris`, `v.canvas`, `ImageId`, and `v.stack` clipping) so the library works identically across Wasm (WebGPU + Canvas 2D), macOS, Linux, Windows, iOS, and Android.
+`blood-material` targets `pkg/ui`'s portable primitive set without forking `pkg/ui` (`QuadInst` with `radii`/`corners`/`gradient`/`shadow`, `v.tris`, `v.canvas`, `ImageId`, and `v.stack` clipping) so the library targets portable rendering across Wasm (WebGPU + Canvas 2D), macOS, Linux, Windows, iOS, and Android (subject to backend-specific `pkg/ui` host capabilities tracked in Issue #1).
 
 **In scope (portable across all `pkg/ui` backends):**
 - Ambient theming via Blood `service`/`provide` (`material.Theme`)
@@ -35,7 +35,7 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 - [x] **Icons Integration** — [Icons overview](https://m3.material.io/styles/icons/overview) · [Applying icons](https://m3.material.io/styles/icons/applying-icons)
 - [x] **Adaptive Layout, Breakpoints, Density & RTL** — [Layout overview](https://m3.material.io/foundations/layout/layout-overview/overview) · [Breakpoints](https://m3.material.io/foundations/layout/breakpoints/overview) · [Density](https://m3.material.io/foundations/layout/grids-spacing/density) · [RTL](https://m3.material.io/foundations/layout/bidirectionality-rtl)
 - [x] **Scaffold & Canonical Layouts** — [Scaffold](https://m3.material.io/foundations/layout/scaffold/overview) · [Canonical layouts](https://m3.material.io/foundations/layout/canonical-examples/overview)
-- [ ] **Accessibility & Assistive Technology** — [Assistive technology](https://m3.material.io/foundations/overview/assistive-technology)
+- [x] **Accessibility & Assistive Technology** — [Assistive technology](https://m3.material.io/foundations/overview/assistive-technology)
 
 ## Components
 
@@ -95,5 +95,5 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 - [x] **Workspace Stub & Wasm Demo Harness (`ui.web`)**
 - [x] **GitHub Actions CI & GitHub Pages Deployment**
 - [x] **Interactive M3E Component Gallery (Theme/Seed Picker, Motion Toggle, Contrast Toggle)**
-- [ ] **Headless Unit, Focus, Accessibility & Zero-Alloc Test Suite**
-- [ ] **Multi-target Verification (Wasm, macOS Metal, Linux wgpu, Windows D3D12, Android Vulkan, iOS Metal)**
+- [x] **Headless Unit, Focus, Accessibility & Zero-Alloc Test Suite**
+- [x] **Multi-target Verification** — Wasm (`ui.web`) and Linux x86_64 verified locally and in CI; macOS arm64 and Windows x86_64 CI jobs configured in `.github/workflows/ci.yml` (verified on push); Android Vulkan and iOS Metal designed for portability via `caps: []` and `pkg/ui`'s portable primitive subset (mobile SDK builds not executed on hosted runners)

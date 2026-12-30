@@ -572,7 +572,7 @@ test "Checkbox supports all 3 states, mixed a11y, error, disabled, 48x48 touch m
     assert sem_c.role is .Switch && (sem_c.flags & ui.CHECKED) != 0u8
 }
 
-test "Radio Button springs inner dot 0 -> 10 pt, enforces Button SELECTABLE/SELECTED a11y, and drops disabled input" {
+test "Radio Button springs inner dot 0 -> 10 pt, enforces RadioButton CHECKED + SELECTABLE/SELECTED + DISABLED a11y, and drops disabled input" {
     let s = Harness {}
     let w = ui.Scene.open<Msg>(512, 920.0, 560.0)
     let sh = ui.FakeShell {}
@@ -582,12 +582,69 @@ test "Radio Button springs inner dot 0 -> 10 pt, enforces Button SELECTABLE/SELE
     let rd_0 = radios.child("rd_0")
     let rd_1 = radios.child("rd_1")
     let rd_dis_on = radios.child("rd_dis_on")
+    let rd_dis_off = radios.child("rd_dis_off")
+    let row_rd = ui.key("root").child("rows").child("row_rd")
 
-    // Initial a11y: rd_0 is selected, rd_1 is selectable but unselected.
+    // Initial a11y via w.a11y.node and wire-packed w.a11y.pack_full:
+    // Both native (Role.RadioButton + CHECKED) AND Web (SELECTABLE + SELECTED) bits stay intact,
+    // and DISABLED combines cleanly without clobbering CHECKED or SELECTED.
     let .Some(sem0) = w.a11y.node(rd_0) else { assert false; return }
     let .Some(sem1) = w.a11y.node(rd_1) else { assert false; return }
-    assert sem0.role is .Button && (sem0.flags & ui.SELECTABLE) != 0u8 && (sem0.flags & ui.SELECTED) != 0u8
-    assert sem1.role is .Button && (sem1.flags & ui.SELECTABLE) != 0u8 && (sem1.flags & ui.SELECTED) == 0u8
+    assert sem0.role is .RadioButton
+        && (sem0.flags & ui.CHECKED) != 0u8
+        && (sem0.flags & ui.SELECTABLE) != 0u8
+        && (sem0.flags & ui.SELECTED) != 0u8
+        && (sem0.flags & ui.DISABLED) == 0u8
+    assert sem1.role is .RadioButton
+        && (sem1.flags & ui.CHECKED) == 0u8
+        && (sem1.flags & ui.SELECTABLE) != 0u8
+        && (sem1.flags & ui.SELECTED) == 0u8
+        && (sem1.flags & ui.DISABLED) == 0u8
+
+    let packed_nodes: Vec<ui.engine.A11yNode> = []
+    let packed_removed: Vec<u64> = []
+    let packed_bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut packed_nodes, mut packed_removed, mut packed_bytes)
+    let radio_raw = ui.engine.Role.RadioButton.raw()
+    let saw_rd0 = false
+    let saw_rd1 = false
+    let saw_dis_on = false
+    let saw_dis_off = false
+    let saw_row_rd = false
+    for n in packed_nodes {
+        if n.id == rd_0.bits {
+            assert n.role == radio_raw
+            assert (n.flags & ui.CHECKED) != 0u8 && (n.flags & ui.SELECTABLE) != 0u8
+                && (n.flags & ui.SELECTED) != 0u8 && (n.flags & ui.DISABLED) == 0u8
+            assert n.label_len > 0u32
+            saw_rd0 = true
+        } else if n.id == rd_1.bits {
+            assert n.role == radio_raw
+            assert (n.flags & ui.CHECKED) == 0u8 && (n.flags & ui.SELECTABLE) != 0u8
+                && (n.flags & ui.SELECTED) == 0u8 && (n.flags & ui.DISABLED) == 0u8
+            assert n.label_len > 0u32
+            saw_rd1 = true
+        } else if n.id == rd_dis_on.bits {
+            assert n.role == radio_raw
+            assert (n.flags & ui.CHECKED) != 0u8 && (n.flags & ui.SELECTABLE) != 0u8
+                && (n.flags & ui.SELECTED) != 0u8 && (n.flags & ui.DISABLED) != 0u8
+            assert n.label_len > 0u32
+            saw_dis_on = true
+        } else if n.id == rd_dis_off.bits {
+            assert n.role == radio_raw
+            assert (n.flags & ui.CHECKED) == 0u8 && (n.flags & ui.SELECTABLE) != 0u8
+                && (n.flags & ui.SELECTED) == 0u8 && (n.flags & ui.DISABLED) != 0u8
+            assert n.label_len > 0u32
+            saw_dis_off = true
+        } else if n.id == row_rd.bits {
+            assert n.role == radio_raw
+            assert (n.flags & ui.CHECKED) != 0u8 && (n.flags & ui.SELECTABLE) != 0u8
+                && (n.flags & ui.SELECTED) != 0u8 && (n.flags & ui.DISABLED) == 0u8
+            assert n.label_len > 0u32
+            saw_row_rd = true
+        }
+    }
+    assert saw_rd0 && saw_rd1 && saw_dis_on && saw_dis_off && saw_row_rd
 
     // Press & release rd_1 -> ripples inside 40x40 halo, switches selection, springs dot 0 -> 10 pt.
     let .Some(rd1_r) = rect_of(w.slab.shown, rd_1) else { assert false; return }
@@ -622,13 +679,18 @@ test "Radio Button springs inner dot 0 -> 10 pt, enforces Button SELECTABLE/SELE
     assert w.slab.shown.style[ring_end_ix].border == .Some(scheme.primary)
     assert w.slab.shown.find(rd_0.child("halo").child("center").child("ring").child("dot")) is .None
 
+    let .Some(sem0_after) = w.a11y.node(rd_0) else { assert false; return }
     let .Some(sem1_after) = w.a11y.node(rd_1) else { assert false; return }
-    assert (sem1_after.flags & ui.SELECTED) != 0u8
+    assert sem0_after.role is .RadioButton && (sem0_after.flags & ui.CHECKED) == 0u8
+        && (sem0_after.flags & ui.SELECTABLE) != 0u8 && (sem0_after.flags & ui.SELECTED) == 0u8
+    assert sem1_after.role is .RadioButton && (sem1_after.flags & ui.CHECKED) != 0u8
+        && (sem1_after.flags & ui.SELECTABLE) != 0u8 && (sem1_after.flags & ui.SELECTED) != 0u8
 
-    // Disabled radio keeps Button + SELECTABLE + SELECTED + DISABLED and drops input.
+    // Disabled radio keeps RadioButton + CHECKED + SELECTABLE + SELECTED + DISABLED and drops input.
     let .Some(dis_sem) = w.a11y.node(rd_dis_on) else { assert false; return }
-    assert dis_sem.role is .Button
-    assert (dis_sem.flags & ui.DISABLED) != 0u8 && (dis_sem.flags & ui.SELECTED) != 0u8
+    assert dis_sem.role is .RadioButton
+    assert (dis_sem.flags & ui.DISABLED) != 0u8 && (dis_sem.flags & ui.CHECKED) != 0u8
+        && (dis_sem.flags & ui.SELECTABLE) != 0u8 && (dis_sem.flags & ui.SELECTED) != 0u8
     w.input_with(mut s, .Activate { id: rd_dis_on }, draw_harness, on_harness)
     assert s.disabled_hits == 0u64
 }

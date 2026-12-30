@@ -10,6 +10,7 @@ pub fn draw_page_buttons(
     let sh = material.Theme.shapes()
     let ty = material.Theme.typography()
     let is_compact = wc is .Compact
+    let is_tight = is_compact || wc is .Medium
     let is_square = s.button_shape is .Square
 
     let card_spec = material.surface.SurfaceSpec {
@@ -46,7 +47,7 @@ pub fn draw_page_buttons(
             draw_section_heading(
                 mut v, "btn_hdr",
                 "Material 3 Expressive Buttons",
-                "Typography, tonal elevation, ContentColor, ripples & icons.",
+                if is_tight { "Typography, elevation, ripples & icons." } else { "Typography, tonal elevation, ContentColor, ripples & icons." },
             )
             v.row("btn_top_r", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 draw_pill_badge(mut v, "tap_pill", "Taps: ${s.tap_count}", c.tertiary_container, c.on_tertiary_container)
@@ -112,7 +113,7 @@ pub fn draw_page_buttons(
     material.surface.surface(mut v, "icons_btn_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("ibc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
             v.text_box("t", if is_compact { "Leading Icons & Icon-Only" } else { "Buttons with Leading Icons & Icon-Only" }, .Fill, .Hug, card_title_st)
-            let ib_sub = if is_compact { "Ambient ContentColor tints icons." } else { "Automatic ambient ContentColor tints Material Symbols to match every variant and toggle state." }
+            let ib_sub = if is_tight { "Ambient ContentColor tints icons." } else { "Automatic ambient ContentColor tints Material Symbols to match every variant and toggle state." }
             v.text_box("s", ib_sub, .Fill, .Hug, card_sub_st)
             let ib_n: u64 = if is_compact { 2u64 } else { 4u64 }
             v.grid("icon_btn_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..ib_n]) { mut v =>
@@ -237,7 +238,7 @@ pub fn draw_page_buttons(
     material.surface.surface(mut v, "toggles_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("tc", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
             v.text_box("t", if is_compact { "Toggle Buttons" } else { "Toggle Buttons (4 M3E Variants)" }, .Fill, .Hug, card_title_st)
-            let tg_sub = if is_compact { "Checked morphs Round <-> Square." } else { "Checked toggles morph container corners between Round and Square via FastSpatial springs." }
+            let tg_sub = if is_tight { "Checked morphs Round <-> Square." } else { "Checked toggles morph container corners between Round and Square via FastSpatial springs." }
             v.text_box("s", tg_sub, .Fill, .Hug, card_sub_st)
             let tg_n: u64 = if is_compact { 2u64 } else { 4u64 }
             v.grid("toggles_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..tg_n]) { mut v =>

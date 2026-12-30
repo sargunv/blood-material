@@ -1129,10 +1129,13 @@ priv fn resolve_radio_colors(
     }
 }
 
-/// Attaches M3 Radio Button accessibility: `Role.Button` + `ui.SELECTABLE` / `ui.SELECTED`
-/// (`aria-pressed="true"/"false"` in `ui.web`) and `ui.DISABLED` when disabled.
+/// Attaches M3 Radio Button accessibility: `Role.RadioButton` (`v.describe_radio(selected)`,
+/// setting `ui.CHECKED` when selected for native screen readers) combined with `ui.SELECTABLE`
+/// / `ui.SELECTED` (for `ui.web` `aria-pressed="true"/"false"` mirror parity) and `ui.DISABLED`
+/// when disabled without clobbering `is_radio` or `ui.CHECKED`.
 priv fn attach_radio_a11y<Msg>(mut v: ui.View<Msg>, label: str, selected: bool, disabled: bool) {
     v.describe_label(label)
+    v.describe_radio(selected)
     let flags: u8 = ui.SELECTABLE
         | (if selected { ui.SELECTED } else { 0u8 })
         | (if disabled { ui.DISABLED } else { 0u8 })
@@ -1213,7 +1216,7 @@ priv fn draw_radio_visual<Msg>(
 
 /// Emits a themed M3E Radio Button (`20 × 20` outer ring + `FastSpatial` `0 -> 10` pt
 /// inner dot centered inside a `40 × 40` circular state layer and `48 × 48` default touch
-/// target) with `Role.Button` + `SELECTABLE`/`SELECTED` accessibility.
+/// target) with `Role.RadioButton` + `CHECKED` + `SELECTABLE`/`SELECTED` / `DISABLED` accessibility.
 pub fn radio_button<Msg>(
     mut v: ui.View<Msg>,
     key: str,

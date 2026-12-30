@@ -653,6 +653,7 @@ priv fn draw_supporting_row<Msg>(
     supporting_text: str,
     value: str,
     max_chars: u32,
+    is_error: bool,
     color: ui.Color,
     ty: material.typography.Typography,
 ) {
@@ -697,6 +698,9 @@ priv fn draw_supporting_row<Msg>(
     }) { mut v =>
         if has_sup {
             v.text_box("supporting", supporting_text, .Fill, .Hug, sup_st)
+            if is_error {
+                v.describe_live_polite()
+            }
         }
         if has_ctr {
             let ctr = format_char_counter(char_count(value), max_chars)
@@ -1113,7 +1117,7 @@ pub fn text_field<Msg>(
 
         draw_supporting_row(
             mut v, decor.supporting_text, field.value, style.max_chars,
-            base_tok.supporting_text, ty,
+            effective_error, base_tok.supporting_text, ty,
         )
     }
 
@@ -1383,7 +1387,7 @@ pub fn press_text_field<Msg>(
 
         draw_supporting_row(
             mut v, decor.supporting_text, field.value, style.max_chars,
-            base_tok.supporting_text, ty,
+            effective_error, base_tok.supporting_text, ty,
         )
     }
 

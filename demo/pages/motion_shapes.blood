@@ -161,7 +161,7 @@ pub fn draw_page_motion_shapes(
 
     draw_section_heading(
         mut v, "ms_hdr",
-        "Motion & Expressive Shapes",
+        if is_compact { "Motion & Shapes" } else { "Motion & Expressive Shapes" },
         if is_compact {
             "M3E springs & all 35 Material Shapes."
         } else {
@@ -252,7 +252,7 @@ pub fn draw_page_motion_shapes(
             if is_compact {
                 v.col("sp_top", ui.Box { w: .Fill, gap: 8.0, align: .Start }) { mut v =>
                     v.col("sp_l", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                        v.text_box("t", "MotionScheme Spring Tokens", .Fill, .Hug, hdr_st)
+                        v.text_box("t", "Spring Tokens", .Fill, .Hug, hdr_st)
                         v.text_box("s", "Active: $mode_s", .Fill, .Hug, sub_st)
                     }
                     material.press_button(
@@ -293,7 +293,7 @@ pub fn draw_page_motion_shapes(
         "Shape Corner Scale",
         if is_compact { "10 M3E corner tokens (0 pt–50%)." } else { "All 10 M3E rounded corner tokens from None (0 pt) to Full (50%)." },
     )
-    let corner_n: u64 = if is_compact { 2u64 } else { 5u64 }
+    let corner_n: u64 = if is_compact { 2u64 } else if wc is .Medium { 3u64 } else { 5u64 }
     v.grid("corner_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..corner_n]) { mut v =>
         draw_corner_card(mut v, "cr_none", "None", "0 pt", sh.none)
         draw_corner_card(mut v, "cr_xs", "Extra Small", "4 pt", sh.extra_small)

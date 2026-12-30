@@ -1795,3 +1795,91 @@ test "Batch 7 Inputs, Pickers & Carousel page works headlessly with Modal DatePi
         }
     }
 }
+
+priv fn demo_a11y_label(bytes: Vec<u8>, n: ui.engine.A11yNode) -> str {
+    let start = n.label_at.to_u64()
+    let end = start + n.label_len.to_u64()
+    if end <= bytes.len() {
+        std.text.from_utf8_slice(bytes.view_of()[start..end]) ?? ""
+    } else {
+        ""
+    }
+}
+
+priv fn demo_is_interactive_role(role: u8) -> bool {
+    role == ui.engine.Role.Button.raw()
+        || role == ui.engine.Role.Switch.raw()
+        || role == ui.engine.Role.RadioButton.raw()
+        || role == ui.engine.Role.TextField.raw()
+}
+
+test "Batch 8 Accessibility audit: all 14 pages expose headings, zero unlabeled interactive controls, RadioButton role, and zero warm allocs on Color WCAG strip" {
+    let pages = Page.all()
+    let sh = ui.FakeShell {}
+
+    // 1. Every one of the 14 showcase pages exposes Role.Heading and ZERO unlabeled interactive controls!
+    for p in pages {
+        let s = Model.new()
+        s.page = p
+        let w = ui.Scene.open<Msg>(4096, 1280.0, 1200.0)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert lint_viewport(w, 1280.0, 1200.0, true).len() == 0u64
+
+        let nodes: Vec<ui.engine.A11yNode> = []
+        let removed: Vec<u64> = []
+        let bytes: Vec<u8> = []
+        let _ = w.a11y.pack_full(mut nodes, mut removed, mut bytes)
+
+        let has_heading = false
+        let has_radio = false
+        let has_live_wcag = false
+        for n in nodes {
+            let lbl = demo_a11y_label(bytes, n)
+            if n.role == ui.engine.Role.Heading.raw() && !lbl.is_empty() {
+                has_heading = true
+            }
+            if n.role == ui.engine.Role.RadioButton.raw() {
+                has_radio = true
+            }
+            if lbl == "WCAG 2.1 AA contrast verified" {
+                has_live_wcag = true
+            }
+            if demo_is_interactive_role(n.role) {
+                assert !lbl.is_empty()
+            }
+        }
+        assert has_heading
+        if p is .Selection {
+            assert has_radio
+        }
+        if p is .Color {
+            assert has_live_wcag
+        }
+    }
+
+    // 2. Color page WCAG strip fits cleanly at 320x728 (Dark & Light) and allocates 0 heap bytes on warm frames!
+    for dark in [true, false] {
+        let sc = Model.new()
+        sc.page = .Color
+        sc.brightness = if dark { .Dark } else { .Light }
+        let wc320 = ui.Scene.open<Msg>(4096, 320.0, 728.0)
+        wc320.prefer(.Instant)
+        let sh_c = ui.FakeShell {}
+        let _ = wc320.step_with(sc, mut sh_c, ui.OutlineText {}, draw)
+        assert lint_viewport(wc320, 320.0, 728.0, dark).len() == 0u64
+    }
+    let sz = Model.new()
+    sz.page = .Color
+    let wz = ui.Scene.open<Msg>(4096, 1280.0, 860.0)
+    let sh_z = ui.FakeShell {}
+    let _ = wz.step_with(sz, mut sh_z, ui.OutlineText {}, draw)
+    let _ = wz.step_with(sz, mut sh_z, ui.OutlineText {}, draw)
+    let allocs_before = std.perf.heap_allocs()
+    for tick in 1u64..=6u64 {
+        wz.input_with(mut sz, .Tick { now_ns: tick * 16_000_000u64 }, draw, on)
+        let _ = wz.step_with(sz, mut sh_z, ui.OutlineText {}, draw)
+    }
+    let allocs_after = std.perf.heap_allocs()
+    assert allocs_after == allocs_before
+}

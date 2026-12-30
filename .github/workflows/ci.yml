@@ -5,11 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  BLOOD_VERSION: "0.0.26"
+
 jobs:
   check-test-wasm:
     runs-on: ubuntu-latest
-    env:
-      BLOOD_VERSION: "0.0.26"
     steps:
       - uses: actions/checkout@v4
 
@@ -40,5 +41,111 @@ jobs:
           blood lint
           blood test
 
-      - name: Build Wasm demo
-        run: ./scripts/build-web.sh dist
+      - name: Build Wasm demo and smoke test
+        run: |
+          ./scripts/build-web.sh dist
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const { openWindow } = await import("./dist/window.js");
+            const { EV } = await import("./dist/abi.js");
+            const win = await openWindow(fs.readFileSync("./dist/surface.wasm"), 1280, 800, false);
+            const f0 = win.step(0, EV.resize, 0, 1280 * 16, 800 * 16);
+            if (!(f0.count > 10 && f0.runs.length > 5 && f0.controls.length >= 10)) {
+              throw new Error("Empty Wasm demo frame");
+            }
+            const fIn = win.step(16, EV.key, 0, "i".codePointAt(0), 0);
+            if (!fIn.controls.some(c => c.value === "Inputs & Pickers")) {
+              throw new Error("Inputs & Pickers shortcut failed");
+            }
+            win.close();
+            console.log(`Wasm Node smoke PASS: quads=${f0.count} runs=${f0.runs.length} controls=${f0.controls.length}`);
+          '
+
+  check-test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          ver="${BLOOD_VERSION}"
+          archive="blood-${ver}-macos-arm64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+          (cd "$tmp" && grep "  ${archive}\$" SHA256SUMS.txt | shasum -a 256 -c -)
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "${tmp}/${archive}" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Check, lint, and test
+        run: |
+          blood --version
+          blood check
+          blood lint
+          blood test
+
+  check-test-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Ensure Clang and lld-link on PATH
+        run: |
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (Test-Path $llvmBin) {
+            $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "$llvmBin;$env:PATH"
+          }
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue) -or -not (Get-Command lld-link -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+            $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "$llvmBin;$env:PATH"
+          }
+          clang --version
+          lld-link --version
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:BLOOD_VERSION
+          $archive = "blood-$ver-windows-x86_64.zip"
+          $base = "https://github.com/anomalyco/blood/releases/download/v$ver"
+          $tmp = Join-Path $env:RUNNER_TEMP ("blood-dl-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          try {
+            $zipPath = Join-Path $tmp $archive
+            $sumsPath = Join-Path $tmp "SHA256SUMS.txt"
+            Invoke-WebRequest -Uri "$base/$archive" -OutFile $zipPath
+            Invoke-WebRequest -Uri "$base/SHA256SUMS.txt" -OutFile $sumsPath
+            $match = Get-Content $sumsPath | Where-Object { $_ -match ("\s+" + [regex]::Escape($archive) + "$") } | Select-Object -First 1
+            if (-not $match) { throw "No SHA-256 entry found for $archive" }
+            $expected = ($match -split "\s+")[0].ToLowerInvariant()
+            $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) {
+              throw "SHA-256 mismatch for ${archive}: expected $expected, got $actual"
+            }
+            $dest = Join-Path $env:RUNNER_TEMP "blood"
+            if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+            Expand-Archive -Path $zipPath -DestinationPath $dest -Force
+            $binDir = Join-Path $dest "bin"
+            $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } finally {
+            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+          }
+
+      - name: Check, lint, and test
+        run: |
+          blood --version
+          blood check
+          blood lint
+          blood test

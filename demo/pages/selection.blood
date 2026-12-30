@@ -24,6 +24,7 @@ pub fn draw_page_selection(
     let sh = material.Theme.shapes()
     let ty = material.Theme.typography()
     let is_compact = wc is .Compact
+    let is_tight = is_compact || wc is .Medium
 
     let card_spec = material.surface.SurfaceSpec {
         tonal: .Level0
@@ -38,7 +39,7 @@ pub fn draw_page_selection(
     draw_section_heading(
         mut v, "sel_hdr",
         "Selection Controls",
-        if is_compact {
+        if is_tight {
             "Switch, Checkbox & Radio controls."
         } else {
             "M3E Switch (16/24/28 pt thumb springs), Tri-State Checkbox, and Radio Button with 48 pt targets."
@@ -49,7 +50,7 @@ pub fn draw_page_selection(
     material.surface.surface(mut v, "sw_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         v.col("swc", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
             v.text_box("t", if is_compact { "Switch" } else { "Switch (52×32 pt Track & Thumb Springs)" }, .Fill, .Hug, card_title_st)
-            let sw_sub = if is_compact {
+            let sw_sub = if is_tight {
                 "16 -> 24 -> 28 pt thumb with 40 pt halo."
             } else {
                 "Thumb springs 16 -> 24 pt on toggle and 28 pt on press with optional Check/Close icons and RTL travel."
@@ -88,7 +89,7 @@ pub fn draw_page_selection(
         let parent_st = parent_check_state(s.sel_checks)
         v.col("cbc", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
             v.text_box("t", if is_compact { "Checkbox (Tri-State)" } else { "Checkbox (Tri-State & Error)" }, .Fill, .Hug, card_title_st)
-            let cb_sub = if is_compact {
+            let cb_sub = if is_tight {
                 "Parent shows mixed when partial."
             } else {
                 "18×18 pt container in 48×48 pt target; parent row emits aria-checked=\"mixed\" when partially selected."
@@ -150,7 +151,7 @@ pub fn draw_page_selection(
                 mut v, "rd_0", "Expressive (Default)", s.sel_radio == 0u64,
                 material.RadioStyle {},
                 s.press, wrap_interact, .SelectRadio { index: 0 },
-                if is_compact { "Spring overshoot & morphs" } else { "Playful spatial overshoot and dynamic shape morphs" },
+                if is_compact { "Overshoot & morphs" } else { "Playful spatial overshoot and dynamic shape morphs" },
             )
             material.press_radio_row(
                 mut v, "rd_1", "Standard", s.sel_radio == 1u64,

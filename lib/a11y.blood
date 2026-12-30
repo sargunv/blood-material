@@ -1,0 +1,241 @@
+/// Material 3 Expressive Accessibility & Assistive Technology (`pkg/ui`).
+///
+/// Provides zero-allocation WCAG 2.1 contrast helpers (delegating directly to
+/// `material.color.contrast_ratio` with zero duplicated luminance math) and idiomatic
+/// `pkg/ui` assistive wrappers for semantic headings, polite live regions, pane titles,
+/// numeric ranges/sliders, minimum `48 × 48` pt touch targets, and screen-reader metadata.
+namespace material.a11y
+
+// ---------------------------------------------------------------------------
+// 1. WCAG 2.1 & Material 3 Accessibility Constants
+// ---------------------------------------------------------------------------
+
+/// Minimum recommended interactive touch-target dimension in logical points (`48 × 48` pt).
+pub const MIN_TOUCH_TARGET_PT: f32 = 48.0
+
+/// WCAG 2.1 Level AA minimum contrast ratio for normal-sized text (`4.5:1`).
+pub const WCAG_AA_NORMAL: f64 = 4.5
+
+/// WCAG 2.1 Level AA minimum contrast ratio for large text (`>= 18` pt or `>= 14` pt bold, `3.0:1`).
+pub const WCAG_AA_LARGE: f64 = 3.0
+
+/// WCAG 2.1 Level AAA minimum contrast ratio for normal-sized text (`7.0:1`).
+pub const WCAG_AAA_NORMAL: f64 = 7.0
+
+/// WCAG 2.1 Level AA minimum contrast ratio for non-text UI components and graphics (`3.0:1`).
+pub const WCAG_NON_TEXT: f64 = 3.0
+
+// ---------------------------------------------------------------------------
+// 2. Pure Zero-Alloc WCAG 2.1 Contrast Helpers
+// ---------------------------------------------------------------------------
+
+/// Summary of WCAG 2.1 contrast compliance for a foreground/background color pair (`16` B).
+@derive(Copy, Eq, Hash, Show)
+pub struct ContrastReport {
+    /// Computed WCAG 2.1 contrast ratio in `[1.0, 21.0]`.
+    pub ratio: f64
+    /// `true` when `ratio >= WCAG_AA_NORMAL` (`4.5:1`).
+    pub aa_normal: bool
+    /// `true` when `ratio >= WCAG_AA_LARGE` (`3.0:1`).
+    pub aa_large: bool
+    /// `true` when `ratio >= WCAG_AAA_NORMAL` (`7.0:1`).
+    pub aaa_normal: bool
+    /// `true` when `ratio >= WCAG_NON_TEXT` (`3.0:1`).
+    pub non_text: bool
+}
+
+/// WCAG 2.1 contrast ratio between `a` and `b` in `[1.0, 21.0]`.
+/// Delegates directly to `material.color.contrast_ratio`.
+@inline
+@budget(max_heap_allocs: 0)
+pub fn contrast_ratio(a: ui.Color, b: ui.Color) -> f64 {
+    material.color.contrast_ratio(a, b)
+}
+
+/// Returns `true` when `(fg, bg)` meets WCAG 2.1 AA for normal text (`>= 4.5:1`).
+@inline
+@budget(max_heap_allocs: 0)
+pub fn meets_aa_normal(fg: ui.Color, bg: ui.Color) -> bool {
+    contrast_ratio(fg, bg) >= WCAG_AA_NORMAL
+}
+
+/// Returns `true` when `(fg, bg)` meets WCAG 2.1 AA for large text (`>= 3.0:1`).
+@inline
+@budget(max_heap_allocs: 0)
+pub fn meets_aa_large(fg: ui.Color, bg: ui.Color) -> bool {
+    contrast_ratio(fg, bg) >= WCAG_AA_LARGE
+}
+
+/// Returns `true` when `(fg, bg)` meets WCAG 2.1 AAA for normal text (`>= 7.0:1`).
+@inline
+@budget(max_heap_allocs: 0)
+pub fn meets_aaa_normal(fg: ui.Color, bg: ui.Color) -> bool {
+    contrast_ratio(fg, bg) >= WCAG_AAA_NORMAL
+}
+
+/// Returns `true` when `(fg, bg)` meets WCAG 2.1 AA for non-text UI components (`>= 3.0:1`).
+@inline
+@budget(max_heap_allocs: 0)
+pub fn meets_non_text(fg: ui.Color, bg: ui.Color) -> bool {
+    contrast_ratio(fg, bg) >= WCAG_NON_TEXT
+}
+
+/// Picks whichever of `light` or `dark` yields the higher WCAG 2.1 contrast ratio against `bg`
+/// (preferring `light` on ties).
+@budget(max_heap_allocs: 0)
+pub fn best_on_color(bg: ui.Color, light: ui.Color, dark: ui.Color) -> ui.Color {
+    if contrast_ratio(light, bg) >= contrast_ratio(dark, bg) { light } else { dark }
+}
+
+/// Evaluates all WCAG 2.1 contrast tiers for `(fg, bg)` in a single pass with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn evaluate_contrast(fg: ui.Color, bg: ui.Color) -> ContrastReport {
+    let ratio = contrast_ratio(fg, bg)
+    ContrastReport {
+        ratio
+        aa_normal: ratio >= WCAG_AA_NORMAL
+        aa_large: ratio >= WCAG_AA_LARGE
+        aaa_normal: ratio >= WCAG_AAA_NORMAL
+        non_text: ratio >= WCAG_NON_TEXT
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Idiomatic `pkg/ui` Assistive Wrappers
+// ---------------------------------------------------------------------------
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn clamp_min_target(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || v < MIN_TOUCH_TARGET_PT { MIN_TOUCH_TARGET_PT } else { v }
+}
+
+/// Emits themed Material 3 text via `v.text_box` and marks it as a screen-reader heading
+/// (`Role.Heading` via `v.describe_heading()`).
+pub fn heading<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    text: str,
+    role: material.typography.TypeRole,
+    color: Option<ui.Color> = .None,
+    emphasized: bool = false,
+    w: ui.Sizing = .Fill,
+    align: ui.TextAlign = .Left,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let ts = if emphasized { ty.emphasized(role) } else { ty.get(role) }
+    let ink = color ?? c.on_surface
+    let st = v.style(ui.Style {
+        font: ts.font_aligned(align)
+        text_align: .Some(align)
+        color: .Some(ink)
+        transition: .Inherit
+    })
+    v.text_box(key, text, w, .Hug, st)
+    v.describe_heading()
+}
+
+/// Sets an accessibility pane title on the target container (`v.describe_pane_title`),
+/// announced by screen readers when the pane appears or disappears.
+pub fn pane_title<Msg>(mut v: ui.View<Msg>, title: str) {
+    v.describe_pane_title(title)
+}
+
+/// Emits themed Material 3 text via `v.text_box` and marks it as a polite accessibility
+/// live region (`v.describe_live_polite()`).
+pub fn live_region<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    text: str,
+    role: material.typography.TypeRole = .BodyMedium,
+    color: Option<ui.Color> = .None,
+    w: ui.Sizing = .Fill,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let ts = ty.get(role)
+    let ink = color ?? c.on_surface
+    let align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let st = v.style(ui.Style {
+        font: ts.font_aligned(align)
+        text_align: .Some(align)
+        color: .Some(ink)
+        transition: .Inherit
+    })
+    v.text_box(key, text, w, .Hug, st)
+    v.describe_live_polite()
+}
+
+/// Semantic interaction mode for [[range_semantics]] (`1` B).
+@derive(Copy, Eq, Hash, Show)
+pub enum RangeKind {
+    /// Read-only progress or meter range (`ui.engine.MARK_RANGE`).
+    ReadOnly
+    /// Adjustable range exposing step/set-progress actions (`ui.engine.MARK_RANGE_ADJ`).
+    Adjustable
+    /// Interactive seek-bar / slider range (`ui.engine.MARK_SLIDER`).
+    Slider
+}
+
+/// Attaches an explicit accessible `label` and floating-point range (`current` in `min..=max`)
+/// to the target node via `v.describe_label` and `v.describe_range`.
+pub fn range_semantics<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    current: f32,
+    min: f32,
+    max: f32,
+    kind: RangeKind = .ReadOnly,
+) {
+    v.describe_label(label)
+    match kind {
+        .ReadOnly => v.describe_range(current, min, max, false, false)
+        .Adjustable => v.describe_range(current, min, max, true, false)
+        .Slider => v.describe_range(current, min, max, true, true)
+    }
+}
+
+/// Enforces a centered minimum interactive hit area of at least `48 × 48` pt
+/// (`max(min_w, MIN_TOUCH_TARGET_PT)` × `max(min_h, MIN_TOUCH_TARGET_PT)`) around `body`.
+/// Callers may attach `v.on_click(...)` and `v.describe_label(...)` immediately after.
+pub fn min_touch_target<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    min_w: f32 = MIN_TOUCH_TARGET_PT,
+    min_h: f32 = MIN_TOUCH_TARGET_PT,
+    body: (mut ui.View<Msg>) -> (),
+) {
+    let eff_w = clamp_min_target(min_w)
+    let eff_h = clamp_min_target(min_h)
+    v.row(key, ui.Box {
+        w: .Hug
+        h: .Hug
+        min_w: eff_w
+        min_h: eff_h
+        align: .Center
+        justify: .Center
+    }) { mut v =>
+        body(mut v)
+    }
+}
+
+/// Marks the target node as an image with an accessible `label` (`v.describe_image`).
+pub fn describe_image<Msg>(mut v: ui.View<Msg>, label: str) {
+    v.describe_image(label)
+}
+
+/// Sets a custom screen-reader label for the target node's click action (`v.describe_click_label`).
+pub fn describe_click_label<Msg>(mut v: ui.View<Msg>, label: str) {
+    v.describe_click_label(label)
+}
+
+/// Tags the target node's spoken label with a BCP-47 language tag (`v.describe_locale`).
+pub fn describe_locale<Msg>(mut v: ui.View<Msg>, bcp47: str) {
+    v.describe_locale(bcp47)
+}
+
+/// Sets the target node's screen-reader traversal index (`v.describe_traversal`).
+pub fn describe_traversal<Msg>(mut v: ui.View<Msg>, index: i32) {
+    v.describe_traversal(index)
+}

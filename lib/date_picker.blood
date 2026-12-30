@@ -933,18 +933,18 @@ priv fn draw_month_switcher<Msg>(
         color: .Some(tok.subhead_text)
         radius: 20.0
         corners: .Rounded
-        pad: ui.Insets.xy(12.0, 0.0)
+        pad: ui.Insets.xy(8.0, 0.0)
         inherit_hover: true
         focus_for: yr_id
         transition: .Inherit
     })
-    let yr_font = ty.get(.LabelLarge).font()
-    let yr_lbl_st = v.style(ty.get(.LabelLarge).apply(ui.Style {
+    let yr_font = ty.get(.LabelLarge).font_aligned(.Center)
+    let yr_lbl_st = v.style(ty.get(.LabelLarge).apply_aligned(ui.Style {
         color: .Some(tok.subhead_text)
         transition: .Inherit
-    }))
+    }, .Center))
     let month_year_text = format_month_year(state.displayed_year, state.displayed_month)
-    let yr_text_w = std.f32.ceil(v.measure_text(month_year_text, yr_font) * 1.18 + 6.0)
+    let yr_text_w = std.f32.ceil(v.measure_text(month_year_text, yr_font) * 1.18 + 14.0)
     {
         let yg: ui.Group = v.open_row("year_toggle", ui.Box {
             w: .Hug

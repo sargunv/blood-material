@@ -68,6 +68,8 @@ pub fn draw_page_home(
     let ty = material.Theme.typography()
     let mo = material.Theme.motion()
     let is_compact = wc is .Compact
+    let is_narrow = v.vp().w > 0.0 && v.vp().w < 360.0
+    let is_tight = is_compact || wc is .Medium
 
     // 1. Expressive Hero Banner
     let hero_spec = material.surface.SurfaceSpec {
@@ -82,7 +84,13 @@ pub fn draw_page_home(
         ui.Box { w: .Fill, h: .Hug, pad: hero_pad },
         hero_spec,
     ) { mut v, move fg =>
-        let disp_role: material.typography.TypeRole = if is_compact { .HeadlineMedium } else { .DisplaySmall }
+        let disp_role: material.typography.TypeRole = if is_narrow {
+            .TitleLarge
+        } else if is_tight {
+            .HeadlineSmall
+        } else {
+            .DisplaySmall
+        }
         let disp_st = v.style(ty.emphasized(disp_role).apply(ui.Style { color: .Some(fg) }))
         let lead_st = v.style(ty.get(.BodyMedium).apply(ui.Style { color: .Some(fg) }))
         let overline_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(fg) }))
@@ -93,8 +101,8 @@ pub fn draw_page_home(
                 v.text_box("h1", "Material 3 Expressive", .Fill, .Hug, disp_st)
                 v.describe_heading()
                 v.col("lead_lines", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                    let l1 = if is_compact { "HCT color, type scale & springs." } else { "HCT dynamic color, 30-style typography & springs." }
-                    let l2 = if is_compact { "Shapes, surfaces, icons & layouts." } else { "Morphing shapes, tonal surfaces, icons & layouts." }
+                    let l1 = if is_tight { "HCT color, type scale & springs." } else { "HCT dynamic color, 30-style typography & springs." }
+                    let l2 = if is_tight { "Shapes, surfaces, icons & layouts." } else { "Morphing shapes, tonal surfaces, icons & layouts." }
                     v.text_box("lead1", l1, .Fill, .Hug, lead_st)
                     v.text_box("lead2", l2, .Fill, .Hug, lead_st)
                 }
@@ -174,11 +182,11 @@ pub fn draw_page_home(
         let val_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(fg) }))
         let mode_s = if s.brightness is .Dark { "Dark" } else { "Light" }
         let mo_s = if s.expressive_motion { "Expressive" } else { "Standard" }
-        let strip_n: u64 = if is_compact { 2u64 } else { 4u64 }
+        let strip_n: u64 = if is_tight { 2u64 } else { 4u64 }
         v.grid("strip_grid", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..strip_n]) { mut v =>
             v.col("st_color", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 v.text_box("k", "Dynamic Color", .Fill, .Hug, lbl_st)
-                v.text_box("v", "${seed_name(s.seed_index)} · ${variant_name(s.variant)}", .Fill, .Hug, val_st)
+                v.text_box("v", if is_narrow { "${seed_name(s.seed_index)}" } else { "${seed_name(s.seed_index)} · ${variant_name(s.variant)}" }, .Fill, .Hug, val_st)
             }
             v.col("st_mode", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 v.text_box("k", "Appearance", .Fill, .Hug, lbl_st)
@@ -186,7 +194,7 @@ pub fn draw_page_home(
             }
             v.col("st_motion", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 v.text_box("k", "Motion & Density", .Fill, .Hug, lbl_st)
-                v.text_box("v", "$mo_s · ${density_name(s.density)}", .Fill, .Hug, val_st)
+                v.text_box("v", if is_narrow { "$mo_s" } else { "$mo_s · ${density_name(s.density)}" }, .Fill, .Hug, val_st)
             }
             v.col("st_bp", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 v.text_box("k", "Breakpoint", .Fill, .Hug, lbl_st)
@@ -198,7 +206,7 @@ pub fn draw_page_home(
     // 3. Interactive Foundations & Components Directory
     draw_section_heading(
         mut v, "home_dir_hdr",
-        "Foundations & Components",
+        if is_compact { "Foundations & UI" } else { "Foundations & Components" },
         "Live theme settings update every page.",
     )
 
@@ -212,7 +220,7 @@ pub fn draw_page_home(
     v.grid("home_cards", ui.Box { w: .Fill, gap: 14.0 }, FR_TRACKS[0u64..card_n]) { mut v =>
         draw_overview_card(
             mut v, "card_color", .Color,
-            "HCT palettes, 40+ roles & WCAG contrast.",
+            "HCT palettes, 40+ roles & WCAG.",
             "material.color", s.press,
         )
         draw_overview_card(
@@ -222,7 +230,7 @@ pub fn draw_page_home(
         )
         draw_overview_card(
             mut v, "card_shapes", .MotionShapes,
-            "Expressive springs & 35 Material Shapes.",
+            "Springs & 35 Material Shapes.",
             "material.motion · shape", s.press,
         )
         draw_overview_card(
@@ -237,7 +245,7 @@ pub fn draw_page_home(
         )
         draw_overview_card(
             mut v, "card_buttons", .Buttons,
-            "5 variants, toggles, XS–XL & icon buttons.",
+            "5 variants, toggles & icon buttons.",
             "material.button · icon_button", s.press,
         )
         draw_overview_card(

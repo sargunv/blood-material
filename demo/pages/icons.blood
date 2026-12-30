@@ -40,6 +40,7 @@ pub fn draw_page_icons(
     let sh = material.Theme.shapes()
     let ty = material.Theme.typography()
     let is_compact = wc is .Compact
+    let is_narrow = v.vp().w > 0.0 && v.vp().w < 360.0
 
     let all_icons = material.icon.Icon.all()
     let size_pt = icon_size_pt(s.icon_size_index)
@@ -94,7 +95,11 @@ pub fn draw_page_icons(
                     v.text_box("n", sel_icon.name(), .Fill, .Hug, spot_title_st)
                     v.text_box(
                         "m",
-                        "Gallery size: ${icon_size_label(s.icon_size_index)} · Tint: ${icon_tint_label(s.icon_tint_index)}",
+                        if is_compact {
+                            "${icon_size_label(s.icon_size_index)} · ${icon_tint_label(s.icon_tint_index)}"
+                        } else {
+                            "Gallery size: ${icon_size_label(s.icon_size_index)} · Tint: ${icon_tint_label(s.icon_tint_index)}"
+                        },
                         .Fill, .Hug, spot_sub_st,
                     )
                 }
@@ -144,7 +149,9 @@ pub fn draw_page_icons(
     }
 
     // 24-Icon Gallery Grid
-    let gal_n: u64 = if is_compact {
+    let gal_n: u64 = if is_narrow {
+        2u64
+    } else if is_compact {
         3u64
     } else if wc is .Medium {
         4u64

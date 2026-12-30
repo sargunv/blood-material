@@ -20,7 +20,7 @@ priv fn role_sample(role: material.typography.TypeRole, compact: bool) -> str {
             .DisplaySmall => "Expressive"
             .HeadlineLarge | .HeadlineMedium | .HeadlineSmall => "Material 3"
             .TitleLarge | .TitleMedium | .TitleSmall => "Expressive UI"
-            .BodyLarge | .BodyMedium | .BodySmall => "Legible body copy for Blood UI."
+            .BodyLarge | .BodyMedium | .BodySmall => "Legible copy for Blood UI."
             .LabelLarge | .LabelMedium | .LabelSmall => "Action label"
         }
     }
@@ -69,12 +69,14 @@ pub fn draw_page_typography(s: Model, wc: material.layout.WidthClass, mut v: ui.
     let sh = material.Theme.shapes()
     let ty = material.Theme.typography()
     let is_compact = wc is .Compact
+    let is_narrow = v.vp().w > 0.0 && v.vp().w < 360.0
+    let short_sample = is_compact || wc is .Medium
 
     draw_section_heading(
         mut v, "typo_hdr",
         "Typography Scale",
         if is_compact {
-            "15 M3 type roles · Baseline vs Emphasized."
+            "15 roles · Baseline vs Emphasized."
         } else {
             "All 15 Material 3 type roles · Baseline vs Emphasized & tabular mono."
         },
@@ -110,7 +112,7 @@ pub fn draw_page_typography(s: Model, wc: material.layout.WidthClass, mut v: ui.
                     s.press, wrap_interact, .SetTypeFilter { filter: .Baseline },
                 )
                 material.press_toggle_button(
-                    mut v, "tf_emp", "Emphasized",
+                    mut v, "tf_emp", if is_narrow { "Emph." } else { "Emphasized" },
                     s.type_filter is .Emphasized,
                     material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true, min_touch_target: is_compact },
                     s.press, wrap_interact, .SetTypeFilter { filter: .Emphasized },
@@ -143,12 +145,13 @@ pub fn draw_page_typography(s: Model, wc: material.layout.WidthClass, mut v: ui.
     }
     let meta_st = v.style(ty.get(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
     let tag_st = v.style(ty.emphasized(.LabelSmall).apply(ui.Style { color: .Some(c.primary) }))
+    let tag_r_st = v.style(ty.emphasized(.LabelSmall).apply_aligned(ui.Style { color: .Some(c.primary) }, .Right))
 
     v.col("type_list", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
         for role in roles {
             let base = ty.get(role)
             let emp = ty.emphasized(role)
-            let sample = role_sample(role, is_compact)
+            let sample = role_sample(role, short_sample)
             let sz_i = base.size_pt.to_u64()
             let lh_i = base.line_height.to_u64()
             let kind = if role.is_brand() { "Brand" } else { "Plain" }
@@ -171,7 +174,7 @@ pub fn draw_page_typography(s: Model, wc: material.layout.WidthClass, mut v: ui.
                     } else {
                         v.row("r_meta", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
                             v.text_box("r_name", "${role.name()} · ${sz_i}/${lh_i} pt", .Fill, .Hug, meta_st)
-                            v.text_box("r_tag", "$kind · ${face_name(base.face)} / ${face_name(emp.face)}", .Hug, .Hug, tag_st)
+                            v.text_box("r_tag", "$kind · ${face_name(base.face)} / ${face_name(emp.face)}", .Fixed { pt: 196.0 }, .Hug, tag_r_st)
                         }
                     }
                     match s.type_filter {

@@ -8,32 +8,32 @@ pub fn overlay_menu_items(selected: u32) -> [material.menu.MenuItem; 6] {
         .Action {
             label: "Edit"
             leading_icon: .Some(.Palette)
-            trailing_text: "E"
+            trailing_text: "Ctrl+E"
             selected: selected == 0u32
         },
         .Action {
             label: "Share"
             leading_icon: .Some(.Sparkles)
-            trailing_text: "S"
+            trailing_text: "Ctrl+S"
             selected: selected == 1u32
         },
         .Action {
             label: "Favorite"
             leading_icon: .Some(.Favorite)
-            trailing_text: "F"
+            trailing_text: "Ctrl+F"
             selected: selected == 2u32
         },
         .Divider,
         .Action {
             label: "Refresh"
             leading_icon: .Some(.Refresh)
-            trailing_text: "R"
+            trailing_text: "Ctrl+R"
             selected: selected == 4u32
         },
         .Action {
             label: "Archive"
             leading_icon: .Some(.Layers)
-            trailing_text: "A"
+            trailing_text: "Ctrl+A"
             disabled: true
         },
     ]
@@ -267,7 +267,7 @@ pub fn draw_page_overlays(
                         material.ButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Menu) },
                         s.press, wrap_interact, .OpenDropdownMenu,
                     )
-                    v.text_box("menu_picked", "Picked: ${s.menu_last_label}", .Hug, .Hug, lbl_st)
+                    v.text_box("menu_picked", "Picked: ${s.menu_last_label}", .Fixed { pt: 148.0 }, .Hug, v.style(ty.emphasized(.LabelMedium).apply_aligned(ui.Style { color: .Some(c.primary) }, .Right)))
                 }
             }
 

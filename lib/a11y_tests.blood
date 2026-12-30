@@ -1,0 +1,687 @@
+namespace material.a11y
+
+// ---------------------------------------------------------------------------
+// 1. Struct Size & Pure WCAG 2.1 Contrast Math Tests
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn pure_contrast_probe(fg: ui.Color, bg: ui.Color) -> ContrastReport {
+    let _ = contrast_ratio(fg, bg)
+    let _ = meets_aa_normal(fg, bg)
+    let _ = meets_aa_large(fg, bg)
+    let _ = meets_aaa_normal(fg, bg)
+    let _ = meets_non_text(fg, bg)
+    let _ = best_on_color(bg, ui.Color.from_rgb(0xffffffu32, 1.0), ui.Color.from_rgb(0x000000u32, 1.0))
+    evaluate_contrast(fg, bg)
+}
+
+test "ContrastReport and RangeKind fit compact Copy budgets and satisfy Copy, Eq, Hash, Show" {
+    let sz = std.mem.size_of<ContrastReport>()
+    assert sz <= 32u64
+    assert std.mem.size_of<RangeKind>() <= 4u64
+    let r1 = evaluate_contrast(ui.Color.from_rgb(0x000000u32, 1.0), ui.Color.from_rgb(0xffffffu32, 1.0))
+    let r2 = r1
+    assert r1 == r2
+    assert std.text.show(r1).len() > 0u64
+    assert RangeKind.Slider == RangeKind.Slider
+    assert std.text.show(RangeKind.Adjustable).len() > 0u64
+}
+
+test "WCAG 2.1 pure contrast math matches canonical extremes, boundaries, and best_on_color" {
+    let black = ui.Color.from_rgb(0x000000u32, 1.0)
+    let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let mid_gray = ui.Color.from_rgb(0x767676u32, 1.0) // ~4.54:1 on white, ~4.62:1 on black
+    let light_gray = ui.Color.from_rgb(0x949494u32, 1.0) // ~3.03:1 on white (passes AA large / non-text, fails AA normal)
+    let very_light = ui.Color.from_rgb(0xccccccu32, 1.0) // ~1.61:1 on white (fails all tiers)
+    let dark_gray = ui.Color.from_rgb(0x595959u32, 1.0) // ~7.0:1 on white (passes AAA normal)
+
+    // Extremes: black/white == 21.0, identical == 1.0, symmetric.
+    assert std.f64.abs(contrast_ratio(black, white) - 21.0) < 0.001
+    assert std.f64.abs(contrast_ratio(white, black) - 21.0) < 0.001
+    assert std.f64.abs(contrast_ratio(black, black) - 1.0) < 0.0001
+    assert std.f64.abs(contrast_ratio(white, white) - 1.0) < 0.0001
+    assert std.f64.abs(contrast_ratio(mid_gray, mid_gray) - 1.0) < 0.0001
+
+    // Delegates identically to material.color.contrast_ratio.
+    assert contrast_ratio(mid_gray, white) == material.color.contrast_ratio(mid_gray, white)
+
+    // AA normal boundary (#767676 on #FFFFFF ~ 4.54 >= 4.5, < 7.0).
+    let r_mid = evaluate_contrast(mid_gray, white)
+    assert r_mid.ratio >= WCAG_AA_NORMAL && r_mid.ratio < WCAG_AAA_NORMAL
+    assert r_mid.aa_normal && r_mid.aa_large && r_mid.non_text && !r_mid.aaa_normal
+    assert meets_aa_normal(mid_gray, white)
+    assert meets_aa_large(mid_gray, white)
+    assert meets_non_text(mid_gray, white)
+    assert !meets_aaa_normal(mid_gray, white)
+
+    // AA large / non-text boundary (#949494 on #FFFFFF ~ 3.03 >= 3.0, < 4.5).
+    let r_lg = evaluate_contrast(light_gray, white)
+    assert r_lg.ratio >= WCAG_AA_LARGE && r_lg.ratio < WCAG_AA_NORMAL
+    assert !r_lg.aa_normal && r_lg.aa_large && r_lg.non_text && !r_lg.aaa_normal
+    assert !meets_aa_normal(light_gray, white)
+    assert meets_aa_large(light_gray, white)
+    assert meets_non_text(light_gray, white)
+
+    // Below 3.0:1 fails every WCAG tier.
+    let r_fail = evaluate_contrast(very_light, white)
+    assert r_fail.ratio < WCAG_AA_LARGE
+    assert !r_fail.aa_normal && !r_fail.aa_large && !r_fail.non_text && !r_fail.aaa_normal
+
+    // AAA boundary (#595959 on #FFFFFF >= 7.0).
+    let r_aaa = evaluate_contrast(dark_gray, white)
+    assert r_aaa.ratio >= WCAG_AAA_NORMAL
+    assert r_aaa.aa_normal && r_aaa.aa_large && r_aaa.non_text && r_aaa.aaa_normal
+    assert meets_aaa_normal(dark_gray, white)
+
+    // best_on_color picks light on dark backgrounds, dark on light backgrounds, and light on ties.
+    assert best_on_color(black, white, black) == white
+    assert best_on_color(white, white, black) == black
+    assert best_on_color(ui.Color.from_rgb(0x6750a4u32, 1.0), white, black) == white
+    assert best_on_color(ui.Color.from_rgb(0xeaddffu32, 1.0), white, black) == black
+    assert best_on_color(mid_gray, white, white) == white
+
+    // Pure zero-alloc probe.
+    let probed = pure_contrast_probe(black, white)
+    assert probed.aaa_normal
+}
+
+// ---------------------------------------------------------------------------
+// 2. Exhaustive 32-Scheme WCAG AA/AAA Matrix Test
+// ---------------------------------------------------------------------------
+
+priv fn assert_scheme_wcag(s: material.color.ColorScheme, contrast: material.color.Contrast) {
+    // Primary / secondary / tertiary / error on-pairs meet WCAG AA normal (>= 4.5:1) at all tiers.
+    assert meets_aa_normal(s.on_primary, s.primary)
+    assert meets_aa_normal(s.on_primary_container, s.primary_container)
+    assert meets_aa_normal(s.on_secondary, s.secondary)
+    assert meets_aa_normal(s.on_secondary_container, s.secondary_container)
+    assert meets_aa_normal(s.on_tertiary, s.tertiary)
+    assert meets_aa_normal(s.on_tertiary_container, s.tertiary_container)
+    assert meets_aa_normal(s.on_error, s.error)
+    assert meets_aa_normal(s.on_error_container, s.error_container)
+
+    // Surface & inverse text roles meet WCAG AA at Standard and AAA (>= 7.0:1) at Medium/High.
+    let min_surface_text = match contrast {
+        .Standard => WCAG_AA_NORMAL
+        .Medium => WCAG_AAA_NORMAL
+        .High => WCAG_AAA_NORMAL
+    }
+    assert contrast_ratio(s.on_surface, s.surface) >= min_surface_text
+    assert contrast_ratio(s.on_surface, s.surface_dim) >= min_surface_text
+    assert contrast_ratio(s.on_surface, s.surface_bright) >= min_surface_text
+    assert contrast_ratio(s.on_surface, s.surface_container_lowest) >= min_surface_text
+    assert contrast_ratio(s.on_surface, s.surface_container_low) >= min_surface_text
+    assert contrast_ratio(s.on_surface, s.surface_container) >= min_surface_text
+    assert contrast_ratio(s.on_surface, s.surface_container_high) >= min_surface_text
+    assert contrast_ratio(s.on_surface, s.surface_container_highest) >= min_surface_text
+    assert contrast_ratio(s.on_background, s.background) >= min_surface_text
+    assert contrast_ratio(s.inverse_on_surface, s.inverse_surface) >= min_surface_text
+
+    // Secondary surface ink meets WCAG AA normal (>= 4.5:1) at Standard/Medium and AAA (>= 7.0:1) at High.
+    assert meets_aa_normal(s.on_surface_variant, s.surface)
+    assert meets_aa_normal(s.on_surface_variant, s.surface_container)
+    if contrast is .High {
+        assert meets_aaa_normal(s.on_surface_variant, s.surface)
+    }
+
+    // Fixed accent foreground/background pairs meet WCAG AA normal (>= 4.5:1).
+    assert meets_aa_normal(s.on_primary_fixed, s.primary_fixed)
+    assert meets_aa_normal(s.on_primary_fixed, s.primary_fixed_dim)
+    assert meets_aa_normal(s.on_primary_fixed_variant, s.primary_fixed)
+    assert meets_aa_normal(s.on_primary_fixed_variant, s.primary_fixed_dim)
+    assert meets_aa_normal(s.on_secondary_fixed, s.secondary_fixed)
+    assert meets_aa_normal(s.on_secondary_fixed, s.secondary_fixed_dim)
+    assert meets_aa_normal(s.on_secondary_fixed_variant, s.secondary_fixed)
+    assert meets_aa_normal(s.on_secondary_fixed_variant, s.secondary_fixed_dim)
+    assert meets_aa_normal(s.on_tertiary_fixed, s.tertiary_fixed)
+    assert meets_aa_normal(s.on_tertiary_fixed, s.tertiary_fixed_dim)
+    assert meets_aa_normal(s.on_tertiary_fixed_variant, s.tertiary_fixed)
+    assert meets_aa_normal(s.on_tertiary_fixed_variant, s.tertiary_fixed_dim)
+
+    // Accents & outline contrast against the highest-luminance (dark) or dimmest (light) surface.
+    let ref_surface = if s.is_dark() { s.surface_bright } else { s.surface_dim }
+    assert meets_aa_normal(s.primary, ref_surface)
+    assert meets_aa_normal(s.secondary, ref_surface)
+    assert meets_aa_normal(s.tertiary, ref_surface)
+    assert meets_aa_normal(s.error, ref_surface)
+    assert meets_non_text(s.inverse_primary, s.inverse_surface)
+
+    match contrast {
+        .Standard => {
+            assert meets_non_text(s.outline, ref_surface)
+        }
+        .Medium => {
+            assert meets_aa_normal(s.outline, ref_surface)
+            assert meets_non_text(s.outline_variant, ref_surface)
+        }
+        .High => {
+            assert meets_aaa_normal(s.outline, ref_surface)
+            assert meets_aa_normal(s.outline_variant, ref_surface)
+        }
+    }
+}
+
+test "Exhaustive 32-scheme WCAG AA/AAA matrix passes across Baseline + 5 variants x 3 contrasts x 2 polarities" {
+    let checked: u64 = 0u64
+
+    // 2 Baseline schemes (Light + Dark)
+    assert_scheme_wcag(material.color.ColorScheme.baseline_light(), .Standard)
+    checked += 1u64
+    assert_scheme_wcag(material.color.ColorScheme.baseline_dark(), .Standard)
+    checked += 1u64
+
+    // 30 Dynamic schemes: 5 variants x 3 contrast levels x 2 polarities
+    let variants: [material.color.DynamicVariant; 5] = [
+        .TonalSpot, .Expressive, .Vibrant, .Fidelity, .Neutral,
+    ]
+    let contrasts: [material.color.Contrast; 3] = [.Standard, .Medium, .High]
+    let polarities: [material.color.Brightness; 2] = [.Light, .Dark]
+
+    for vi in 0..5 {
+        for ci in 0..3 {
+            for pi in 0..2 {
+                let s = material.color.ColorScheme.from_seed(
+                    material.color.BASELINE_SEED,
+                    polarities[pi],
+                    variants[vi],
+                    contrasts[ci],
+                )
+                assert_scheme_wcag(s, contrasts[ci])
+                checked += 1u64
+            }
+        }
+    }
+
+    assert checked == 32u64
+}
+
+// ---------------------------------------------------------------------------
+// 3. Native `ui.Scene` / `w.a11y.pack_full` Wrapper & Mark Tests
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv enum WrapperMsg {
+    Tap
+}
+
+@derive(Copy)
+priv struct WrapperApp {
+    live_text_v2: bool = false
+}
+
+priv fn draw_wrappers(s: WrapperApp, mut v: ui.View<WrapperMsg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0), transition: .Inherit })
+        v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+            pane_title(mut v, "Accessibility Settings")
+
+            heading(mut v, "h_title", "Display & Sound", .HeadlineSmall, .None, true)
+
+            let status = if s.live_text_v2 { "Saved changes" } else { "Ready" }
+            live_region(mut v, "live_status", status)
+
+            let bar_st = v.style(ui.Style { bg: .Some(c.primary), corners: .Capsule, transition: .Inherit })
+            v.rect("range_bar", ui.Box { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 8.0 }, style: bar_st })
+            range_semantics(mut v, "Brightness", 0.75, 0.0, 1.0, .Slider)
+
+            v.rect("range_ro", ui.Box { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 8.0 }, style: bar_st })
+            range_semantics(mut v, "Battery", 0.5, 0.0, 1.0)
+
+            v.rect("range_adj", ui.Box { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 8.0 }, style: bar_st })
+            range_semantics(mut v, "Zoom", 1.25, 0.5, 2.0, .Adjustable)
+
+            let dot_st = v.style(ui.Style { bg: .Some(c.secondary), corners: .Circle, transition: .Inherit })
+            min_touch_target(mut v, "tiny_btn", MIN_TOUCH_TARGET_PT, MIN_TOUCH_TARGET_PT) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: dot_st })
+                v.decorative()
+            }
+            v.on_click(.Tap)
+            v.describe_label("Pin item")
+            describe_click_label(mut v, "Pin to top")
+            describe_locale(mut v, "en-US")
+            describe_traversal(mut v, 2)
+
+            // Undersized explicit dimensions still clamp up to 48 x 48 pt.
+            min_touch_target(mut v, "clamped_btn", 20.0, 12.0) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: dot_st })
+                v.decorative()
+            }
+            v.on_click(.Tap)
+            v.describe_label("Clamped target")
+
+            // Semantic image forwarder on a non-clickable rect.
+            let img_st = v.style(ui.Style { bg: .Some(c.tertiary), corners: .Rounded, radius: 8.0, transition: .Inherit })
+            v.rect("avatar_img", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, style: img_st })
+            describe_image(mut v, "Profile photo")
+        }
+    }
+}
+
+priv fn on_wrapper(_s: WrapperApp, _m: WrapperMsg) -> WrapperApp { _s }
+
+priv fn packed_label(bytes: Vec<u8>, n: ui.engine.A11yNode) -> str {
+    let start = n.label_at.to_u64()
+    let end = start + n.label_len.to_u64()
+    if end <= bytes.len() {
+        std.text.from_utf8_slice(bytes.view_of()[start..end]) ?? ""
+    } else {
+        ""
+    }
+}
+
+priv fn find_decl_index(decl: ui.engine.Decl, target_id: ui.Id) -> Option<u32> {
+    for i in 0u64..decl.len() {
+        if decl.id[i] == target_id {
+            return .Some(i.to_u32())
+        }
+    }
+    .None
+}
+
+priv fn mark_text(decl: ui.engine.Decl, mk: ui.engine.Mark) -> str {
+    let start = mk.value_at.to_u64()
+    let end = start + mk.value_len.to_u64()
+    if end <= decl.bytes.len() {
+        std.text.from_utf8_slice(decl.bytes.view_of()[start..end]) ?? ""
+    } else {
+        ""
+    }
+}
+
+priv fn has_extra_mark(decl: ui.engine.Decl, target_id: ui.Id, extra: u8) -> bool {
+    let .Some(ix) = find_decl_index(decl, target_id) else { return false }
+    for mk in decl.marks {
+        if mk.node == ix && mk.extra == extra { return true }
+    }
+    false
+}
+
+priv fn extra_mark_text(decl: ui.engine.Decl, target_id: ui.Id, extra: u8) -> str {
+    let .Some(ix) = find_decl_index(decl, target_id) else { return "" }
+    for mk in decl.marks {
+        if mk.node == ix && mk.extra == extra {
+            return mark_text(decl, mk)
+        }
+    }
+    ""
+}
+
+test "a11y wrappers emit Heading, polite live region, pane title, range semantics, 48x48 touch targets, and forwarders with 0 warm allocs" {
+    let s = WrapperApp {}
+    let w = ui.Scene.open<WrapperMsg>(256, 640.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_wrappers)
+
+    let root = ui.key("root")
+    let h_id = root.child("h_title")
+    let live_id = root.child("live_status")
+    let range_id = root.child("range_bar")
+    let range_ro_id = root.child("range_ro")
+    let range_adj_id = root.child("range_adj")
+    let tiny_id = root.child("tiny_btn")
+    let clamped_id = root.child("clamped_btn")
+    let img_id = root.child("avatar_img")
+
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes, mut removed, mut bytes)
+
+    let saw_heading = false
+    let saw_live = false
+    let saw_range = false
+    let saw_tiny = false
+    let saw_clamped = false
+    let saw_img = false
+
+    for n in nodes {
+        let lbl = packed_label(bytes, n)
+        if n.id == h_id.bits {
+            assert n.role == ui.engine.Role.Heading.raw()
+            assert lbl == "Display & Sound"
+            saw_heading = true
+        } else if n.id == live_id.bits {
+            assert n.role == ui.engine.Role.Label.raw()
+            assert lbl == "Ready"
+            saw_live = true
+        } else if n.id == range_id.bits {
+            assert lbl == "Brightness"
+            saw_range = true
+        } else if n.id == tiny_id.bits {
+            assert n.role == ui.engine.Role.Button.raw()
+            assert lbl == "Pin item"
+            assert n.w >= MIN_TOUCH_TARGET_PT && n.h >= MIN_TOUCH_TARGET_PT
+            saw_tiny = true
+        } else if n.id == clamped_id.bits {
+            assert n.role == ui.engine.Role.Button.raw()
+            assert lbl == "Clamped target"
+            assert n.w >= MIN_TOUCH_TARGET_PT && n.h >= MIN_TOUCH_TARGET_PT
+            saw_clamped = true
+        } else if n.id == img_id.bits {
+            assert n.role == ui.engine.Role.Image.raw()
+            assert lbl == "Profile photo"
+            saw_img = true
+        }
+    }
+    assert saw_heading && saw_live && saw_range && saw_tiny && saw_clamped && saw_img
+
+    // Verify centered 16x16 child inside >= 48x48 min_touch_target box.
+    let .Some(btn_ix) = w.slab.shown.find(tiny_id) else { assert false; return }
+    let .Some(dot_ix) = w.slab.shown.find(tiny_id.child("dot")) else { assert false; return }
+    let btn_r = w.slab.shown.presented[btn_ix]
+    let dot_r = w.slab.shown.presented[dot_ix]
+    assert btn_r.w >= MIN_TOUCH_TARGET_PT && btn_r.h >= MIN_TOUCH_TARGET_PT
+    assert std.f32.abs(dot_r.w - 16.0) < 0.05 && std.f32.abs(dot_r.h - 16.0) < 0.05
+    assert std.f32.abs((dot_r.x + dot_r.w * 0.5) - (btn_r.x + btn_r.w * 0.5)) < 0.5
+    assert std.f32.abs((dot_r.y + dot_r.h * 0.5) - (btn_r.y + btn_r.h * 0.5)) < 0.5
+
+    // Verify decl.marks metadata for pane_title, live_polite, range_semantics (slider), click_label, locale, traversal.
+    let decl = w.slab.v.decl
+    assert extra_mark_text(decl, root, ui.engine.MARK_PANE_TITLE) == "Accessibility Settings"
+    assert has_extra_mark(decl, live_id, ui.engine.MARK_LIVE_POLITE)
+    assert has_extra_mark(decl, range_id, ui.engine.MARK_SLIDER)
+    assert has_extra_mark(decl, range_ro_id, ui.engine.MARK_RANGE)
+    assert has_extra_mark(decl, range_adj_id, ui.engine.MARK_RANGE_ADJ)
+    assert extra_mark_text(decl, tiny_id, ui.engine.MARK_CLICK_LABEL) == "Pin to top"
+    assert extra_mark_text(decl, tiny_id, ui.engine.MARK_LOCALE) == "en-US"
+    assert has_extra_mark(decl, tiny_id, ui.engine.MARK_TRAVERSAL)
+
+    // Verify range aux0/aux1/aux2 encode (0.75, 0.0, 1.0) faithfully.
+    let .Some(rix) = find_decl_index(decl, range_id) else { assert false; return }
+    let checked_range_bits = false
+    for mk in decl.marks {
+        if mk.node == rix && mk.extra == ui.engine.MARK_SLIDER {
+            assert mk.aux0 == std.f32.to_bits(0.75)
+            assert mk.aux1 == std.f32.to_bits(0.0)
+            assert mk.aux2 == std.f32.to_bits(1.0)
+            checked_range_bits = true
+        }
+    }
+    assert checked_range_bits
+
+    // Warm-frame zero-allocation assertion.
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_wrappers)
+    let before = std.perf.heap_allocs()
+    for _i in 0..8 {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_wrappers)
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+// ---------------------------------------------------------------------------
+// 4. Cross-Library Accessibility Smoke Test (10 Material Components)
+// ---------------------------------------------------------------------------
+
+priv enum SmokeMsg {
+    Noop
+    Slider(material.slider.SliderEvent)
+    Field(material.text_field.TextFieldEvent)
+}
+
+priv fn wrap_slider(ev: material.slider.SliderEvent) -> SmokeMsg { .Slider(ev) }
+priv fn wrap_field(move ev: material.text_field.TextFieldEvent) -> SmokeMsg { .Field(move ev) }
+
+priv struct SmokeApp {
+    slider_tracker: material.slider.SliderTracker = material.slider.SliderTracker {}
+    field: ui.TextField
+    show_dialog: bool = false
+}
+
+priv fn draw_smoke(s: SmokeApp, mut v: ui.View<SmokeMsg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), transition: .Inherit })
+        v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                material.app_bar.top_app_bar(mut v, "bar", "Accessibility Audit")
+                material.filled_button(mut v, "btn", "Continue", .Noop)
+                material.switch(mut v, "sw", "Notifications", true, material.SwitchStyle {}, .Noop)
+                material.checkbox(mut v, "cb", "Accept terms", .Checked, material.CheckboxStyle {}, .Noop)
+                material.radio_button(mut v, "rd", "Daily digest", true, material.RadioStyle {}, .Noop)
+                material.slider.slider(
+                    mut v, "sl", "Volume", 0.5,
+                    material.slider.SliderSpec { show_value_indicator: .Never },
+                    s.slider_tracker, wrap_slider,
+                )
+                material.linear_progress_with(
+                    mut v, "prog", .Determinate(0.6),
+                    material.LinearProgressSpec { width: 200.0, label: "Upload progress" },
+                )
+                material.text_field.text_field(
+                    mut v, "tf", "Email", s.field,
+                    material.text_field.TextFieldStyle {},
+                    wrap_field,
+                )
+                material.snackbar.snackbar(
+                    mut v, "snack", true,
+                    material.snackbar.SnackbarSpec {
+                        message: "Draft saved"
+                        action_label: "Undo"
+                        with_dismiss_action: true
+                    },
+                    .Some(.Noop), .Some(.Noop),
+                )
+            }
+            if s.show_dialog {
+                material.dialog.alert_dialog(
+                    mut v, "dlg", true,
+                    material.dialog.AlertDialogSpec {
+                        title: "Discard draft?"
+                        supporting_text: "Unsaved edits will be lost."
+                        confirm_label: "Discard"
+                        dismiss_label: "Cancel"
+                    },
+                    .Noop, .Noop,
+                )
+            }
+        }
+    }
+}
+
+priv fn assert_no_unlabeled_interactive(nodes: Vec<ui.engine.A11yNode>, bytes: Vec<u8>) {
+    let btn_r = ui.engine.Role.Button.raw()
+    let sw_r = ui.engine.Role.Switch.raw()
+    let rd_r = ui.engine.Role.RadioButton.raw()
+    let tf_r = ui.engine.Role.TextField.raw()
+    for n in nodes {
+        let interactive = n.role == btn_r || n.role == sw_r || n.role == rd_r || n.role == tf_r
+        if interactive {
+            let lbl = packed_label(bytes, n)
+            assert lbl.len() > 0u64
+        }
+    }
+}
+
+test "Cross-library a11y smoke verifies button, switch, checkbox, radio_button, slider, linear_progress, snackbar, alert_dialog, top_app_bar, and text_field" {
+    let s = SmokeApp { field: ui.TextField { value: "hello" }, show_dialog: false }
+    let w = ui.Scene.open<SmokeMsg>(512, 960.0, 900.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_smoke)
+
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    assert_no_unlabeled_interactive(nodes, bytes)
+
+    let page = ui.key("root").child("page")
+    let btn_id = page.child("btn")
+    let sw_id = page.child("sw")
+    let cb_id = page.child("cb")
+    let rd_id = page.child("rd")
+    let sl_id = page.child("sl")
+    let prog_id = page.child("prog")
+    let tf_input_id = material.text_field.input_id(page.child("tf"))
+
+    let saw_bar_heading = false
+    let saw_btn = false
+    let saw_sw = false
+    let saw_cb = false
+    let saw_rd = false
+    let saw_sl = false
+    let saw_prog = false
+    let saw_tf = false
+    let saw_snack_msg = false
+    let saw_snack_action = false
+
+    for n in nodes {
+        let lbl = packed_label(bytes, n)
+        if n.role == ui.engine.Role.Heading.raw() && lbl == "Accessibility Audit" {
+            saw_bar_heading = true
+        } else if n.id == btn_id.bits {
+            assert n.role == ui.engine.Role.Button.raw() && lbl == "Continue"
+            saw_btn = true
+        } else if n.id == sw_id.bits {
+            assert n.role == ui.engine.Role.Switch.raw() && lbl == "Notifications"
+            assert (n.flags & ui.CHECKED) != 0u8
+            saw_sw = true
+        } else if n.id == cb_id.bits {
+            assert n.role == ui.engine.Role.Switch.raw() && lbl == "Accept terms"
+            assert (n.flags & ui.CHECKED) != 0u8
+            saw_cb = true
+        } else if n.id == rd_id.bits {
+            assert n.role == ui.engine.Role.RadioButton.raw() && lbl == "Daily digest"
+            assert (n.flags & ui.CHECKED) != 0u8
+            assert (n.flags & ui.SELECTABLE) != 0u8 && (n.flags & ui.SELECTED) != 0u8
+            saw_rd = true
+        } else if n.id == sl_id.bits {
+            assert lbl == "Volume"
+            saw_sl = true
+        } else if n.id == prog_id.bits {
+            assert lbl == "Upload progress"
+            saw_prog = true
+        } else if n.id == tf_input_id.bits {
+            assert n.role == ui.engine.Role.TextField.raw() && lbl == "Email"
+            saw_tf = true
+        } else if lbl == "Draft saved" {
+            saw_snack_msg = true
+        } else if n.role == ui.engine.Role.Button.raw() && lbl == "Undo" {
+            saw_snack_action = true
+        }
+    }
+
+    assert saw_bar_heading && saw_btn && saw_sw && saw_cb && saw_rd
+    assert saw_sl && saw_prog && saw_tf && saw_snack_msg && saw_snack_action
+
+    // Snackbar emits polite live region; slider emits MARK_SLIDER; linear_progress emits MARK_RANGE.
+    let decl = w.slab.v.decl
+    assert has_extra_mark(decl, page.child("snack"), ui.engine.MARK_LIVE_POLITE)
+    assert has_extra_mark(decl, sl_id, ui.engine.MARK_SLIDER)
+    assert has_extra_mark(decl, prog_id, ui.engine.MARK_RANGE)
+
+    // Open alert_dialog (modal overlay) and verify Dialog role, Heading title, pane title, and labeled actions.
+    let s_dlg = SmokeApp { show_dialog: true, field: ui.TextField { value: "hello" } }
+    let w_dlg = ui.Scene.open<SmokeMsg>(512, 960.0, 900.0)
+    w_dlg.prefer(.Instant)
+    let sh_dlg = ui.FakeShell {}
+    let _ = w_dlg.step_with(s_dlg, mut sh_dlg, ui.OutlineText {}, draw_smoke)
+    let _ = w_dlg.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    assert_no_unlabeled_interactive(nodes, bytes)
+
+    let saw_dialog = false
+    let dlg_id = ui.Id.none()
+    let saw_dlg_heading = false
+    let saw_confirm = false
+    let saw_cancel = false
+    for n in nodes {
+        let lbl = packed_label(bytes, n)
+        if n.role == ui.engine.Role.Dialog.raw() {
+            saw_dialog = true
+            dlg_id = ui.Id { bits: n.id }
+        } else if n.role == ui.engine.Role.Heading.raw() && lbl == "Discard draft?" {
+            saw_dlg_heading = true
+        } else if n.role == ui.engine.Role.Button.raw() && lbl == "Discard" {
+            saw_confirm = true
+        } else if n.role == ui.engine.Role.Button.raw() && lbl == "Cancel" {
+            saw_cancel = true
+        }
+    }
+    assert saw_dialog && saw_dlg_heading && saw_confirm && saw_cancel
+    assert extra_mark_text(w_dlg.slab.v.decl, dlg_id, ui.engine.MARK_PANE_TITLE) == "Discard draft?"
+}
+
+priv struct AuditFixApp {
+    field: ui.TextField
+    is_error: bool = false
+    scroll_supporting: bool = true
+}
+
+priv fn draw_audit_fixes(s: AuditFixApp, mut v: ui.View<SmokeMsg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        material.layout.scaffold(
+            mut v,
+            "scaf",
+            material.layout.ScaffoldSpec {
+                width_class: .Some(.Compact)
+                show_supporting: true
+                scroll_supporting: s.scroll_supporting
+                bg: .Some(c.surface)
+                supporting_bg: .Some(c.surface_container_low)
+                scrim_color: .Some(c.scrim.with_alpha(0.32))
+            },
+            |mut _v, _nk| {},
+            |mut _v| {},
+            |mut v| {
+                material.text_field.text_field(
+                    mut v, "tf_err", "Username", s.field,
+                    material.text_field.TextFieldStyle { is_error: s.is_error },
+                    wrap_field,
+                    material.text_field.TextFieldDecor {
+                        supporting_text: if s.is_error { "Username is required" } else { "3-20 characters" }
+                    },
+                )
+            },
+            |mut v| {
+                heading(mut v, "sup_h", "Inspector", .TitleMedium)
+            },
+        )
+    }
+}
+
+test "TextField error supporting text emits MARK_LIVE_POLITE and Scaffold modal supporting pane emits Dialog + pane title" {
+    // 1. Non-error supporting text does NOT emit MARK_LIVE_POLITE; error supporting text DOES.
+    let s_ok = AuditFixApp { field: ui.TextField {}, is_error: false, scroll_supporting: true }
+    let w_ok = ui.Scene.open<SmokeMsg>(256, 420.0, 640.0)
+    w_ok.prefer(.Instant)
+    let sh_ok = ui.FakeShell {}
+    let _ = w_ok.step_with(s_ok, mut sh_ok, ui.OutlineText {}, draw_audit_fixes)
+
+    let sup_id = ui.key("scaf").child("shell").child("main").child("body").child("tf_err").child("supporting_row").child("supporting")
+    assert !has_extra_mark(w_ok.slab.v.decl, sup_id, ui.engine.MARK_LIVE_POLITE)
+
+    let s_err = AuditFixApp { field: ui.TextField {}, is_error: true, scroll_supporting: true }
+    let w_err = ui.Scene.open<SmokeMsg>(256, 420.0, 640.0)
+    w_err.prefer(.Instant)
+    let sh_err = ui.FakeShell {}
+    let _ = w_err.step_with(s_err, mut sh_err, ui.OutlineText {}, draw_audit_fixes)
+    assert has_extra_mark(w_err.slab.v.decl, sup_id, ui.engine.MARK_LIVE_POLITE)
+
+    // 2. Scaffold modal supporting pane emits Role.Dialog + MARK_PANE_TITLE("Supporting pane")
+    //    in both scrollable (v.scroll) and non-scrollable (v.col) variants.
+    for scroll_sup in [true, false] {
+        let s_m = AuditFixApp { field: ui.TextField {}, is_error: false, scroll_supporting: scroll_sup }
+        let w_m = ui.Scene.open<SmokeMsg>(256, 420.0, 640.0)
+        w_m.prefer(.Instant)
+        let sh_m = ui.FakeShell {}
+        let _ = w_m.step_with(s_m, mut sh_m, ui.OutlineText {}, draw_audit_fixes)
+
+        let nodes: Vec<ui.engine.A11yNode> = []
+        let removed: Vec<u64> = []
+        let bytes: Vec<u8> = []
+        let _ = w_m.a11y.pack_full(mut nodes, mut removed, mut bytes)
+
+        let saw_dialog = false
+        let dlg_id = ui.Id.none()
+        for n in nodes {
+            if n.role == ui.engine.Role.Dialog.raw() {
+                saw_dialog = true
+                dlg_id = ui.Id { bits: n.id }
+            }
+        }
+        assert saw_dialog
+        assert extra_mark_text(w_m.slab.v.decl, dlg_id, ui.engine.MARK_PANE_TITLE) == "Supporting pane"
+    }
+}
