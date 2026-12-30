@@ -59,6 +59,14 @@
     #error { color: #ffb4ab; margin: 0; padding: 8px 16px; background: #601410 }
     a { color: var(--link-fg); text-decoration: none }
     a:hover { text-decoration: underline }
+    :root[data-theme="light"] :is(#access, #access-overlay) input {
+      color: var(--fg);
+      caret-color: var(--link-fg);
+    }
+    :root[data-theme="light"] :is(#access, #access-overlay) input::placeholder {
+      color: var(--note-fg);
+      opacity: 0.9;
+    }
   </style>
 </head>
 <body>

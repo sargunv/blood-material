@@ -1,0 +1,706 @@
+namespace material.tabs_tests
+
+@derive(Copy, Eq)
+enum Msg {
+    SelectPrimary(u64)
+    SelectSecondary(u64)
+    SelectTextOnly(u64)
+    SelectScrollable(u64)
+    PressPrimary(material.surface.PressAction<u64>)
+    PressSecondary(material.surface.PressAction<u64>)
+}
+
+fn wrap_press_primary(move act: material.surface.PressAction<u64>) -> Msg {
+    .PressPrimary(move act)
+}
+
+fn wrap_press_secondary(move act: material.surface.PressAction<u64>) -> Msg {
+    .PressSecondary(move act)
+}
+
+struct Harness {
+    dark: bool = true
+    rtl: bool = false
+    primary_ix: u64 = 0u64
+    secondary_ix: u64 = 1u64
+    text_only_ix: u64 = 0u64
+    scrollable_ix: u64 = 0u64
+    press_primary_ix: u64 = 0u64
+    press_secondary_ix: u64 = 0u64
+    show_scrollable: bool = false
+    press: material.surface.Press = material.surface.Press {}
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn rects_overlap(a: ui.Rect, b: ui.Rect) -> bool {
+    a.x < b.x + b.w - 0.01
+        && a.x + a.w > b.x + 0.01
+        && a.y < b.y + b.h - 0.01
+        && a.y + a.h > b.y + 0.01
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        direction: dir
+        pad: ui.Insets.all(16.0)
+        transition: .Inherit
+    })
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: root_st }) { mut v =>
+        // 1. Primary Tabs (icon + label = 64 pt, 3 pt rounded-top indicator, badges, unique shared_tag)
+        let primary_items: [material.tabs.TabItem; 3] = [
+            material.tabs.TabItem { label: "Explore", icon: .Some(.Home), badge: .Some(.Dot) },
+            material.tabs.TabItem { label: "Saved", icon: .Some(.Star), badge: .Some(.Count(3u64)) },
+            material.tabs.TabItem { label: "Locked", icon: .Some(.Layers), enabled: false },
+        ]
+        material.tabs.tab_row(
+            mut v, "primary", primary_items, s.primary_ix,
+            material.tabs.TabRowStyle { variant: .Primary },
+            "tabs_primary",
+        ) { i => .SelectPrimary(i) }
+
+        // 2. Secondary Tabs (48 pt, 2 pt full-width sharp indicator, distinct unique shared_tag)
+        let secondary_items: [material.tabs.TabItem; 3] = [
+            material.tabs.TabItem { label: "Overview" },
+            material.tabs.TabItem { label: "Tokens", badge: .Some(.Label("NEW")) },
+            material.tabs.TabItem { label: "Specs" },
+        ]
+        material.tabs.tab_row(
+            mut v, "secondary", secondary_items, s.secondary_ix,
+            material.tabs.TabRowStyle { variant: .Secondary },
+            "tabs_secondary",
+        ) { i => .SelectSecondary(i) }
+
+        // 3. Primary text-only Tabs (48 pt, empty shared_tag = no shared handoff)
+        let text_items: [material.tabs.TabItem; 2] = [
+            material.tabs.TabItem { label: "Trips" },
+            material.tabs.TabItem { label: "Flights" },
+        ]
+        material.tabs.tab_row(
+            mut v, "text_only", text_items, s.text_only_ix,
+            material.tabs.TabRowStyle { variant: .Primary },
+            "",
+        ) { i => .SelectTextOnly(i) }
+
+        // 4. Pressable Primary Tabs with clipped circular ripples
+        let press_primary_items: [material.tabs.TabItem; 3] = [
+            material.tabs.TabItem { label: "Audio", icon: .Some(.Motion) },
+            material.tabs.TabItem { label: "Video", icon: .Some(.Shapes) },
+            material.tabs.TabItem { label: "Books", icon: .Some(.TextFields) },
+        ]
+        material.tabs.press_tab_row(
+            mut v, "press_primary", press_primary_items, s.press_primary_ix,
+            material.tabs.TabRowStyle { variant: .Primary },
+            s.press, wrap_press_primary, "press_tabs_primary",
+        )
+
+        // 5. Pressable Secondary Tabs with icon+label (48 pt)
+        let press_sec_items: [material.tabs.TabItem; 2] = [
+            material.tabs.TabItem { label: "Recent", icon: .Some(.Refresh) },
+            material.tabs.TabItem { label: "Pinned", icon: .Some(.Favorite) },
+        ]
+        material.tabs.press_tab_row(
+            mut v, "press_secondary", press_sec_items, s.press_secondary_ix,
+            material.tabs.TabRowStyle { variant: .Secondary },
+            s.press, wrap_press_secondary,
+        )
+
+        // 6. Scrollable Primary Tabs (90 pt min tab width, 52 pt edge padding)
+        if s.show_scrollable {
+            let scroll_items: [material.tabs.TabItem; 4] = [
+                material.tabs.TabItem { label: "All" },
+                material.tabs.TabItem { label: "Music" },
+                material.tabs.TabItem { label: "Podcasts" },
+                material.tabs.TabItem { label: "Live" },
+            ]
+            material.tabs.tab_row(
+                mut v, "scrollable", scroll_items, s.scrollable_ix,
+                material.tabs.TabRowStyle { variant: .Primary, scrollable: true },
+                "tabs_scrollable",
+            ) { i => .SelectScrollable(i) }
+        }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .SelectPrimary(i) => s.primary_ix = i
+        .SelectSecondary(i) => s.secondary_ix = i
+        .SelectTextOnly(i) => s.text_only_ix = i
+        .SelectScrollable(i) => s.scrollable_ix = i
+        .PressPrimary(act) => {
+            if s.press.route(move act) is .Some(i) {
+                s.press_primary_ix = i
+            }
+        }
+        .PressSecondary(act) => {
+            if s.press.route(move act) is .Some(i) {
+                s.press_secondary_ix = i
+            }
+        }
+    }
+    move cmds
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_zero_alloc_tokens() {
+    let dark = material.color.ColorScheme.baseline_dark()
+    let light = material.color.ColorScheme.baseline_light()
+
+    let p_text = material.tabs.resolve_tab_tokens(dark, material.tabs.TabRowStyle { variant: .Primary }, false)
+    assert p_text.min_height == 48.0
+    assert p_text.indicator_height == 3.0
+    assert p_text.indicator_radius == 3.0
+    assert p_text.container == dark.surface
+    assert p_text.active_label == dark.primary
+    assert p_text.active_icon == dark.primary
+    assert p_text.inactive_label == dark.on_surface_variant
+    assert p_text.inactive_icon == dark.on_surface_variant
+    assert p_text.indicator == dark.primary
+    assert p_text.divider == dark.surface_variant
+
+    let p_ic = material.tabs.resolve_tab_tokens(dark, material.tabs.TabRowStyle { variant: .Primary }, true)
+    assert p_ic.min_height == 64.0
+
+    let s_tok = material.tabs.resolve_tab_tokens(light, material.tabs.TabRowStyle { variant: .Secondary }, true)
+    assert s_tok.min_height == 48.0
+    assert s_tok.indicator_height == 2.0
+    assert s_tok.indicator_radius == 0.0
+    assert s_tok.container == light.surface
+    assert s_tok.active_label == light.on_surface
+    assert s_tok.active_icon == light.on_surface
+    assert s_tok.inactive_label == light.on_surface_variant
+    assert s_tok.indicator == light.primary
+    assert s_tok.divider == light.surface_variant
+
+    let (ai, al) = material.tabs.resolve_tab_content_color(p_text, .Active)
+    assert ai == dark.primary && al == dark.primary
+    let (ii, il) = material.tabs.resolve_tab_content_color(p_text, .Inactive)
+    assert ii == dark.on_surface_variant && il == dark.on_surface_variant
+    let (di, dl) = material.tabs.resolve_tab_content_color(p_text, .Disabled)
+    assert di == material.surface.disabled_content(dark) && dl == material.surface.disabled_content(dark)
+    assert (material.tabs.TabItem { label: "A", enabled: false }).state(true) == .Disabled
+    assert (material.tabs.TabItem { label: "A", enabled: true }).state(true) == .Active
+    assert (material.tabs.TabItem { label: "A", enabled: true }).state(false) == .Inactive
+
+    assert material.tabs.resolve_primary_indicator_width(10.0, 0.0) == 24.0
+    assert material.tabs.resolve_primary_indicator_width(58.0, 0.0) == 58.0
+    assert material.tabs.resolve_primary_indicator_width(120.0, 80.0) == 80.0
+    assert material.tabs.resolve_scrollable_min_tab_width(0.0) == 90.0
+    assert material.tabs.resolve_scrollable_min_tab_width(110.0) == 110.0
+
+    // Concentric focus anchor radii: corner_radius = 16.0 -> outer corners = 12.0 (+3.5 = 15.5 pt).
+    let fr_zero = material.tabs.resolve_tab_focus_radii(0u64, 3u64, 0.0, false)
+    assert fr_zero.tl == 4.0 && fr_zero.tr == 4.0 && fr_zero.br == 4.0 && fr_zero.bl == 4.0
+    let fr_ltr_first = material.tabs.resolve_tab_focus_radii(0u64, 3u64, 16.0, false)
+    assert fr_ltr_first.tl == 12.0 && fr_ltr_first.bl == 12.0 && fr_ltr_first.tr == 4.0 && fr_ltr_first.br == 4.0
+    let fr_ltr_mid = material.tabs.resolve_tab_focus_radii(1u64, 3u64, 16.0, false)
+    assert fr_ltr_mid.tl == 4.0 && fr_ltr_mid.tr == 4.0 && fr_ltr_mid.br == 4.0 && fr_ltr_mid.bl == 4.0
+    let fr_ltr_last = material.tabs.resolve_tab_focus_radii(2u64, 3u64, 16.0, false)
+    assert fr_ltr_last.tr == 12.0 && fr_ltr_last.br == 12.0 && fr_ltr_last.tl == 4.0 && fr_ltr_last.bl == 4.0
+    let fr_rtl_first = material.tabs.resolve_tab_focus_radii(0u64, 3u64, 16.0, true)
+    assert fr_rtl_first.tr == 12.0 && fr_rtl_first.br == 12.0 && fr_rtl_first.tl == 4.0 && fr_rtl_first.bl == 4.0
+    let fr_rtl_last = material.tabs.resolve_tab_focus_radii(2u64, 3u64, 16.0, true)
+    assert fr_rtl_last.tl == 12.0 && fr_rtl_last.bl == 12.0 && fr_rtl_last.tr == 4.0 && fr_rtl_last.br == 4.0
+    let fr_single = material.tabs.resolve_tab_focus_radii(0u64, 1u64, 16.0, false)
+    assert fr_single.tl == 12.0 && fr_single.tr == 12.0 && fr_single.br == 12.0 && fr_single.bl == 12.0
+}
+
+priv fn assert_tab_focus_unoccluded(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.Window,
+    dark: bool,
+    vw: f32,
+    vh: f32,
+    id: ui.Id,
+    tab_bounds: ui.Rect,
+) {
+    w.eph.focus = id
+    w.eph.pointer_focus = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.focus_anchor != ui.NO_NODE
+
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+
+    let quads = fb.quads.view_of()
+    let ring_ix: u64 = quads.len
+    let ring_rect = ui.Rect.zero()
+    for i in 0u64..quads.len {
+        let q = quads[i]
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            // 4.0 pt inset focus anchor keeps the +3.5 pt focus ring strictly inside the tab!
+            assert r[0u64] >= tab_bounds.x - 0.05 && r[0u64] + r[2u64] <= tab_bounds.x + tab_bounds.w + 0.05
+            assert r[1u64] >= tab_bounds.y - 0.05 && r[1u64] + r[3u64] <= tab_bounds.y + tab_bounds.h + 0.05
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.05 && r[1u64] >= cl[1u64] - 0.05
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.05
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.05
+            }
+            ring_ix = i
+            ring_rect = ui.Rect.new(r[0u64], r[1u64], r[2u64], r[3u64])
+            break
+        }
+    }
+    assert ring_ix < quads.len
+
+    let bw: f32 = 1.5
+    let top_edge = ui.Rect.new(ring_rect.x, ring_rect.y, ring_rect.w, bw)
+    let bot_edge = ui.Rect.new(ring_rect.x, ring_rect.y + ring_rect.h - bw, ring_rect.w, bw)
+    let left_edge = ui.Rect.new(ring_rect.x, ring_rect.y, bw, ring_rect.h)
+    let right_edge = ui.Rect.new(ring_rect.x + ring_rect.w - bw, ring_rect.y, bw, ring_rect.h)
+    for k in (ring_ix + 1u64)..quads.len {
+        let q = quads[k]
+        let f = std.simd.f16x4.to_array(q.fill)
+        if f[3u64].to_f32() > 0.05 {
+            let qr = std.simd.f32x4.to_array(q.rect)
+            let qcl = std.simd.f32x4.to_array(q.clip)
+            let qx0 = if qcl[2u64] > 0.0 { std.num.max<f32>(qr[0u64], qcl[0u64]) } else { qr[0u64] }
+            let qy0 = if qcl[3u64] > 0.0 { std.num.max<f32>(qr[1u64], qcl[1u64]) } else { qr[1u64] }
+            let qx1 = if qcl[2u64] > 0.0 { std.num.min<f32>(qr[0u64] + qr[2u64], qcl[0u64] + qcl[2u64]) } else { qr[0u64] + qr[2u64] }
+            let qy1 = if qcl[3u64] > 0.0 { std.num.min<f32>(qr[1u64] + qr[3u64], qcl[1u64] + qcl[3u64]) } else { qr[1u64] + qr[3u64] }
+            if qx1 > qx0 && qy1 > qy0 {
+                let vis_q = ui.Rect.new(qx0, qy0, qx1 - qx0, qy1 - qy0)
+                assert !rects_overlap(vis_q, top_edge)
+                assert !rects_overlap(vis_q, bot_edge)
+                assert !rects_overlap(vis_q, left_edge)
+                assert !rects_overlap(vis_q, right_edge)
+            }
+        }
+    }
+}
+
+test "pure tab token and geometry resolvers match Compose 1.5.0-alpha15 with zero allocations" {
+    check_zero_alloc_tokens()
+}
+
+test "Primary and Secondary TabRows match exact heights, indicators, dividers, tokens, fringe-free hover fills, and strict lint_layout in Dark and Light" {
+    for dark in [true, false] {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(512, 840.0, 600.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 840.0, 600.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+
+        let root = ui.key("root")
+        let p_id = root.child("primary")
+        let s_id = root.child("secondary")
+        let t_id = root.child("text_only")
+
+        // Primary icon+label = 64 pt; Secondary = 48 pt; Primary text-only = 48 pt.
+        let .Some(p_r) = rect_of(w.slab.shown, p_id) else { assert false; return }
+        let .Some(s_r) = rect_of(w.slab.shown, s_id) else { assert false; return }
+        let .Some(t_r) = rect_of(w.slab.shown, t_id) else { assert false; return }
+        assert std.f32.abs(p_r.h - 64.0) < 0.1
+        assert std.f32.abs(s_r.h - 48.0) < 0.1
+        assert std.f32.abs(t_r.h - 48.0) < 0.1
+
+        // Primary active indicator: 3 pt tall, rounded top corners (3, 3, 0, 0), inset narrower than tab width.
+        let p0_id = material.tabs.tab_item_id(p_id, 0u64)
+        let p0_ind_id = p0_id.child("ind_row").child("indicator")
+        let .Some(p0_r) = rect_of(w.slab.shown, p0_id) else { assert false; return }
+        let .Some(p0_ind_r) = rect_of(w.slab.shown, p0_ind_id) else { assert false; return }
+        assert std.f32.abs(p0_ind_r.h - 3.0) < 0.1
+        assert p0_ind_r.w >= 24.0 && p0_ind_r.w < p0_r.w
+        let .Some(p0_ind_ix) = w.slab.shown.find(p0_ind_id) else { assert false; return }
+        let p0_ind_st = w.slab.shown.style[p0_ind_ix]
+        assert p0_ind_st.bg == .Some(sc.primary)
+        assert p0_ind_st.transition is .Inherit
+        let .Some(rad) = p0_ind_st.radii else { assert false; return }
+        assert rad.tl == 3.0 && rad.tr == 3.0
+        assert rad.bl == 0.0 && rad.br == 0.0
+
+        // Secondary active indicator: 2 pt tall, full tab width, sharp corners.
+        let s1_id = material.tabs.tab_item_id(s_id, 1u64)
+        let s1_ind_id = s1_id.child("ind_row").child("indicator")
+        let .Some(s1_r) = rect_of(w.slab.shown, s1_id) else { assert false; return }
+        let .Some(s1_ind_r) = rect_of(w.slab.shown, s1_ind_id) else { assert false; return }
+        assert std.f32.abs(s1_ind_r.h - 2.0) < 0.1
+        assert std.f32.abs(s1_ind_r.w - s1_r.w) < 0.5
+        let .Some(s1_ind_ix) = w.slab.shown.find(s1_ind_id) else { assert false; return }
+        let s1_ind_st = w.slab.shown.style[s1_ind_ix]
+        assert s1_ind_st.bg == .Some(sc.primary)
+        assert s1_ind_st.corners is .Sharp
+        assert s1_ind_st.transition is .Inherit
+
+        // Bottom divider: 1 pt surface_variant.
+        let p_div_id = p_id.child("div_row").child("divider").child("line")
+        let .Some(p_div_ix) = w.slab.shown.find(p_div_id) else { assert false; return }
+        assert w.slab.shown.style[p_div_ix].bg == .Some(sc.surface_variant)
+
+        // Tab labels use .Fill text_box (or 1.16x+6pt headroom when paired with icon/badge) so Firefox Canvas 2D never clips right glyphs.
+        let .Some(p0_lbl_r) = rect_of(w.slab.shown, p0_id.child("content").child("label")) else { assert false; return }
+        assert p0_lbl_r.w >= p0_r.w - 17.0
+        let s0_id = material.tabs.tab_item_id(s_id, 0u64)
+        let .Some(s0_r) = rect_of(w.slab.shown, s0_id) else { assert false; return }
+        let .Some(s0_lbl_r) = rect_of(w.slab.shown, s0_id.child("content").child("label")) else { assert false; return }
+        assert s0_lbl_r.w >= s0_r.w - 17.0
+        let .Some(s1_lbl_r) = rect_of(w.slab.shown, s1_id.child("content").child("label")) else { assert false; return }
+        assert s1_lbl_r.w >= 54.0
+
+        // Fringe-free fg.with_alpha(0.0) hover fills & Style.transition: .Inherit on tabs.
+        let .Some(p0_ix) = w.slab.shown.find(p0_id) else { assert false; return }
+        let p0_st = w.slab.shown.style[p0_ix]
+        assert p0_st.bg == .Some(sc.primary.with_alpha(0.0))
+        assert p0_st.hover_bg == .Some(sc.primary.with_alpha(material.surface.HOVER_ALPHA))
+        assert p0_st.transition is .Inherit
+
+        let p1_id = material.tabs.tab_item_id(p_id, 1u64)
+        let .Some(p1_ix) = w.slab.shown.find(p1_id) else { assert false; return }
+        let p1_st = w.slab.shown.style[p1_ix]
+        assert p1_st.bg == .Some(sc.on_surface_variant.with_alpha(0.0))
+        assert p1_st.hover_bg == .Some(sc.on_surface_variant.with_alpha(material.surface.HOVER_ALPHA))
+        assert p1_st.transition is .Inherit
+    }
+}
+
+test "unique shared_tag isolates Primary and Secondary indicator glides with zero cross-stealing" {
+    let s = Harness { dark: true, primary_ix: 0u64, secondary_ix: 1u64 }
+    let w = ui.Scene.open<Msg>(512, 840.0, 600.0)
+    w.prefer(.Full)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Verify exact shared tag set: tabs_primary, tabs_secondary, press_tabs_primary (and NOT text_only or press_secondary which use "").
+    let saw_primary = false
+    let saw_secondary = false
+    let saw_press_primary = false
+    let count: u64 = 0u64
+    for sh_entry in w.slab.v.decl.shares {
+        count += 1u64
+        if sh_entry.tag == ui.key("tabs_primary") { saw_primary = true }
+        if sh_entry.tag == ui.key("tabs_secondary") { saw_secondary = true }
+        if sh_entry.tag == ui.key("press_tabs_primary") { saw_press_primary = true }
+    }
+    assert saw_primary && saw_secondary && saw_press_primary
+    assert count == 3u64
+
+    let root = ui.key("root")
+    let p_id = root.child("primary")
+    let s_id = root.child("secondary")
+    let s1_ind_id = material.tabs.tab_item_id(s_id, 1u64).child("ind_row").child("indicator")
+    let .Some(s1_before) = rect_of(w.slab.shown, s1_ind_id) else { assert false; return }
+
+    // Switch Primary tab 0 -> 1 ONLY. Secondary indicator must not move or receive any handoff.
+    s.primary_ix = 1u64
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let p1_ind_id = material.tabs.tab_item_id(p_id, 1u64).child("ind_row").child("indicator")
+    let .Some(s1_after) = rect_of(w.slab.shown, s1_ind_id) else { assert false; return }
+    assert std.f32.abs(s1_after.x - s1_before.x) < 0.01
+    assert std.f32.abs(s1_after.y - s1_before.y) < 0.01
+    assert w.slab.shown.find(p1_ind_id) is .Some(_)
+    assert w.slab.shown.find(material.tabs.tab_item_id(p_id, 0u64).child("ind_row").child("indicator")) is .None
+}
+
+test "4.0 pt inset focus anchors keep focus rings unclipped and unoccluded by adjacent tabs in Dark and Light" {
+    for dark in [true, false] {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(512, 840.0, 600.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let root = ui.key("root")
+        let p_id = root.child("primary")
+        let s_id = root.child("secondary")
+
+        for ix in [0u64, 1u64] {
+            let tid = material.tabs.tab_item_id(p_id, ix)
+            let .Some(tr) = rect_of(w.slab.shown, tid) else { assert false; return }
+            assert_tab_focus_unoccluded(mut w, s, mut sh, dark, 840.0, 600.0, tid, tr)
+        }
+        for ix in [0u64, 1u64, 2u64] {
+            let tid = material.tabs.tab_item_id(s_id, ix)
+            let .Some(tr) = rect_of(w.slab.shown, tid) else { assert false; return }
+            assert_tab_focus_unoccluded(mut w, s, mut sh, dark, 840.0, 600.0, tid, tr)
+        }
+    }
+}
+
+test "scrollable tab row enforces 90 pt minimum tab width and 52 pt edge padding with zero lint findings" {
+    let s = Harness { dark: true, show_scrollable: true }
+    let w = ui.Scene.open<Msg>(512, 840.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 840.0, 600.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    let sc_id = ui.key("root").child("scrollable")
+    let .Some(sc_r) = rect_of(w.slab.shown, sc_id) else { assert false; return }
+    let .Some(t0_r) = rect_of(w.slab.shown, material.tabs.tab_item_id(sc_id, 0u64)) else { assert false; return }
+    let .Some(t1_r) = rect_of(w.slab.shown, material.tabs.tab_item_id(sc_id, 1u64)) else { assert false; return }
+    let .Some(t2_r) = rect_of(w.slab.shown, material.tabs.tab_item_id(sc_id, 2u64)) else { assert false; return }
+    let .Some(t3_r) = rect_of(w.slab.shown, material.tabs.tab_item_id(sc_id, 3u64)) else { assert false; return }
+
+    assert t0_r.w >= 90.0 - 0.1 && t1_r.w >= 90.0 - 0.1 && t2_r.w >= 90.0 - 0.1 && t3_r.w >= 90.0 - 0.1
+    assert std.f32.abs((t0_r.x - sc_r.x) - 52.0) < 0.5
+}
+
+test "tabs mirror horizontally under RTL and respect enabled, SELECTABLE|SELECTED, and press_tab_row activation" {
+    let s = Harness { dark: false, rtl: true }
+    let w = ui.Scene.open<Msg>(512, 840.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 840.0, 600.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    let root = ui.key("root")
+    let p_id = root.child("primary")
+    let p0_id = material.tabs.tab_item_id(p_id, 0u64)
+    let p1_id = material.tabs.tab_item_id(p_id, 1u64)
+    let p2_id = material.tabs.tab_item_id(p_id, 2u64)
+    let .Some(r0) = rect_of(w.slab.shown, p0_id) else { assert false; return }
+    let .Some(r1) = rect_of(w.slab.shown, p1_id) else { assert false; return }
+    let .Some(r2) = rect_of(w.slab.shown, p2_id) else { assert false; return }
+    // Under RTL, tab 0 sits to the right of tab 1, which sits to the right of tab 2.
+    assert r0.x > r1.x && r1.x > r2.x
+
+    // Click enabled tab 1 -> updates primary_ix to 1.
+    let cx1 = r1.x + r1.w * 0.5
+    let cy1 = r1.y + r1.h * 0.5
+    w.input_with(mut s, .Down { x: cx1, y: cy1 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: cx1, y: cy1 }, draw_harness, on_harness)
+    assert s.primary_ix == 1u64
+
+    // Click disabled tab 2 -> ignored (primary_ix stays 1).
+    let cx2 = r2.x + r2.w * 0.5
+    let cy2 = r2.y + r2.h * 0.5
+    w.input_with(mut s, .Down { x: cx2, y: cy2 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: cx2, y: cy2 }, draw_harness, on_harness)
+    assert s.primary_ix == 1u64
+
+    // Pressable tab bar emits Press(.Down) on Down (tracking pressed state) and Activate(1) on Up.
+    let pp1_id = material.tabs.tab_item_id(root.child("press_primary"), 1u64)
+    let .Some(ppr1) = rect_of(w.slab.shown, pp1_id) else { assert false; return }
+    let pcx = ppr1.x + ppr1.w * 0.5
+    let pcy = ppr1.y + ppr1.h * 0.5
+    w.input_with(mut s, .Down { x: pcx, y: pcy }, draw_harness, on_harness)
+    assert s.press.is_pressed(pp1_id)
+    w.input_with(mut s, .Up { x: pcx, y: pcy }, draw_harness, on_harness)
+    assert !s.press.is_pressed(pp1_id)
+    assert s.press_primary_ix == 1u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn assert_tabs_warm_zero_alloc(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.Window,
+) {
+    let before = std.perf.heap_allocs()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert std.perf.heap_allocs() == before
+    assert w.slab.shown.id.len() > 0u64
+}
+
+test "warm-frame draw of Primary, Secondary, Pressable, and Scrollable TabRows allocates zero heap memory" {
+    let s = Harness { dark: true, show_scrollable: true }
+    let w = ui.Scene.open<Msg>(512, 840.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    // Warm up caches and buffers across two initial frames.
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    assert_tabs_warm_zero_alloc(mut w, s, mut sh)
+}
+
+priv fn draw_rounded_card_tabs(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_rounded_card_tabs_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_rounded_card_tabs_themed(s, mut v) }
+    }
+}
+
+priv fn draw_rounded_card_tabs_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        direction: dir
+        pad: ui.Insets.all(16.0)
+        transition: .Inherit
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        radius: 16.0
+        corners: .Rounded
+        clip_children: true
+        border: .Some(c.outline_variant)
+        border_w: 1.0
+        transition: .Inherit
+    })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: root_st }) { mut v =>
+        v.col("primary_card", ui.Box { w: .Fill, h: .Hug, style: card_st }) { mut v =>
+            let primary_items: [material.tabs.TabItem; 3] = [
+                material.tabs.TabItem { label: "Explore", icon: .Some(.Home) },
+                material.tabs.TabItem { label: "Saved", icon: .Some(.Star) },
+                material.tabs.TabItem { label: "Updates", icon: .Some(.Info) },
+            ]
+            material.tabs.tab_row(
+                mut v, "primary", primary_items, s.primary_ix,
+                material.tabs.TabRowStyle { variant: .Primary, corner_radius: 16.0 },
+                "rounded_primary",
+            ) { i => .SelectPrimary(i) }
+        }
+        v.col("secondary_card", ui.Box { w: .Fill, h: .Hug, style: card_st }) { mut v =>
+            let secondary_items: [material.tabs.TabItem; 3] = [
+                material.tabs.TabItem { label: "Overview" },
+                material.tabs.TabItem { label: "Specs" },
+                material.tabs.TabItem { label: "Tokens" },
+            ]
+            material.tabs.press_tab_row(
+                mut v, "secondary", secondary_items, s.secondary_ix,
+                material.tabs.TabRowStyle { variant: .Secondary, corner_radius: 16.0 },
+                s.press, wrap_press_secondary, "rounded_secondary",
+            )
+        }
+    }
+}
+
+priv fn assert_concentric_ring(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.Window,
+    dark: bool,
+    id: ui.Id,
+    card_bounds: ui.Rect,
+    want_tl: f32,
+    want_tr: f32,
+    want_br: f32,
+    want_bl: f32,
+) {
+    w.eph.focus = id
+    w.eph.pointer_focus = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rounded_card_tabs)
+    assert w.slab.shown.focus_anchor != ui.NO_NODE
+
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+
+    let found = false
+    for q in fb.quads.view_of() {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let rad = std.simd.f16x4.to_array(q.radii)
+            assert std.f32.abs(rad[0u64].to_f32() - want_tl) < 0.1
+            assert std.f32.abs(rad[1u64].to_f32() - want_tr) < 0.1
+            assert std.f32.abs(rad[2u64].to_f32() - want_br) < 0.1
+            assert std.f32.abs(rad[3u64].to_f32() - want_bl) < 0.1
+            // Focus ring lies strictly inside the 16 pt rounded card clip bounds.
+            assert r[0u64] >= card_bounds.x - 0.05
+            assert r[1u64] >= card_bounds.y - 0.05
+            assert r[0u64] + r[2u64] <= card_bounds.x + card_bounds.w + 0.05
+            assert r[1u64] + r[3u64] <= card_bounds.y + card_bounds.h + 0.05
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+test "TabRow corner_radius produces concentric 15.5 pt outer focus rings inside 16 pt rounded containers in Dark, Light, LTR, and RTL" {
+    for dark in [true, false] {
+        for rtl in [false, true] {
+            let s = Harness { dark, rtl }
+            let w = ui.Scene.open<Msg>(512, 600.0, 400.0)
+            w.prefer(.Instant)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rounded_card_tabs)
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 600.0, 400.0)
+                theme: if dark { .Dark } else { .Light }
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let root = ui.key("root")
+            let p_card = root.child("primary_card")
+            let s_card = root.child("secondary_card")
+            let .Some(p_card_r) = rect_of(w.slab.shown, p_card) else { assert false; return }
+            let .Some(s_card_r) = rect_of(w.slab.shown, s_card) else { assert false; return }
+
+            let p_first = material.tabs.tab_item_id(p_card.child("primary"), 0u64)
+            let p_last = material.tabs.tab_item_id(p_card.child("primary"), 2u64)
+            let s_first = material.tabs.tab_item_id(s_card.child("secondary"), 0u64)
+            let s_last = material.tabs.tab_item_id(s_card.child("secondary"), 2u64)
+
+            if !rtl {
+                // LTR: first tab ("Explore") has concentric 15.5 pt left corners; last ("Updates"/"Tokens") has 15.5 pt right corners.
+                assert_concentric_ring(mut w, s, mut sh, dark, p_first, p_card_r, 15.5, 7.5, 7.5, 15.5)
+                assert_concentric_ring(mut w, s, mut sh, dark, p_last, p_card_r, 7.5, 15.5, 15.5, 7.5)
+                assert_concentric_ring(mut w, s, mut sh, dark, s_first, s_card_r, 15.5, 7.5, 7.5, 15.5)
+                assert_concentric_ring(mut w, s, mut sh, dark, s_last, s_card_r, 7.5, 15.5, 15.5, 7.5)
+            } else {
+                // RTL: first tab sits on physical right (15.5 pt right corners); last sits on physical left (15.5 pt left corners).
+                assert_concentric_ring(mut w, s, mut sh, dark, p_first, p_card_r, 7.5, 15.5, 15.5, 7.5)
+                assert_concentric_ring(mut w, s, mut sh, dark, p_last, p_card_r, 15.5, 7.5, 7.5, 15.5)
+                assert_concentric_ring(mut w, s, mut sh, dark, s_first, s_card_r, 7.5, 15.5, 15.5, 7.5)
+                assert_concentric_ring(mut w, s, mut sh, dark, s_last, s_card_r, 15.5, 7.5, 7.5, 15.5)
+            }
+        }
+    }
+}

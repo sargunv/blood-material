@@ -1,0 +1,1815 @@
+namespace material.navigation_tests
+
+@derive(Copy, Eq)
+enum Action {
+    SelectBar { ix: u64 }
+    SelectBar2 { ix: u64 }
+    SelectRail { ix: u64 }
+    SelectDrawer { ix: u64 }
+    DismissModalRail
+    DismissModalDrawer
+    HeaderClick
+    FooterClick
+    BaseShortcut
+    RailScroll(material.navigation.NavRailScrollEvent)
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Interact(material.surface.PressAction<Action>)
+    Plain(Action)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+fn wrap_rail_scroll_action(ev: material.navigation.NavRailScrollEvent) -> Action {
+    .RailScroll(ev)
+}
+
+fn wrap_rail_scroll_plain(ev: material.navigation.NavRailScrollEvent) -> Msg {
+    .Plain(.RailScroll(ev))
+}
+
+struct NavHarness {
+    dark: bool = true
+    rtl: bool = false
+    use_press: bool = false
+    bar_ix: u64 = 0u64
+    bar2_ix: u64 = 1u64
+    rail_ix: u64 = 0u64
+    drawer_ix: u64 = 1u64
+    bar_tall: bool = false
+    bar_horizontal: bool = false
+    bar_flat: bool = false
+    show_bar: bool = true
+    show_second_bar: bool = false
+    show_rail: bool = false
+    rail_mode: material.navigation.NavRailMode = .Collapsed
+    rail_narrow: bool = false
+    rail_many_items: bool = false
+    rail_scrollable: bool = false
+    rail_default_chrome: bool = false
+    rail_boundary_mode: u8 = 0u8
+    rail_end_divider: bool = true
+    rail_scroll: material.navigation.NavRailScrollState = material.navigation.NavRailScrollState {}
+    modal_rail_open: bool = false
+    show_drawer: bool = false
+    drawer_end_divider: bool = true
+    modal_drawer_open: bool = false
+    rail_width: f32 = 0.0
+    drawer_width: f32 = material.navigation.NAV_DRAWER_DEFAULT_WIDTH
+    modal_rail_dismisses: u64 = 0u64
+    modal_drawer_dismisses: u64 = 0u64
+    header_clicks: u64 = 0u64
+    footer_clicks: u64 = 0u64
+    base_shortcuts: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+priv fn approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.is_finite(a) && std.f32.is_finite(b) && std.f32.abs(a - b) <= eps
+}
+
+priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn has_pane_title(decl: ui.engine.Decl, id: ui.Id, expected: str) -> bool {
+    let target: Option<u32> = .None
+    for i in 0u64..decl.id.len() {
+        if decl.id[i] == id {
+            target = .Some(i.to_u32())
+            break
+        }
+    }
+    let .Some(node) = target else { return false }
+    for mk in decl.marks {
+        if mk.node == node && mk.extra == ui.engine.MARK_PANE_TITLE {
+            let from = mk.value_at.to_u64()
+            let end = from + mk.value_len.to_u64()
+            if end <= decl.bytes.len() && mk.value_len.to_u64() == expected.len() {
+                let ok = true
+                for j in 0u64..expected.len() {
+                    if decl.bytes[from + j] != expected.byte(j) {
+                        ok = false
+                        break
+                    }
+                }
+                if ok { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, f32, f32, f32, f32) {
+    let n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if n == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if n == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            n += 1u64
+        }
+    }
+    (n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+/// Verifies that `quads` contains a `1.5` pt focus-ring border quad whose outer bounds sit
+/// strictly inside `[0, vw] × [0, vh]`, strictly inside its own clip rect, and strictly inside
+/// `item_r` so adjacent opaque/selected rows can never occlude it and viewport edges never clip it.
+priv fn assert_focus_ring_inside_item(
+    quads: [ui.engine.QuadInst],
+    item_r: ui.Rect,
+    vw: f32,
+    vh: f32,
+) {
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05
+            && f[3u64].to_f32() < 0.01
+            && ink[3u64].to_f32() > 0.5
+        {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            // Strictly inside viewport
+            assert r[0u64] >= -0.25 && r[1u64] >= -0.25
+            assert r[0u64] + r[2u64] <= vw + 0.25 && r[1u64] + r[3u64] <= vh + 0.25
+            // Strictly inside item's own bounds (zero sibling occlusion!)
+            assert r[0u64] >= item_r.x - 0.25 && r[1u64] >= item_r.y - 0.25
+            assert r[0u64] + r[2u64] <= item_r.x + item_r.w + 0.25
+            assert r[1u64] + r[3u64] <= item_r.y + item_r.h + 0.25
+            // Strictly inside active clip rect (if clipped)
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.25 && r[1u64] >= cl[1u64] - 0.25
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.25
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.25
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+priv fn sample_bar_dests() -> [material.navigation.NavDestination; 4] {
+    [
+        material.navigation.NavDestination {
+            id: "home"
+            label: "Home"
+            icon: .Home
+            badge: .Some(.Dot)
+        },
+        material.navigation.NavDestination {
+            id: "inbox"
+            label: "Inbox"
+            icon: .Star
+            badge: .Some(.Count(5u64))
+        },
+        material.navigation.NavDestination {
+            id: "alerts"
+            label: "Alerts"
+            icon: .Favorite
+            badge: .Some(.Count(1200u64))
+        },
+        material.navigation.NavDestination {
+            id: "locked"
+            label: "Locked"
+            icon: .Tune
+            enabled: false
+        },
+    ]
+}
+
+priv fn sample_many_dests() -> [material.navigation.NavDestination; 10] {
+    [
+        material.navigation.NavDestination { id: "d0", label: "Home", icon: .Home },
+        material.navigation.NavDestination { id: "d1", label: "Color", icon: .Palette, badge: .Some(.Dot) },
+        material.navigation.NavDestination { id: "d2", label: "Type", icon: .TextFields },
+        material.navigation.NavDestination { id: "d3", label: "Shapes", icon: .Shapes, badge: .Some(.Count(12u64)) },
+        material.navigation.NavDestination { id: "d4", label: "Motion", icon: .Motion },
+        material.navigation.NavDestination { id: "d5", label: "Buttons", icon: .Buttons },
+        material.navigation.NavDestination { id: "d6", label: "Layers", icon: .Layers },
+        material.navigation.NavDestination { id: "d7", label: "Tune", icon: .Tune },
+        material.navigation.NavDestination { id: "d8", label: "Search", icon: .Search },
+        material.navigation.NavDestination { id: "d9", label: "Info", icon: .Info },
+    ]
+}
+
+priv fn sample_drawer_items() -> [material.navigation.NavDrawerItem; 7] {
+    [
+        .Section("Mail"),
+        .Destination(material.navigation.NavDestination {
+            id: "dr_inbox"
+            label: "Inbox"
+            icon: .Home
+            badge: .Some(.Count(24u64))
+        }),
+        .Destination(material.navigation.NavDestination {
+            id: "dr_starred"
+            label: "Starred"
+            icon: .Star
+            badge: .Some(.Dot)
+        }),
+        .Divider,
+        .Section("Workspace"),
+        .Destination(material.navigation.NavDestination {
+            id: "dr_layers"
+            label: "Layers"
+            icon: .Layers
+            badge: .Some(.Label("NEW"))
+        }),
+        .Destination(material.navigation.NavDestination {
+            id: "dr_disabled"
+            label: "Archive"
+            icon: .Info
+            enabled: false
+        }),
+    ]
+}
+
+priv fn sample_thirteen_dests_mode(boundary_mode: u8) -> [material.navigation.NavDestination; 13] {
+    let p0_enabled = boundary_mode != 1u8 && boundary_mode != 3u8
+    let p12_enabled = boundary_mode != 2u8 && boundary_mode != 3u8
+    [
+        material.navigation.NavDestination { id: "p0", label: "Home", icon: .Home, enabled: p0_enabled },
+        material.navigation.NavDestination { id: "p1", label: "Color", icon: .Palette, badge: .Some(.Dot) },
+        material.navigation.NavDestination { id: "p2", label: "Type", icon: .TextFields },
+        material.navigation.NavDestination { id: "p3", label: "Disabled", icon: .Shapes, enabled: false },
+        material.navigation.NavDestination { id: "p4", label: "Motion", icon: .Motion },
+        material.navigation.NavDestination { id: "p5", label: "Buttons", icon: .Buttons },
+        material.navigation.NavDestination { id: "p6", label: "Actions", icon: .Layers },
+        material.navigation.NavDestination { id: "p7", label: "Progress", icon: .Refresh },
+        material.navigation.NavDestination { id: "p8", label: "Select", icon: .Check },
+        material.navigation.NavDestination { id: "p9", label: "Contain", icon: .Tune },
+        material.navigation.NavDestination { id: "p10", label: "Search", icon: .Search },
+        material.navigation.NavDestination { id: "p11", label: "Overlays", icon: .Star, badge: .Some(.Count(3u64)) },
+        material.navigation.NavDestination { id: "p12", label: "Nav", icon: .Info, enabled: p12_enabled },
+    ]
+}
+
+priv fn dest_id_for(dests: [material.navigation.NavDestination], ix: u64) -> str {
+    if ix < dests.len { dests[ix].id.clone() } else { "" }
+}
+
+priv fn drawer_id_for(items: [material.navigation.NavDrawerItem], ix: u64) -> str {
+    if ix < items.len {
+        match items[ix] {
+            .Destination(d) => d.id.clone()
+            _ => ""
+        }
+    } else {
+        ""
+    }
+}
+
+priv fn draw_harness_themed(s: NavHarness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), direction: dir, transition: .Inherit })
+    let body_txt_st = v.style(ui.Style { font: ty.get(.BodyLarge).font(), color: .Some(c.on_surface), transition: .Inherit })
+    let hdr_txt_st = v.style(ty.get(.TitleMedium).apply(ui.Style { color: .Some(c.on_surface), transition: .Inherit }))
+
+    let bar_dests = sample_bar_dests()
+    let many_dests = sample_many_dests()
+    let thirteen_dests = sample_thirteen_dests_mode(s.rail_boundary_mode)
+    let drawer_items = sample_drawer_items()
+
+    let bar_sel = dest_id_for(bar_dests, s.bar_ix)
+    let bar2_sel = dest_id_for(bar_dests, s.bar2_ix)
+    let rail_sel = if s.rail_scrollable {
+        dest_id_for(thirteen_dests, s.rail_ix)
+    } else if s.rail_many_items {
+        dest_id_for(many_dests, s.rail_ix)
+    } else {
+        dest_id_for(bar_dests, s.rail_ix)
+    }
+    let drawer_sel = drawer_id_for(drawer_items, s.drawer_ix)
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.show_rail {
+                let rail_style = material.navigation.NavRailStyle {
+                    mode: s.rail_mode
+                    width: s.rail_width
+                    narrow: s.rail_narrow
+                    end_divider: s.rail_end_divider
+                    top_space: if s.rail_scrollable { 14.0 } else { 16.0 }
+                    item_height: if s.rail_scrollable { 58.0 } else { 0.0 }
+                    // 48 (header icon btn) + 48 (footer icon btn) + 2 * 8 (NAV_RAIL_BODY_GAP) = 112 pt (or 0.0 default test)
+                    chrome_height: if s.rail_scrollable && !s.rail_default_chrome {
+                        48.0 + 48.0 + 2.0 * material.navigation.NAV_RAIL_BODY_GAP
+                    } else {
+                        0.0
+                    }
+                    shared_tag: "test_rail"
+                }
+                if s.rail_scrollable {
+                    if s.use_press {
+                        material.navigation.press_navigation_rail_scrollable_with(
+                            mut v, "rail", thirteen_dests, rail_sel, rail_style, s.rail_scroll,
+                            s.press, wrap_interact, { i => .SelectRail { ix: i } }, wrap_rail_scroll_action,
+                            { mut v =>
+                                material.press_icon_button(
+                                    mut v, "rail_hdr", .Menu, "Menu",
+                                    material.IconButtonStyle { variant: .Standard, size: .Small },
+                                    s.press, wrap_interact, .HeaderClick,
+                                )
+                            },
+                            { mut v =>
+                                material.press_icon_button(
+                                    mut v, "rail_ftr", .Tune, "Settings",
+                                    material.IconButtonStyle { variant: .Tonal, size: .Small },
+                                    s.press, wrap_interact, .FooterClick,
+                                )
+                            },
+                        )
+                    } else {
+                        material.navigation.navigation_rail_scrollable_with(
+                            mut v, "rail", thirteen_dests, rail_sel, rail_style, s.rail_scroll,
+                            { i => .Plain(.SelectRail { ix: i }) }, wrap_rail_scroll_plain,
+                            { mut v =>
+                                material.icon_button(
+                                    mut v, "rail_hdr", .Menu, "Menu",
+                                    material.IconButtonStyle { variant: .Standard, size: .Small },
+                                    .Plain(.HeaderClick),
+                                )
+                            },
+                            { mut v =>
+                                material.icon_button(
+                                    mut v, "rail_ftr", .Tune, "Settings",
+                                    material.IconButtonStyle { variant: .Tonal, size: .Small },
+                                    .Plain(.FooterClick),
+                                )
+                            },
+                        )
+                    }
+                } else if s.rail_many_items {
+                    if s.use_press {
+                        material.navigation.press_navigation_rail_with(
+                            mut v, "rail", many_dests, rail_sel, rail_style,
+                            s.press, wrap_interact, { i => .SelectRail { ix: i } },
+                            { mut v =>
+                                material.press_icon_button(
+                                    mut v, "rail_hdr", .Menu, "Menu",
+                                    material.IconButtonStyle { variant: .Standard, size: .Small },
+                                    s.press, wrap_interact, .HeaderClick,
+                                )
+                            },
+                            { mut v =>
+                                material.press_icon_button(
+                                    mut v, "rail_ftr", .Tune, "Settings",
+                                    material.IconButtonStyle { variant: .Tonal, size: .Small },
+                                    s.press, wrap_interact, .FooterClick,
+                                )
+                            },
+                        )
+                    } else {
+                        material.navigation.navigation_rail_with(
+                            mut v, "rail", many_dests, rail_sel, rail_style,
+                            { i => .Plain(.SelectRail { ix: i }) },
+                            { mut v =>
+                                material.icon_button(
+                                    mut v, "rail_hdr", .Menu, "Menu",
+                                    material.IconButtonStyle { variant: .Standard, size: .Small },
+                                    .Plain(.HeaderClick),
+                                )
+                            },
+                            { mut v =>
+                                material.icon_button(
+                                    mut v, "rail_ftr", .Tune, "Settings",
+                                    material.IconButtonStyle { variant: .Tonal, size: .Small },
+                                    .Plain(.FooterClick),
+                                )
+                            },
+                        )
+                    }
+                } else if s.use_press {
+                    material.navigation.press_navigation_rail_with(
+                        mut v, "rail", bar_dests, rail_sel, rail_style,
+                        s.press, wrap_interact, { i => .SelectRail { ix: i } },
+                        { mut v =>
+                            material.press_icon_button(
+                                mut v, "rail_hdr", .Menu, "Menu",
+                                material.IconButtonStyle { variant: .Standard, size: .Small },
+                                s.press, wrap_interact, .HeaderClick,
+                            )
+                        },
+                        { mut v =>
+                            material.press_icon_button(
+                                mut v, "rail_ftr", .Tune, "Settings",
+                                material.IconButtonStyle { variant: .Tonal, size: .Small },
+                                s.press, wrap_interact, .FooterClick,
+                            )
+                        },
+                    )
+                } else {
+                    material.navigation.navigation_rail_with(
+                        mut v, "rail", bar_dests, rail_sel, rail_style,
+                        { i => .Plain(.SelectRail { ix: i }) },
+                        { mut v =>
+                            material.icon_button(
+                                mut v, "rail_hdr", .Menu, "Menu",
+                                material.IconButtonStyle { variant: .Standard, size: .Small },
+                                .Plain(.HeaderClick),
+                            )
+                        },
+                        { mut v =>
+                            material.icon_button(
+                                mut v, "rail_ftr", .Tune, "Settings",
+                                material.IconButtonStyle { variant: .Tonal, size: .Small },
+                                .Plain(.FooterClick),
+                            )
+                        },
+                    )
+                }
+            }
+
+            if s.show_drawer {
+                let dr_style = material.navigation.NavDrawerStyle {
+                    variant: .Standard
+                    width: s.drawer_width
+                    end_divider: s.drawer_end_divider
+                    shared_tag: "test_drawer"
+                }
+                if s.use_press {
+                    material.navigation.press_navigation_drawer_with(
+                        mut v, "drawer", drawer_items, drawer_sel, dr_style,
+                        s.press, wrap_interact, { i => .SelectDrawer { ix: i } },
+                        { mut v =>
+                            v.col("dr_hdr", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(28.0, 16.0) }) { mut v =>
+                                v.text_box("title", "Workspace", .Fill, .Hug, hdr_txt_st)
+                            }
+                        },
+                        { mut _v => },
+                    )
+                } else {
+                    material.navigation.navigation_drawer_with(
+                        mut v, "drawer", drawer_items, drawer_sel, dr_style,
+                        { i => .Plain(.SelectDrawer { ix: i }) },
+                        { mut v =>
+                            v.col("dr_hdr", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(28.0, 16.0) }) { mut v =>
+                                v.text_box("title", "Workspace", .Fill, .Hug, hdr_txt_st)
+                            }
+                        },
+                        { mut _v => },
+                    )
+                }
+            }
+
+            v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.key(.Char { ch: 'k' }, ui.Mods {}, .Plain(.BaseShortcut))
+                v.col("canvas", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 16.0 }) { mut v =>
+                    v.text_box("hello", "Primary canvas", .Fill, .Hug, body_txt_st)
+                    if s.show_second_bar {
+                        // Second bar with distinct shared_tag + a third bar with empty shared_tag
+                        material.navigation.navigation_bar(
+                            mut v, "bar_two", bar_dests, bar2_sel,
+                            material.navigation.NavBarStyle {
+                                height: material.navigation.NAV_BAR_HEIGHT
+                                elevation: .Level0
+                                top_divider: true
+                                shared_tag: "test_bar_two"
+                            },
+                            { i => .Plain(.SelectBar2 { ix: i }) },
+                        )
+                        material.navigation.navigation_bar(
+                            mut v, "bar_unshared", bar_dests, bar_sel,
+                            material.navigation.NavBarStyle {
+                                height: material.navigation.NAV_BAR_HEIGHT
+                                elevation: .Level0
+                                shared_tag: ""
+                            },
+                            { i => .Plain(.SelectBar { ix: i }) },
+                        )
+                    }
+                }
+
+                if s.show_bar {
+                    let bar_style = material.navigation.NavBarStyle {
+                        height: if s.bar_tall {
+                            material.navigation.NAV_BAR_TALL_HEIGHT
+                        } else {
+                            material.navigation.NAV_BAR_HEIGHT
+                        }
+                        item_layout: if s.bar_horizontal { .Horizontal } else { .Vertical }
+                        elevation: if s.bar_flat { .Level0 } else { .Level2 }
+                        top_divider: s.bar_flat
+                        shared_tag: "test_bar_one"
+                    }
+                    if s.use_press {
+                        material.navigation.press_navigation_bar(
+                            mut v, "bar", bar_dests, bar_sel, bar_style,
+                            s.press, wrap_interact, { i => .SelectBar { ix: i } },
+                        )
+                    } else {
+                        material.navigation.navigation_bar(
+                            mut v, "bar", bar_dests, bar_sel, bar_style,
+                            { i => .Plain(.SelectBar { ix: i }) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Modal overlays (emit 0 nodes when open == false)
+        let m_rail_style = material.navigation.NavRailStyle {
+            mode: .ModalExpanded
+            width: s.rail_width
+            pane_title: "Navigation rail"
+            shared_tag: "test_modal_rail"
+        }
+        let m_drawer_style = material.navigation.NavDrawerStyle {
+            variant: .Modal
+            width: s.drawer_width
+            pane_title: "Navigation drawer"
+            shared_tag: "test_modal_drawer"
+        }
+        if s.use_press {
+            material.navigation.press_modal_navigation_rail(
+                mut v, "modal_rail", s.modal_rail_open, bar_dests, rail_sel, m_rail_style,
+                s.press, wrap_interact, { i => .SelectRail { ix: i } }, .DismissModalRail,
+            )
+            material.navigation.press_modal_navigation_drawer(
+                mut v, "modal_drawer", s.modal_drawer_open, drawer_items, drawer_sel, m_drawer_style,
+                s.press, wrap_interact, { i => .SelectDrawer { ix: i } }, .DismissModalDrawer,
+            )
+        } else {
+            material.navigation.modal_navigation_rail(
+                mut v, "modal_rail", s.modal_rail_open, bar_dests, rail_sel, m_rail_style,
+                { i => .Plain(.SelectRail { ix: i }) }, .Plain(.DismissModalRail),
+            )
+            material.navigation.modal_navigation_drawer(
+                mut v, "modal_drawer", s.modal_drawer_open, drawer_items, drawer_sel, m_drawer_style,
+                { i => .Plain(.SelectDrawer { ix: i }) }, .Plain(.DismissModalDrawer),
+            )
+        }
+    }
+}
+
+priv fn draw_harness(s: NavHarness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_action(mut s: NavHarness, action: Action, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .SelectBar { ix } => s.bar_ix = ix
+        .SelectBar2 { ix } => s.bar2_ix = ix
+        .SelectRail { ix } => s.rail_ix = ix
+        .SelectDrawer { ix } => s.drawer_ix = ix
+        .DismissModalRail => {
+            s.modal_rail_open = false
+            s.modal_rail_dismisses += 1u64
+        }
+        .DismissModalDrawer => {
+            s.modal_drawer_open = false
+            s.modal_drawer_dismisses += 1u64
+        }
+        .HeaderClick => s.header_clicks += 1u64
+        .FooterClick => s.footer_clicks += 1u64
+        .BaseShortcut => s.base_shortcuts += 1u64
+        .RailScroll(ev) => s.rail_scroll.apply_cmds(ev, mut cmds)
+    }
+}
+
+priv fn on_harness(mut s: NavHarness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Interact(pa) => {
+            if s.press.route(move pa) is .Some(act) {
+                apply_action(mut s, act, mut cmds)
+            }
+        }
+        .Plain(act) => apply_action(mut s, act, mut cmds)
+    }
+    move cmds
+}
+
+// ---------------------------------------------------------------------------
+// 1. Pure Token, Constant & Geometry Resolution (Zero Heap Allocs)
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_all_tokens_zero_alloc(dark: bool) -> (f32, f32, f32, f32, ui.CornerRadii, ui.CornerRadii) {
+    let sc = if dark {
+        material.color.ColorScheme.baseline_dark()
+    } else {
+        material.color.ColorScheme.baseline_light()
+    }
+    let rb = material.navigation.NavBarStyle {}.resolve(sc)
+    let rc = material.navigation.NavRailStyle { mode: .Collapsed }.resolve(sc, 1280.0, false)
+    let re = material.navigation.NavRailStyle { mode: .Expanded, width: 260.0 }.resolve(sc, 1280.0, false)
+    let rm = material.navigation.NavRailStyle { mode: .ModalExpanded, width: 300.0 }.resolve(sc, 320.0, false)
+    let rd_ltr = material.navigation.NavDrawerStyle { variant: .Modal }.resolve(sc, 1280.0, false)
+    let rd_rtl = material.navigation.NavDrawerStyle { variant: .Modal }.resolve(sc, 1280.0, true)
+    assert rb.container_bg == sc.surface_container
+    assert rb.active_indicator == sc.secondary_container
+    assert rb.active_icon == sc.on_secondary_container
+    assert rb.active_label == sc.secondary
+    assert rb.inactive_icon == sc.on_surface_variant
+    assert rb.elevation is .Level2
+    assert rc.container_bg == sc.surface && rc.elevation is .Level0
+    assert re.active_label == sc.on_secondary_container
+    assert rm.container_bg == sc.surface_container && rm.elevation is .Level2
+    assert rd_ltr.container_bg == sc.surface_container_low && rd_ltr.elevation is .Level1
+    (rb.height, rc.width, re.width, rm.width, rd_ltr.radii, rd_rtl.radii)
+}
+
+test "Compose material3:1.5.0-alpha15 navigation constants and zero-alloc token resolvers" {
+    assert material.navigation.SCRIM_ALPHA == 0.32
+    assert material.navigation.FOCUS_INSET == 4.0
+    assert material.navigation.NAV_BAR_HEIGHT == 64.0
+    assert material.navigation.NAV_BAR_TALL_HEIGHT == 80.0
+    assert material.navigation.NAV_BAR_VERTICAL_INDICATOR_W == 56.0
+    assert material.navigation.NAV_BAR_VERTICAL_INDICATOR_H == 32.0
+    assert material.navigation.NAV_BAR_HORIZONTAL_INDICATOR_H == 40.0
+    assert material.navigation.NAV_RAIL_NARROW_WIDTH == 80.0
+    assert material.navigation.NAV_RAIL_COLLAPSED_WIDTH == 96.0
+    assert material.navigation.NAV_RAIL_EXPANDED_MIN_WIDTH == 220.0
+    assert material.navigation.NAV_RAIL_EXPANDED_MAX_WIDTH == 360.0
+    assert material.navigation.NAV_RAIL_HORIZONTAL_ITEM_H == 56.0
+    assert material.navigation.NAV_RAIL_MODAL_CORNER_RADIUS == 16.0
+    assert material.navigation.NAV_DRAWER_MIN_WIDTH == 240.0
+    assert material.navigation.NAV_DRAWER_MAX_WIDTH == 360.0
+    assert material.navigation.NAV_DRAWER_ITEM_HEIGHT == 56.0
+    assert material.navigation.NAV_DRAWER_ITEM_PAD_X == 12.0
+    assert material.navigation.NAV_DRAWER_MODAL_CORNER_RADIUS == 16.0
+
+    for dark in [true, false] {
+        let (bh, cw, ew, mw, ltr_r, rtl_r) = resolve_all_tokens_zero_alloc(dark)
+        assert approx(bh, 64.0, 0.01)
+        assert approx(cw, 96.0, 0.01)
+        assert approx(ew, 260.0, 0.01)
+        assert approx(mw, 264.0, 0.01) // min(max(320 - 56, 220), 300) = 264
+        // Start-docked modal panels round the END edge: right corners in LTR, left corners in RTL!
+        assert ltr_r == ui.CornerRadii.new(0.0, 16.0, 16.0, 0.0)
+        assert rtl_r == ui.CornerRadii.new(16.0, 0.0, 0.0, 16.0)
+    }
+
+    assert approx(material.navigation.nav_rail_width(.Collapsed, 0.0, true, 800.0), 80.0, 0.01)
+    assert approx(material.navigation.nav_rail_width(.Expanded, 100.0, false, 800.0), 220.0, 0.01)
+    assert approx(material.navigation.nav_rail_width(.Expanded, 500.0, false, 800.0), 360.0, 0.01)
+    assert approx(material.navigation.nav_drawer_width(.Standard, 180.0, 800.0), 240.0, 0.01)
+    assert approx(material.navigation.nav_drawer_width(.Standard, 420.0, 800.0), 360.0, 0.01)
+    assert approx(material.navigation.nav_drawer_width(.Modal, 360.0, 320.0), 264.0, 0.01)
+    assert approx(material.navigation.nav_drawer_width(.Modal, 360.0, 280.0), 232.0, 0.01)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Navigation Bar: 64pt / 80pt Vertical & 40pt Horizontal, Shadows, Badges, Focus, Press
+// ---------------------------------------------------------------------------
+
+test "NavigationBar renders 64pt/80pt vertical & horizontal items, Level2 two-layer shadows, badges, unclipped bottom focus rings, and Press ripples in Dark & Light" {
+    for dark in [true, false] {
+        for use_press in [false, true] {
+            let sc = if dark {
+                material.color.ColorScheme.baseline_dark()
+            } else {
+                material.color.ColorScheme.baseline_light()
+            }
+            let s = NavHarness {
+                dark
+                use_press
+                show_bar: true
+                bar_tall: false
+                bar_horizontal: false
+                bar_flat: false
+            }
+            let w = ui.Scene.open<Msg>(1024, 360.0, 640.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+                theme: if dark { .Dark } else { .Light }
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let bar_id = ui.key("root").child("shell").child("main").child("bar")
+            let .Some(bar_r) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+            assert approx(bar_r.h, 64.0, 0.5)
+            assert approx(bar_r.y + bar_r.h, 640.0, 0.5)
+
+            // Level2 two-layer Key + Ambient shadows
+            let (n_sh, ab, aa, kb, ka) = count_shadow_quads(sh.core.fb.quads.view_of())
+            let p2 = material.surface.Shadow.pair_for_level(.Level2, dark)
+            assert n_sh == 2u64
+            assert approx(ab, p2.ambient.blur, 0.05) && approx(aa, p2.ambient.alpha, 0.01)
+            assert approx(kb, p2.key.blur, 0.05) && approx(ka, p2.key.alpha, 0.01)
+
+            // Active item "home": 56x32 CornerFull secondary_container indicator, >= 48x48 touch target
+            let items_id = bar_id.child("face").child("items")
+            let home_id = items_id.child("home")
+            let inbox_id = items_id.child("inbox")
+            let locked_id = items_id.child("locked")
+
+            let .Some(home_r) = rect_of(w.slab.shown, home_id) else { assert false; return }
+            assert home_r.w >= 48.0 && home_r.h >= 48.0
+
+            let ind_id = home_id.child("ind_col").child("indicator")
+            let .Some(ind_r) = rect_of(w.slab.shown, ind_id) else { assert false; return }
+            assert approx(ind_r.w, 56.0, 0.5) && approx(ind_r.h, 32.0, 0.5)
+            let .Some(ind_ix) = w.slab.shown.find(ind_id) else { assert false; return }
+            assert w.slab.shown.style[ind_ix].bg == .Some(sc.secondary_container)
+            assert w.slab.shown.style[ind_ix].corners is .Capsule
+
+            // Fringe-free resting fill on state layer (`sl.with_alpha(0.0)`)
+            let .Some(st_ix) = w.slab.shown.find(home_id.child("state")) else { assert false; return }
+            assert w.slab.shown.style[st_ix].bg == .Some(sc.on_secondary_container.with_alpha(0.0))
+
+            // Active label color is `secondary`, inactive is `on_surface_variant`
+            let .Some(hl_ix) = w.slab.shown.find(home_id.child("content").child("label")) else { assert false; return }
+            let .Some(il_ix) = w.slab.shown.find(inbox_id.child("content").child("label")) else { assert false; return }
+            assert w.slab.shown.style[hl_ix].color == .Some(sc.secondary)
+            assert w.slab.shown.style[il_ix].color == .Some(sc.on_surface_variant)
+
+            // Badges rendered via material.badged_box on home (Dot) and inbox (Count 5)
+            assert w.slab.shown.find(home_id.child("content").child("icon_slot").child("badged")) is .Some(_)
+            assert w.slab.shown.find(inbox_id.child("content").child("icon_slot").child("badged")) is .Some(_)
+
+            // A11y semantics: SELECTABLE | SELECTED on active, SELECTABLE on inactive, DISABLED on disabled
+            let .Some(h_sem) = w.a11y.node(home_id) else { assert false; return }
+            let .Some(i_sem) = w.a11y.node(inbox_id) else { assert false; return }
+            let .Some(l_sem) = w.a11y.node(locked_id) else { assert false; return }
+            assert (h_sem.flags & (ui.SELECTABLE | ui.SELECTED)) == (ui.SELECTABLE | ui.SELECTED)
+            assert (i_sem.flags & ui.SELECTABLE) != 0u8 && (i_sem.flags & ui.SELECTED) == 0u8
+            assert (l_sem.flags & ui.DISABLED) != 0u8
+
+            // Focus ring strictly inside item bounds and strictly inside viewport bottom (zero clipping!)
+            for target in [home_id, inbox_id] {
+                w.input_with(mut s, .Focus { id: target }, draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                let .Some(tr) = rect_of(w.slab.shown, target) else { assert false; return }
+                assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), tr, 360.0, 640.0)
+            }
+
+            // Click inbox -> updates selection 0 -> 1 (with Press ripple when use_press)
+            let .Some(inb_r) = rect_of(w.slab.shown, inbox_id) else { assert false; return }
+            w.input_with(mut s, .Down { x: inb_r.x + inb_r.w * 0.5, y: inb_r.y + inb_r.h * 0.5 }, draw_harness, on_harness)
+            if use_press {
+                assert s.press.is_pressed(inbox_id)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                assert w.slab.shown.find(inbox_id.child("state").child("ripple_wrap").child("ripple")) is .Some(_)
+            }
+            w.input_with(mut s, .Up { x: inb_r.x + inb_r.w * 0.5, y: inb_r.y + inb_r.h * 0.5 }, draw_harness, on_harness)
+            assert s.bar_ix == 1u64
+            if use_press { assert !s.press.is_pressed(inbox_id) }
+
+            // Disabled item ignores pointer clicks and Activate
+            let .Some(lk_r) = rect_of(w.slab.shown, locked_id) else { assert false; return }
+            w.input_with(mut s, .Down { x: lk_r.x + lk_r.w * 0.5, y: lk_r.y + lk_r.h * 0.5 }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: lk_r.x + lk_r.w * 0.5, y: lk_r.y + lk_r.h * 0.5 }, draw_harness, on_harness)
+            w.input_with(mut s, .Activate { id: locked_id }, draw_harness, on_harness)
+            assert s.bar_ix == 1u64
+        }
+    }
+
+    // Tall 80pt flat hairline bar & Horizontal 40pt pill Medium bar (Dark & Light)
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let s = NavHarness {
+            dark
+            show_bar: true
+            bar_tall: true
+            bar_horizontal: true
+            bar_flat: true
+        }
+        let w = ui.Scene.open<Msg>(1024, 680.0, 500.0)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 680.0, 500.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        // Level0 flat bar: 0 shadow quads + 1pt outline_variant top hairline divider
+        let (n_sh, _, _, _, _) = count_shadow_quads(sh.core.fb.quads.view_of())
+        assert n_sh == 0u64
+        let bar_id = ui.key("root").child("shell").child("main").child("bar")
+        let .Some(bar_r) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+        assert approx(bar_r.h, 80.0, 0.5)
+        let .Some(div_r) = rect_of(w.slab.shown, bar_id.child("divider")) else { assert false; return }
+        assert approx(div_r.h, 1.0, 0.01)
+
+        // Horizontal active indicator is 40 pt tall CornerFull with on_secondary_container label
+        let home_id = bar_id.child("items").child("home")
+        let .Some(ind_r) = rect_of(w.slab.shown, home_id.child("ind_col").child("indicator")) else { assert false; return }
+        assert approx(ind_r.h, 40.0, 0.5)
+        let .Some(hl_ix) = w.slab.shown.find(home_id.child("content").child("label")) else { assert false; return }
+        assert w.slab.shown.style[hl_ix].color == .Some(sc.on_secondary_container)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Navigation Rail: Collapsed (80/96), Expanded (220..360), Scrollable Short Viewport, ModalExpanded
+// ---------------------------------------------------------------------------
+
+test "NavigationRail Collapsed & Expanded render exact tokens, header/footer slots, RTL mirroring, short-viewport scrolling, and unoccluded focus rings" {
+    for dark in [true, false] {
+        for rtl in [false, true] {
+            for mode in [material.navigation.NavRailMode.Collapsed, material.navigation.NavRailMode.Expanded] {
+                let s = NavHarness {
+                    dark
+                    rtl
+                    use_press: true
+                    show_bar: false
+                    show_rail: true
+                    rail_mode: mode
+                    rail_narrow: true
+                    rail_end_divider: true
+                }
+                let w = ui.Scene.open<Msg>(1024, 900.0, 640.0)
+                let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+                let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                    viewport: ui.Rect.new(0.0, 0.0, 900.0, 640.0)
+                    theme: if dark { .Dark } else { .Light }
+                    ..ui.LayoutLintConfig.strict()
+                })
+                assert findings.len() == 0u64
+
+                let rail_id = ui.key("root").child("shell").child("rail")
+                let .Some(rail_r) = rect_of(w.slab.shown, rail_id) else { assert false; return }
+                let expected_w: f32 = if mode is .Collapsed { 80.0 } else { 220.0 }
+                assert approx(rail_r.w, expected_w, 0.5)
+                if rtl {
+                    assert approx(rail_r.x + rail_r.w, 900.0, 0.5)
+                } else {
+                    assert approx(rail_r.x, 0.0, 0.5)
+                }
+
+                // End hairline divider sits on physical right in LTR and physical left in RTL
+                let .Some(div_r) = rect_of(w.slab.shown, rail_id.child("divider")) else { assert false; return }
+                assert approx(div_r.w, 1.0, 0.01)
+                if rtl {
+                    assert approx(div_r.x, rail_r.x, 0.5)
+                } else {
+                    assert approx(div_r.x + div_r.w, rail_r.x + rail_r.w, 0.5)
+                }
+
+                // Header & footer slots interactive
+                let body_id = rail_id.child("panel").child("body")
+                let hdr_id = body_id.child("rail_hdr")
+                let ftr_id = body_id.child("rail_ftr")
+                assert w.slab.shown.find(hdr_id) is .Some(_)
+                assert w.slab.shown.find(ftr_id) is .Some(_)
+                w.input_with(mut s, .Activate { id: hdr_id }, draw_harness, on_harness)
+                w.input_with(mut s, .Activate { id: ftr_id }, draw_harness, on_harness)
+                assert s.header_clicks == 1u64 && s.footer_clicks == 1u64
+
+                // Focus rings on adjacent rail items stay strictly inside each row (zero sibling occlusion / scroll clip)
+                let items_id = body_id.child("items")
+                for key in ["home", "inbox"] {
+                    let tid = items_id.child(key)
+                    w.input_with(mut s, .Focus { id: tid }, draw_harness, on_harness)
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                    let .Some(tr) = rect_of(w.slab.shown, tid) else { assert false; return }
+                    assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), tr, 900.0, 640.0)
+                }
+            }
+        }
+    }
+
+    // Short 680x320 viewport with 10 destinations scrolls cleanly with 0 layout lint findings
+    let s_short = NavHarness {
+        dark: true
+        show_bar: false
+        show_rail: true
+        rail_mode: .Expanded
+        rail_many_items: true
+    }
+    let w_short = ui.Scene.open<Msg>(1024, 680.0, 320.0)
+    let sh_short = ui.Window.headless(.Dark)
+    let _ = w_short.step_with(s_short, mut sh_short, ui.OutlineText {}, draw_harness)
+    let findings_s = ui.lint_layout(w_short, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 680.0, 320.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings_s.len() == 0u64
+}
+
+test "ModalExpanded NavigationRail renders Level2 two-layer shadows, 16pt RTL-mirrored end corners, Scrim @ 0.32, Role.Dialog, Escape & scrim dismiss, and narrow-viewport clamp" {
+    for dark in [true, false] {
+        for rtl in [false, true] {
+            for use_press in [false, true] {
+                let sc = if dark {
+                    material.color.ColorScheme.baseline_dark()
+                } else {
+                    material.color.ColorScheme.baseline_light()
+                }
+                let s = NavHarness {
+                    dark
+                    rtl
+                    use_press
+                    show_bar: false
+                    modal_rail_open: true
+                    rail_width: 280.0
+                }
+                let w = ui.Scene.open<Msg>(1024, 900.0, 640.0)
+                let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+                let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                    viewport: ui.Rect.new(0.0, 0.0, 900.0, 640.0)
+                    theme: if dark { .Dark } else { .Light }
+                    ..ui.LayoutLintConfig.strict()
+                })
+                assert findings.len() == 0u64
+
+                let ov_id = ui.key("root").child("modal_rail")
+                let sheet_id = ov_id.child("anchor").child("sheet")
+                let face_id = sheet_id.child("face")
+                let .Some(ov_ix) = w.slab.shown.find(ov_id) else { assert false; return }
+                let .Some(fa_ix) = w.slab.shown.find(face_id) else { assert false; return }
+                assert w.slab.shown.style[ov_ix].bg == .Some(sc.scrim.with_alpha(0.32))
+                assert w.slab.shown.style[fa_ix].bg == .Some(sc.surface_container)
+
+                let expected_radii = if rtl {
+                    ui.CornerRadii.new(16.0, 0.0, 0.0, 16.0)
+                } else {
+                    ui.CornerRadii.new(0.0, 16.0, 16.0, 0.0)
+                }
+                assert w.slab.shown.style[fa_ix].radii == .Some(expected_radii)
+
+                let .Some(sh_r) = rect_of(w.slab.shown, sheet_id) else { assert false; return }
+                assert approx(sh_r.w, 280.0, 0.5)
+                if rtl {
+                    assert approx(sh_r.x + sh_r.w, 900.0, 0.5)
+                } else {
+                    assert approx(sh_r.x, 0.0, 0.5)
+                }
+
+                // Level2 two-layer shadows
+                let (n_sh, ab, aa, kb, ka) = count_shadow_quads(sh.core.fb.quads.view_of())
+                let p2 = material.surface.Shadow.pair_for_level(.Level2, dark)
+                assert n_sh == 2u64
+                assert approx(ab, p2.ambient.blur, 0.05) && approx(aa, p2.ambient.alpha, 0.01)
+                assert approx(kb, p2.key.blur, 0.05) && approx(ka, p2.key.alpha, 0.01)
+
+                // Role.Dialog + pane title + blocks base shortcuts
+                let .Some(sem) = w.a11y.node(sheet_id) else { assert false; return }
+                assert sem.role is .Dialog
+                assert has_pane_title(w.slab.v.decl, sheet_id, "Navigation rail")
+                w.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods {} }, draw_harness, on_harness)
+                assert s.base_shortcuts == 0u64
+
+                // Escape dismisses
+                w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_harness, on_harness)
+                assert !s.modal_rail_open && s.modal_rail_dismisses == 1u64
+
+                // Re-open and test scrim click dismiss
+                s.modal_rail_open = true
+                w.invalidate()
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                let scrim_x = if rtl { 40.0 } else { 850.0 }
+                w.input_with(mut s, .Down { x: scrim_x, y: 200.0 }, draw_harness, on_harness)
+                w.input_with(mut s, .Up { x: scrim_x, y: 200.0 }, draw_harness, on_harness)
+                assert !s.modal_rail_open && s.modal_rail_dismisses == 2u64
+            }
+        }
+    }
+
+    // Closed modal emits 0 nodes
+    let s_closed = NavHarness { show_bar: false, modal_rail_open: false, modal_drawer_open: false }
+    let w_closed = ui.Scene.open<Msg>(512, 800.0, 600.0)
+    let sh_closed = ui.FakeShell {}
+    let _ = w_closed.step_with(s_closed, mut sh_closed, ui.OutlineText {}, draw_harness)
+    assert w_closed.slab.shown.find(ui.key("root").child("modal_rail")) is .None
+    assert w_closed.slab.shown.find(ui.key("root").child("modal_drawer")) is .None
+}
+
+// ---------------------------------------------------------------------------
+// 4. Navigation Drawer: Standard & Modal (Sections, Dividers, 56pt Pills, Level1 Shadows, Focus)
+// ---------------------------------------------------------------------------
+
+test "NavigationDrawer Standard & Modal render sections, dividers, 56pt CornerFull pills, Level1 shadows, RTL mirroring, unoccluded stacked focus rings, and Escape/scrim dismiss" {
+    // Standard Drawer (Dark & Light, LTR & RTL)
+    for dark in [true, false] {
+        for rtl in [false, true] {
+            let sc = if dark {
+                material.color.ColorScheme.baseline_dark()
+            } else {
+                material.color.ColorScheme.baseline_light()
+            }
+            let s = NavHarness {
+                dark
+                rtl
+                use_press: true
+                show_bar: false
+                show_drawer: true
+                drawer_width: 300.0
+                drawer_end_divider: true
+            }
+            let w = ui.Scene.open<Msg>(1024, 900.0, 640.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 900.0, 640.0)
+                theme: if dark { .Dark } else { .Light }
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            // Level0: 0 shadow quads
+            let (n_sh, _, _, _, _) = count_shadow_quads(sh.core.fb.quads.view_of())
+            assert n_sh == 0u64
+
+            let dr_id = ui.key("root").child("shell").child("drawer")
+            let .Some(dr_r) = rect_of(w.slab.shown, dr_id) else { assert false; return }
+            assert approx(dr_r.w, 300.0, 0.5)
+            let .Some(div_r) = rect_of(w.slab.shown, dr_id.child("divider")) else { assert false; return }
+            assert approx(div_r.w, 1.0, 0.01)
+            if rtl {
+                assert approx(div_r.x, dr_r.x, 0.5)
+            } else {
+                assert approx(div_r.x + div_r.w, dr_r.x + dr_r.w, 0.5)
+            }
+
+            let items_id = dr_id.child("panel").child("body").child("items")
+            let inbox_id = items_id.child("dr_inbox")
+            let starred_id = items_id.child("dr_starred")
+            let layers_id = items_id.child("dr_layers")
+            let dis_id = items_id.child("dr_disabled")
+
+            // Exact 56 pt item height, 12 pt horizontal item pad, secondary_container active pill
+            let .Some(inb_r) = rect_of(w.slab.shown, inbox_id) else { assert false; return }
+            assert approx(inb_r.h, 56.0, 0.5)
+            assert approx(inb_r.w, 300.0 - 1.0 - 24.0, 1.0)
+            // Verify asymmetric 16pt start / 24pt end padding is NOT double-mirrored in RTL:
+            // leading icon sits 16 pt from physical left in LTR and 16 pt from physical right in RTL!
+            let .Some(ic_r) = rect_of(w.slab.shown, inbox_id.child("content").child("ic")) else { assert false; return }
+            if rtl {
+                assert approx((inb_r.x + inb_r.w) - (ic_r.x + ic_r.w), 16.0, 0.5)
+            } else {
+                assert approx(ic_r.x - inb_r.x, 16.0, 0.5)
+            }
+            let .Some(ind_ix) = w.slab.shown.find(inbox_id.child("indicator")) else { assert false; return }
+            assert w.slab.shown.style[ind_ix].bg == .Some(sc.secondary_container)
+            assert w.slab.shown.style[ind_ix].corners is .Capsule
+
+            // Stacked rows focus rings: zero occlusion by adjacent opaque/selected rows!
+            for tid in [inbox_id, starred_id, layers_id] {
+                w.input_with(mut s, .Focus { id: tid }, draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                let .Some(tr) = rect_of(w.slab.shown, tid) else { assert false; return }
+                assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), tr, 900.0, 640.0)
+            }
+
+            // Clicking starred updates selection 1 -> 2; disabled row ignores clicks
+            w.input_with(mut s, .Activate { id: starred_id }, draw_harness, on_harness)
+            assert s.drawer_ix == 2u64
+            w.input_with(mut s, .Activate { id: dis_id }, draw_harness, on_harness)
+            assert s.drawer_ix == 2u64
+        }
+    }
+
+    // Modal Drawer (Dark & Light, LTR & RTL, Stateless & Press)
+    for dark in [true, false] {
+        for rtl in [false, true] {
+            for use_press in [false, true] {
+                let sc = if dark {
+                    material.color.ColorScheme.baseline_dark()
+                } else {
+                    material.color.ColorScheme.baseline_light()
+                }
+                let s = NavHarness {
+                    dark
+                    rtl
+                    use_press
+                    show_bar: false
+                    modal_drawer_open: true
+                    drawer_width: 320.0
+                }
+                let w = ui.Scene.open<Msg>(1024, 900.0, 640.0)
+                let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+                let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                    viewport: ui.Rect.new(0.0, 0.0, 900.0, 640.0)
+                    theme: if dark { .Dark } else { .Light }
+                    ..ui.LayoutLintConfig.strict()
+                })
+                assert findings.len() == 0u64
+
+                let ov_id = ui.key("root").child("modal_drawer")
+                let sheet_id = ov_id.child("anchor").child("sheet")
+                let face_id = sheet_id.child("face")
+                let .Some(ov_ix) = w.slab.shown.find(ov_id) else { assert false; return }
+                let .Some(fa_ix) = w.slab.shown.find(face_id) else { assert false; return }
+                assert w.slab.shown.style[ov_ix].bg == .Some(sc.scrim.with_alpha(0.32))
+                assert w.slab.shown.style[fa_ix].bg == .Some(sc.surface_container_low)
+
+                let expected_radii = if rtl {
+                    ui.CornerRadii.new(16.0, 0.0, 0.0, 16.0)
+                } else {
+                    ui.CornerRadii.new(0.0, 16.0, 16.0, 0.0)
+                }
+                assert w.slab.shown.style[fa_ix].radii == .Some(expected_radii)
+
+                // Level1 two-layer shadows
+                let (n_sh, ab, aa, kb, ka) = count_shadow_quads(sh.core.fb.quads.view_of())
+                let p1 = material.surface.Shadow.pair_for_level(.Level1, dark)
+                assert n_sh == 2u64
+                assert approx(ab, p1.ambient.blur, 0.05) && approx(aa, p1.ambient.alpha, 0.01)
+                assert approx(kb, p1.key.blur, 0.05) && approx(ka, p1.key.alpha, 0.01)
+
+                // Role.Dialog + pane title
+                let .Some(sem) = w.a11y.node(sheet_id) else { assert false; return }
+                assert sem.role is .Dialog
+                assert has_pane_title(w.slab.v.decl, sheet_id, "Navigation drawer")
+
+                // Escape dismisses
+                w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_harness, on_harness)
+                assert !s.modal_drawer_open && s.modal_drawer_dismisses == 1u64
+
+                // Re-open and scrim click dismisses
+                s.modal_drawer_open = true
+                w.invalidate()
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                let scrim_x = if rtl { 40.0 } else { 850.0 }
+                w.input_with(mut s, .Down { x: scrim_x, y: 200.0 }, draw_harness, on_harness)
+                w.input_with(mut s, .Up { x: scrim_x, y: 200.0 }, draw_harness, on_harness)
+                assert !s.modal_drawer_open && s.modal_drawer_dismisses == 2u64
+            }
+        }
+    }
+
+    // Narrow 320px viewport clamps Modal Drawer cleanly to 264pt, preserving clickable scrim strip
+    let s_narrow = NavHarness { show_bar: false, modal_drawer_open: true, drawer_width: 360.0 }
+    let w_n = ui.Scene.open<Msg>(1024, 320.0, 728.0)
+    let sh_n = ui.Window.headless(.Dark)
+    let _ = w_n.step_with(s_narrow, mut sh_n, ui.OutlineText {}, draw_harness)
+    let sh_id = ui.key("root").child("modal_drawer").child("anchor").child("sheet")
+    let .Some(sh_r) = rect_of(w_n.slab.shown, sh_id) else { assert false; return }
+    assert approx(sh_r.w, 264.0, 0.5)
+    let findings_n = ui.lint_layout(w_n, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 320.0, 728.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings_n.len() == 0u64
+    w_n.input_with(mut s_narrow, .Down { x: 300.0, y: 200.0 }, draw_harness, on_harness)
+    w_n.input_with(mut s_narrow, .Up { x: 300.0, y: 200.0 }, draw_harness, on_harness)
+    assert !s_narrow.modal_drawer_open && s_narrow.modal_drawer_dismisses == 1u64
+}
+
+// ---------------------------------------------------------------------------
+// 5. Critical View.shared(tag) Isolation Across Multiple Nav Components
+// ---------------------------------------------------------------------------
+
+test "unique shared_tag isolates multiple nav chrome instances and empty shared_tag skips View.shared" {
+    let s = NavHarness {
+        dark: true
+        show_bar: true
+        show_second_bar: true
+        show_rail: true
+        rail_mode: .Expanded
+        show_drawer: true
+        bar_ix: 0u64
+        bar2_ix: 1u64
+        rail_ix: 0u64
+        drawer_ix: 1u64
+    }
+    let w = ui.Scene.open<Msg>(2048, 1280.0, 800.0)
+    w.prefer(.Full)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Exactly 4 shared tags registered: test_rail, test_drawer, test_bar_two, test_bar_one.
+    // `bar_unshared` passes shared_tag: "" so it registers 0 shared tags!
+    let saw_bar1 = false
+    let saw_bar2 = false
+    let saw_rail = false
+    let saw_drawer = false
+    let count: u64 = 0u64
+    for entry in w.slab.v.decl.shares {
+        count += 1u64
+        if entry.tag == ui.key("test_bar_one") { saw_bar1 = true }
+        if entry.tag == ui.key("test_bar_two") { saw_bar2 = true }
+        if entry.tag == ui.key("test_rail") { saw_rail = true }
+        if entry.tag == ui.key("test_drawer") { saw_drawer = true }
+    }
+    assert saw_bar1 && saw_bar2 && saw_rail && saw_drawer
+    assert count == 4u64
+
+    // Verify `bar_unshared`'s active indicator uses `Style.transition: .Inherit` (no accidental glide)
+    let unsh_ind = ui.key("root")
+        .child("shell")
+        .child("main")
+        .child("canvas")
+        .child("bar_unshared")
+        .child("items")
+        .child("home")
+        .child("ind_col")
+        .child("indicator")
+    let .Some(unsh_ix) = w.slab.shown.find(unsh_ind) else { assert false; return }
+    assert w.slab.shown.style[unsh_ix].transition is .Inherit
+
+    // Record bar_two's active indicator position before changing bar_one
+    let bar2_ind = ui.key("root")
+        .child("shell")
+        .child("main")
+        .child("canvas")
+        .child("bar_two")
+        .child("items")
+        .child("inbox")
+        .child("ind_col")
+        .child("indicator")
+    let .Some(b2_before) = rect_of(w.slab.shown, bar2_ind) else { assert false; return }
+
+    // Switch bar_one 0 -> 2 ONLY; bar_two must stay completely stationary
+    s.bar_ix = 2u64
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(b2_after) = rect_of(w.slab.shown, bar2_ind) else { assert false; return }
+    assert approx(b2_after.x, b2_before.x, 0.01) && approx(b2_after.y, b2_before.y, 0.01)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Narrow 320px Compact NavigationBar (5 items), RTL Bar & WCAG Contrast Lint
+// ---------------------------------------------------------------------------
+
+priv fn draw_five_bar(s: NavHarness, mut v: ui.View<Msg>) {
+    let _ = s
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), transition: .Inherit })
+        let dests: [material.navigation.NavDestination; 5] = [
+            material.navigation.NavDestination { id: "h", label: "Home", icon: .Home, badge: .Some(.Dot) },
+            material.navigation.NavDestination { id: "c", label: "Color", icon: .Palette },
+            material.navigation.NavDestination { id: "t", label: "Type", icon: .TextFields, badge: .Some(.Count(9u64)) },
+            material.navigation.NavDestination { id: "b", label: "Buttons", icon: .Buttons },
+            material.navigation.NavDestination { id: "m", label: "More", icon: .Layers },
+        ]
+        v.col("r320", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            v.spacer("sp", .Fixed { pt: 0.0 }, .Fill)
+            material.navigation.navigation_bar(
+                mut v, "bar5", dests, "h",
+                material.navigation.NavBarStyle { height: material.navigation.NAV_BAR_TALL_HEIGHT, elevation: .Level0, top_divider: true },
+                { i => .Plain(.SelectBar { ix: i }) },
+            )
+        }
+    }
+}
+
+test "NavigationBar 320px Compact 5-item layout, RTL mirroring, and WCAG contrast pass with 0 findings in Dark & Light" {
+    for dark in [true, false] {
+        // Check WCAG contrast on Vertical Bar, Horizontal Bar, Collapsed Rail, Expanded Rail, and Drawer
+        for mode_ix in 0u64..5u64 {
+            let s = match mode_ix {
+                0u64 => NavHarness { dark, show_bar: true }
+                1u64 => NavHarness { dark, show_bar: true, bar_tall: true, bar_horizontal: true, bar_flat: true }
+                2u64 => NavHarness { dark, show_bar: false, show_rail: true, rail_mode: .Collapsed }
+                3u64 => NavHarness { dark, show_bar: false, show_rail: true, rail_mode: .Expanded }
+                _ => NavHarness { dark, show_bar: false, show_drawer: true }
+            }
+            let w = ui.Scene.open<Msg>(1024, 800.0, 600.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            let contrast: Vec<ui.LayoutFinding> = []
+            ui.lint_contrast(w, ui.ContrastConfig {}, mut contrast)
+            assert contrast.len() == 0u64
+        }
+
+        // RTL NavigationBar reverses physical horizontal item order cleanly
+        let s_rtl = NavHarness { dark, rtl: true, show_bar: true }
+        let w_rtl = ui.Scene.open<Msg>(1024, 360.0, 640.0)
+        let sh_rtl = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w_rtl.step_with(s_rtl, mut sh_rtl, ui.OutlineText {}, draw_harness)
+        let items_id = ui.key("root").child("shell").child("main").child("bar").child("face").child("items")
+        let .Some(home_r) = rect_of(w_rtl.slab.shown, items_id.child("home")) else { assert false; return }
+        let .Some(alerts_r) = rect_of(w_rtl.slab.shown, items_id.child("alerts")) else { assert false; return }
+        // In RTL, first item ("home") sits to the physical RIGHT of later items ("alerts")
+        assert home_r.x > alerts_r.x
+        let findings_rtl = ui.lint_layout(w_rtl, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 360.0, 640.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings_rtl.len() == 0u64
+    }
+
+    // 320x728 narrow Compact viewport with 5 destinations keeps >= 48x48 touch targets and 0 findings
+    let w320 = ui.Scene.open<Msg>(1024, 320.0, 728.0)
+    let sh320 = ui.Window.headless(.Dark)
+    let _ = w320.step_with(NavHarness {}, mut sh320, ui.OutlineText {}, draw_five_bar)
+    let findings_320 = ui.lint_layout(w320, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 320.0, 728.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings_320.len() == 0u64
+    let items5 = ui.key("r320").child("bar5").child("items")
+    for k in ["h", "c", "t", "b", "m"] {
+        let .Some(r) = rect_of(w320.slab.shown, items5.child(k)) else { assert false; return }
+        assert r.w >= 48.0 && r.h >= 48.0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Zero Warm-Frame Heap Allocations Across All Navigation Chrome Modes
+// ---------------------------------------------------------------------------
+
+test "warm-frame NavigationBar, NavigationRail (Collapsed/Expanded/Modal), and NavigationDrawer (Standard/Modal) allocate zero heap memory" {
+    let configs: [(bool, bool, material.navigation.NavRailMode, bool, bool, bool); 6] = [
+        (true, false, .Collapsed, false, false, false),  // NavigationBar
+        (false, true, .Collapsed, false, false, false),  // NavigationRail Collapsed
+        (false, true, .Expanded, false, false, false),   // NavigationRail Expanded
+        (false, false, .ModalExpanded, true, false, false), // ModalExpanded Rail
+        (false, false, .Collapsed, false, true, false),  // Standard Drawer
+        (false, false, .Collapsed, false, false, true),  // Modal Drawer
+    ]
+    for (sb, sr, rmode, smr, sd, smd) in configs {
+        let s = NavHarness {
+            use_press: true
+            show_bar: sb
+            show_rail: sr
+            rail_mode: rmode
+            modal_rail_open: smr
+            show_drawer: sd
+            modal_drawer_open: smd
+        }
+        let w = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let before = std.perf.heap_allocs()
+        for i in 1u64..=10u64 {
+            w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        }
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Scrollable NavigationRail: 680x250 Wheel (Zero Dead Zones) + Shift+Tab Focus Reveal
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn rail_scroll_apply_zero_alloc() -> (f32, f32, f32, f32) {
+    let st = material.navigation.NavRailScrollState {}
+    st.apply(.Scroll { dy: 200.0, max_scroll: 500.0 })
+    let a = st.scroll_y
+    st.apply(.Scroll { dy: 900.0, max_scroll: 500.0 })
+    let b = st.scroll_y
+    st.apply(.Reveal { top: 420.0, bottom: 486.0, view_h: 100.0 })
+    let c = st.scroll_y
+    st.apply(.Reveal { top: 480.0, bottom: 546.0, view_h: 100.0 })
+    let d = st.scroll_y
+    (a, b, c, d)
+}
+
+test "scrollable NavigationRail at 680x250 reveals Overlays 58/58pt with unclipped focus ring on Shift+Tab, has zero phantom Tab stops, and allocates zero warm-frame heap" {
+    assert std.mem.size_of<material.navigation.NavRailScrollEvent>() == 32u64
+    assert std.mem.size_of<material.navigation.NavRailScrollEvent>() <= 32u64
+    let (a, b, c, d) = rail_scroll_apply_zero_alloc()
+    assert approx(a, 200.0, 0.01)
+    assert approx(b, 500.0, 0.01)
+    assert approx(c, 420.0, 0.01)
+    assert approx(d, 446.0, 0.01)
+    assert approx(material.navigation.rail_items_natural_height(13u64, 58.0), 754.0, 0.01)
+
+    for dark in [true, false] {
+        for use_press in [false, true] {
+            let s = NavHarness {
+                dark
+                use_press
+                show_bar: false
+                show_rail: true
+                rail_mode: .Collapsed
+                rail_narrow: true
+                rail_scrollable: true
+                rail_end_divider: false
+            }
+            let w = ui.Scene.open<Msg>(2048, 680.0, 250.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 680.0, 250.0)
+                theme: if dark { .Dark } else { .Light }
+                check_viewport_read: false
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let panel_id = ui.key("root").child("shell").child("rail").child("panel")
+            let body_id = panel_id.child("body")
+            let items_id = body_id.child("items")
+            let .Some(items_r) = rect_of(w.slab.shown, items_id) else { assert false; return }
+            // Exact match: 250 - 14 (top) - 16 (bottom) - 112 (chrome_height) = 108.0 pt!
+            assert approx(items_r.h, 108.0, 0.5)
+
+            // 0. Zero phantom Tab stops and zero unlabeled #access <button> on "items"!
+            // "items" is a pure non-interactive Role.List (not a Hit / not a Tab stop).
+            let items_is_list = match w.a11y.node(items_id) {
+                .Some(sem) => sem.role is .List && sem.flags == 0u8
+                .None => false
+            }
+            assert items_is_list
+            let items_in_hits = for h in w.slab.out.hits {
+                if h.id == items_id { break true }
+            } else { false }
+            assert !items_in_hits
+            w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods {} }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert w.eph.focus == body_id.child("rail_hdr")
+            w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods {} }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert w.eph.focus == items_id.child("p0")
+            w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert w.eph.focus == body_id.child("rail_hdr")
+
+            // 1. Wheel at top edge (y + 1.5), center, and bottom edge of items_r scrolls cleanly (0 pt dead strips)
+            let s0 = s.rail_scroll.scroll_y
+            w.input_with(mut s, .Wheel { x: items_r.x + 2.0, y: items_r.y + 1.5, dy: 40.0 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert s.rail_scroll.scroll_y > s0 + 30.0
+
+            let s1 = s.rail_scroll.scroll_y
+            w.input_with(mut s, .Wheel { x: items_r.x + items_r.w - 2.0, y: items_r.y + items_r.h - 2.0, dy: 30.0 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert s.rail_scroll.scroll_y > s1 + 20.0
+
+            // 1b. Wheel directly over DISABLED item p3 scrolls cleanly in BOTH directions,
+            // clicking p3 produces 0 selections, w.a11y marks p3 DISABLED, and 0 unlabeled buttons exist!
+            w.input_with(mut s, .Wheel { x: items_r.x + 30.0, y: items_r.y + 40.0, dy: 100.0 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            let p3_id = items_id.child("p3")
+            let .Some(p3_r) = rect_of(w.slab.shown, p3_id) else { assert false; return }
+            let p3_y = std.num.clamp<f32>(p3_r.y + p3_r.h * 0.5, items_r.y + 4.0, items_r.y + items_r.h - 4.0)
+            let p3_x = p3_r.x + p3_r.w * 0.5
+            // Clicking disabled p3 must NOT select index 3
+            let sel_before_p3 = s.rail_ix
+            w.input_with(mut s, .Down { x: p3_x, y: p3_y }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: p3_x, y: p3_y }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert s.rail_ix == sel_before_p3
+            // a11y: p3/item is DISABLED & labeled; wheel_catch is decorative (None); 0 unlabeled buttons anywhere!
+            assert w.a11y.node(p3_id.child("wheel_catch")) is .None
+            let p3_is_disabled = match w.a11y.node(p3_id.child("item")) {
+                .Some(sem) => (sem.flags & ui.DISABLED) != 0u8 && sem.label_len > 0u32
+                .None => false
+            }
+            assert p3_is_disabled
+            for nid in w.slab.shown.id {
+                if w.a11y.node(nid) is .Some(sem) && sem.role is .Button {
+                    assert sem.label_len > 0u32
+                }
+            }
+            // Wheel DOWN directly over disabled p3 scrolls down cleanly
+            let s_dis_0 = s.rail_scroll.scroll_y
+            w.input_with(mut s, .Wheel { x: p3_x, y: p3_y, dy: 24.0 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert s.rail_scroll.scroll_y > s_dis_0 + 20.0
+            // Wheel UP directly over disabled p3 scrolls back up cleanly
+            let .Some(p3_r2) = rect_of(w.slab.shown, p3_id) else { assert false; return }
+            let p3_y2 = std.num.clamp<f32>(p3_r2.y + p3_r2.h * 0.5, items_r.y + 4.0, items_r.y + items_r.h - 4.0)
+            let s_dis_1 = s.rail_scroll.scroll_y
+            w.input_with(mut s, .Wheel { x: p3_x, y: p3_y2, dy: -24.0 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert s.rail_scroll.scroll_y < s_dis_1 - 20.0
+
+            // 2. Wheel all the way to the bottom -> click/select item 12 ("Nav")
+            w.input_with(mut s, .Wheel { x: items_r.x + 30.0, y: items_r.y + 40.0, dy: 2000.0 }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+            let nav_id = items_id.child("p12")
+            let overlays_id = items_id.child("p11")
+            let .Some(nav_r) = rect_of(w.slab.shown, nav_id) else { assert false; return }
+            assert approx(nav_r.h, 58.0, 0.5)
+            assert nav_r.y >= items_r.y - 0.5 && nav_r.y + nav_r.h <= items_r.y + items_r.h + 0.5
+
+            // Click & focus item 12 ("Nav")
+            let click_x = nav_r.x + nav_r.w * 0.5
+            let click_y = nav_r.y + nav_r.h * 0.5
+            w.input_with(mut s, .Down { x: click_x, y: click_y }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: click_x, y: click_y }, draw_harness, on_harness)
+            w.input_with(mut s, .Focus { id: nav_id }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert s.rail_ix == 12u64 && w.eph.focus == nav_id
+
+            // 3. Send Shift+Tab -> focus moves to item 11 ("Overlays"), which MUST snap 100% into view (58/58 pt)!
+            w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert w.eph.focus == overlays_id
+
+            let .Some(ov_r) = rect_of(w.slab.shown, overlays_id) else { assert false; return }
+            assert approx(ov_r.h, 58.0, 0.5)
+            // 100% visible (58/58 pt) strictly inside items_r with 4 pt top lookahead (zero upper truncation)!
+            assert ov_r.y >= items_r.y + 3.5
+            assert ov_r.y + ov_r.h <= items_r.y + items_r.h + 0.5
+            // Emitted GPU focus ring sits 100% inside ov_r AND 100% inside items_r clip!
+            assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), ov_r, 680.0, 250.0)
+            assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), items_r, 680.0, 250.0)
+
+            // 4. Full forward Tab traversal across ALL enabled destinations p0 -> p1 -> p2 -> p4 -> ... -> p12
+            // (leaping cleanly past disabled p3 via StepFocus, never jumping early to footer!)
+            let expected_fwd: [str; 12] = ["p0", "p1", "p2", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11", "p12"]
+            s.rail_scroll = material.navigation.NavRailScrollState {}
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            w.input_with(mut s, .Focus { id: body_id.child("rail_hdr") }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            for k in 0u64..12u64 {
+                w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods {} }, draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                let exp_id = items_id.child(expected_fwd[k])
+                assert w.eph.focus == exp_id
+                let .Some(cur_r) = rect_of(w.slab.shown, exp_id) else { assert false; return }
+                assert approx(cur_r.h, 58.0, 0.5)
+                assert cur_r.y >= items_r.y - 0.5 && cur_r.y + cur_r.h <= items_r.y + items_r.h + 0.5
+                assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), cur_r, 680.0, 250.0)
+                assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), items_r, 680.0, 250.0)
+            }
+            // One more Tab from p12 exits cleanly to footer!
+            w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods {} }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert w.eph.focus == body_id.child("rail_ftr")
+
+            // 5. Full backward Shift+Tab traversal p12 -> p11 -> ... -> p4 -> p2 -> p1 -> p0 -> rail_hdr!
+            let k_rev: u64 = 12u64
+            while k_rev > 0u64 {
+                k_rev -= 1u64
+                w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_harness, on_harness)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+                let exp_id = items_id.child(expected_fwd[k_rev])
+                assert w.eph.focus == exp_id
+                let .Some(cur_r) = rect_of(w.slab.shown, exp_id) else { assert false; return }
+                assert approx(cur_r.h, 58.0, 0.5)
+                assert cur_r.y >= items_r.y - 0.5 && cur_r.y + cur_r.h <= items_r.y + items_r.h + 0.5
+                assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), cur_r, 680.0, 250.0)
+                assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), items_r, 680.0, 250.0)
+            }
+            w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_harness, on_harness)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            assert w.eph.focus == body_id.child("rail_hdr")
+
+            // 6. Default chrome_height: 0.0 with header + footer scrolls p12 100% inside items_r clip!
+            let sd = NavHarness {
+                dark
+                use_press
+                show_bar: false
+                show_rail: true
+                rail_mode: .Collapsed
+                rail_narrow: true
+                rail_scrollable: true
+                rail_default_chrome: true
+                rail_end_divider: false
+            }
+            let wd = ui.Scene.open<Msg>(2048, 680.0, 250.0)
+            let shd = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = wd.step_with(sd, mut shd, ui.OutlineText {}, draw_harness)
+            let .Some(items_rd) = rect_of(wd.slab.shown, items_id) else { assert false; return }
+            wd.input_with(mut sd, .Wheel { x: items_rd.x + 30.0, y: items_rd.y + 30.0, dy: 2000.0 }, draw_harness, on_harness)
+            let _ = wd.step_with(sd, mut shd, ui.OutlineText {}, draw_harness)
+            let .Some(p12_rd) = rect_of(wd.slab.shown, items_id.child("p12")) else { assert false; return }
+            assert approx(p12_rd.h, 58.0, 0.5)
+            assert p12_rd.y >= items_rd.y - 0.5 && p12_rd.y + p12_rd.h <= items_rd.y + items_rd.h + 0.5
+        }
+    }
+
+    // Warm-frame zero heap allocations on overflowing scrollable rail
+    let sw = NavHarness {
+        dark: true
+        use_press: true
+        show_bar: false
+        show_rail: true
+        rail_mode: .Collapsed
+        rail_narrow: true
+        rail_scrollable: true
+    }
+    let ww = ui.Scene.open<Msg>(2048, 680.0, 250.0)
+    let shw = ui.Window.headless(.Dark)
+    let _ = ww.step_with(sw, mut shw, ui.OutlineText {}, draw_harness)
+    let _ = ww.step_with(sw, mut shw, ui.OutlineText {}, draw_harness)
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        ww.input_with(mut sw, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = ww.step_with(sw, mut shw, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}
+
+test "scrollable NavigationRail boundary disabled destinations (p0, p12, or both) exit cleanly in 1 keypress with zero traps and zero warm-frame allocs" {
+    let panel_id = ui.key("root").child("shell").child("rail").child("panel")
+    let body_id = panel_id.child("body")
+    let items_id = body_id.child("items")
+    let hdr_id = body_id.child("rail_hdr")
+    let ftr_id = body_id.child("rail_ftr")
+    let expected_both: [str; 10] = ["p1", "p2", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11"]
+
+    for dark in [true, false] {
+        for use_press in [false, true] {
+            for default_chrome in [false, true] {
+                // 1. First destination p0 disabled: rail_hdr -> Tab -> p1, p1 -> Shift+Tab -> rail_hdr (1 keypress!)
+                let s1 = NavHarness {
+                    dark
+                    use_press
+                    show_bar: false
+                    show_rail: true
+                    rail_mode: .Collapsed
+                    rail_narrow: true
+                    rail_scrollable: true
+                    rail_default_chrome: default_chrome
+                    rail_boundary_mode: 1u8
+                    rail_end_divider: false
+                }
+                let w1 = ui.Scene.open<Msg>(2048, 680.0, 250.0)
+                let sh1 = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = w1.step_with(s1, mut sh1, ui.OutlineText {}, draw_harness)
+                let .Some(items_r1) = rect_of(w1.slab.shown, items_id) else { assert false; return }
+                // Boundary disabled p0 emits NO wheel_catch (pure ui.DISABLED row)!
+                assert rect_of(w1.slab.shown, items_id.child("p0").child("wheel_catch")) is .None
+                assert match w1.a11y.node(items_id.child("p0")) {
+                    .Some(sem) => (sem.flags & ui.DISABLED) != 0u8 && sem.label_len > 0u32
+                    .None => false
+                }
+                w1.input_with(mut s1, .Focus { id: hdr_id }, draw_harness, on_harness)
+                let _ = w1.step_with(s1, mut sh1, ui.OutlineText {}, draw_harness)
+                w1.input_with(mut s1, .Key { key: .Tab, mods: ui.Mods {} }, draw_harness, on_harness)
+                let _ = w1.step_with(s1, mut sh1, ui.OutlineText {}, draw_harness)
+                assert w1.eph.focus == items_id.child("p1")
+                let .Some(p1_r) = rect_of(w1.slab.shown, items_id.child("p1")) else { assert false; return }
+                assert approx(p1_r.h, 58.0, 0.5)
+                assert p1_r.y >= items_r1.y - 0.5 && p1_r.y + p1_r.h <= items_r1.y + items_r1.h + 0.5
+                assert_focus_ring_inside_item(sh1.core.fb.quads.view_of(), p1_r, 680.0, 250.0)
+                assert_focus_ring_inside_item(sh1.core.fb.quads.view_of(), items_r1, 680.0, 250.0)
+                // Single Shift+Tab exits cleanly back to rail_hdr (zero trap!)
+                w1.input_with(mut s1, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_harness, on_harness)
+                let _ = w1.step_with(s1, mut sh1, ui.OutlineText {}, draw_harness)
+                assert w1.eph.focus == hdr_id
+
+                // 2. Last destination p12 disabled: p11 -> Tab -> rail_ftr, rail_ftr -> Shift+Tab -> p11 (1 keypress!)
+                let s2 = NavHarness {
+                    dark
+                    use_press
+                    show_bar: false
+                    show_rail: true
+                    rail_mode: .Collapsed
+                    rail_narrow: true
+                    rail_scrollable: true
+                    rail_default_chrome: default_chrome
+                    rail_boundary_mode: 2u8
+                    rail_end_divider: false
+                }
+                let w2 = ui.Scene.open<Msg>(2048, 680.0, 250.0)
+                let sh2 = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw_harness)
+                let .Some(items_r2) = rect_of(w2.slab.shown, items_id) else { assert false; return }
+                w2.input_with(mut s2, .Wheel { x: items_r2.x + 30.0, y: items_r2.y + 30.0, dy: 2000.0 }, draw_harness, on_harness)
+                let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw_harness)
+                // Boundary disabled p12 emits NO wheel_catch (pure ui.DISABLED row)!
+                assert rect_of(w2.slab.shown, items_id.child("p12").child("wheel_catch")) is .None
+                assert match w2.a11y.node(items_id.child("p12")) {
+                    .Some(sem) => (sem.flags & ui.DISABLED) != 0u8 && sem.label_len > 0u32
+                    .None => false
+                }
+                w2.input_with(mut s2, .Focus { id: items_id.child("p11") }, draw_harness, on_harness)
+                let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw_harness)
+                // Single Tab exits cleanly to rail_ftr (zero trap!)
+                w2.input_with(mut s2, .Key { key: .Tab, mods: ui.Mods {} }, draw_harness, on_harness)
+                let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw_harness)
+                assert w2.eph.focus == ftr_id
+                // Single Shift+Tab returns cleanly to p11 (58/58 pt + unclipped focus ring!)
+                w2.input_with(mut s2, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_harness, on_harness)
+                let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw_harness)
+                assert w2.eph.focus == items_id.child("p11")
+                let .Some(p11_r) = rect_of(w2.slab.shown, items_id.child("p11")) else { assert false; return }
+                assert approx(p11_r.h, 58.0, 0.5)
+                assert p11_r.y >= items_r2.y - 0.5 && p11_r.y + p11_r.h <= items_r2.y + items_r2.h + 0.5
+                assert_focus_ring_inside_item(sh2.core.fb.quads.view_of(), p11_r, 680.0, 250.0)
+                assert_focus_ring_inside_item(sh2.core.fb.quads.view_of(), items_r2, 680.0, 250.0)
+
+                // 3. Both p0 & p12 disabled + interior p3 disabled: full forward & backward traversal!
+                let s3 = NavHarness {
+                    dark
+                    use_press
+                    show_bar: false
+                    show_rail: true
+                    rail_mode: .Collapsed
+                    rail_narrow: true
+                    rail_scrollable: true
+                    rail_default_chrome: default_chrome
+                    rail_boundary_mode: 3u8
+                    rail_end_divider: false
+                }
+                let w3 = ui.Scene.open<Msg>(2048, 680.0, 250.0)
+                let sh3 = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw_harness)
+                let .Some(items_r3) = rect_of(w3.slab.shown, items_id) else { assert false; return }
+                w3.input_with(mut s3, .Focus { id: hdr_id }, draw_harness, on_harness)
+                let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw_harness)
+                for k in 0u64..10u64 {
+                    w3.input_with(mut s3, .Key { key: .Tab, mods: ui.Mods {} }, draw_harness, on_harness)
+                    let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw_harness)
+                    let exp_id = items_id.child(expected_both[k])
+                    assert w3.eph.focus == exp_id
+                    let .Some(cur_r) = rect_of(w3.slab.shown, exp_id) else { assert false; return }
+                    assert approx(cur_r.h, 58.0, 0.5)
+                    assert cur_r.y >= items_r3.y - 0.5 && cur_r.y + cur_r.h <= items_r3.y + items_r3.h + 0.5
+                    assert_focus_ring_inside_item(sh3.core.fb.quads.view_of(), cur_r, 680.0, 250.0)
+                    assert_focus_ring_inside_item(sh3.core.fb.quads.view_of(), items_r3, 680.0, 250.0)
+                }
+                // Exits to footer on 1st Tab!
+                w3.input_with(mut s3, .Key { key: .Tab, mods: ui.Mods {} }, draw_harness, on_harness)
+                let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw_harness)
+                assert w3.eph.focus == ftr_id
+                // Full backward Shift+Tab back to header!
+                let kr: u64 = 10u64
+                while kr > 0u64 {
+                    kr -= 1u64
+                    w3.input_with(mut s3, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_harness, on_harness)
+                    let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw_harness)
+                    let exp_id = items_id.child(expected_both[kr])
+                    assert w3.eph.focus == exp_id
+                    let .Some(cur_r) = rect_of(w3.slab.shown, exp_id) else { assert false; return }
+                    assert approx(cur_r.h, 58.0, 0.5)
+                    assert cur_r.y >= items_r3.y - 0.5 && cur_r.y + cur_r.h <= items_r3.y + items_r3.h + 0.5
+                    assert_focus_ring_inside_item(sh3.core.fb.quads.view_of(), cur_r, 680.0, 250.0)
+                    assert_focus_ring_inside_item(sh3.core.fb.quads.view_of(), items_r3, 680.0, 250.0)
+                }
+                // Exits to header on 1st Shift+Tab!
+                w3.input_with(mut s3, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_harness, on_harness)
+                let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw_harness)
+                assert w3.eph.focus == hdr_id
+                // Zero unlabeled buttons anywhere in the scene
+                for nid in w3.slab.shown.id {
+                    if w3.a11y.node(nid) is .Some(sem) && sem.role is .Button {
+                        assert sem.label_len > 0u32
+                    }
+                }
+            }
+        }
+    }
+
+    // Zero warm-frame heap allocations on boundary-disabled scrollable rail
+    let sw = NavHarness {
+        dark: true
+        use_press: true
+        show_bar: false
+        show_rail: true
+        rail_mode: .Collapsed
+        rail_narrow: true
+        rail_scrollable: true
+        rail_boundary_mode: 3u8
+    }
+    let ww = ui.Scene.open<Msg>(2048, 680.0, 250.0)
+    let shw = ui.Window.headless(.Dark)
+    let _ = ww.step_with(sw, mut shw, ui.OutlineText {}, draw_harness)
+    let _ = ww.step_with(sw, mut shw, ui.OutlineText {}, draw_harness)
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        ww.input_with(mut sw, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = ww.step_with(sw, mut shw, ui.OutlineText {}, draw_harness)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}
+

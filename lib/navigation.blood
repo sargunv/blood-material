@@ -1,0 +1,3242 @@
+/// Material 3 Expressive Navigation Chrome (`NavigationBar`, `NavigationRail` Collapsed,
+/// Expanded & Modal Expanded, and `NavigationDrawer` Standard & Modal) matching
+/// `androidx.compose.material3:material3:1.5.0-alpha15` (`NavigationBarTokens.kt`,
+/// `NavigationBarVerticalItemTokens.kt`, `NavigationBarHorizontalItemTokens.kt`,
+/// `NavigationRail*Tokens.kt`, `WideNavigationRail.kt`, `NavigationDrawerTokens.kt`,
+/// `NavigationDrawer.kt`, `ScrimTokens.kt`).
+///
+/// Built directly on `material.Theme`, `material.surface`, `material.shape`,
+/// `material.typography`, `material.icon`, `material.badge`, and `material.horizontal_divider`
+/// with:
+/// - Shared `NavDestination` and `NavDrawerItem` descriptors across all three components.
+/// - Per-component `shared_tag: str = ""` isolation on `View.shared` so multiple nav
+///   components on the same screen (app chrome + showcase demos) never collide or steal
+///   each other's `FastSpatial` active indicator glide.
+/// - Two-layer Key + Ambient shadows (`material.surface.Shadow.pair_for_level`) for
+///   `NavigationBar` (`Level2`), `ModalExpanded` Rail (`Level2`), and `Modal` Drawer (`Level1`).
+/// - Concentric `4.0` pt inset `focus_for` anchors plus `5.0` pt vertical bar inset and `4.0` pt
+///   scrollable rail inner pad so keyboard focus rings never clip at viewport/scroll edges and
+///   adjacent items never occlude each other's focus rings.
+/// - Full RTL mirroring via `v.rtl()` (start-edge placement, `16.0` pt end-edge modal corners,
+///   end hairline dividers, text alignment, and `badged_box` top-end anchoring).
+/// - Fringe-free `sl.with_alpha(0.0)` resting fills, single-state-layer clipped circular ripples,
+///   `Role.Dialog` + `describe_pane_title` + `Escape`/scrim modal dismissal, `SELECTABLE`/`SELECTED`
+///   /`DISABLED` semantics, `Style.transition: .Inherit`, and zero warm-frame heap allocations.
+namespace material.navigation
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Compose material3:1.5.0-alpha15 Navigation Tokens & Constants
+// ---------------------------------------------------------------------------
+
+/// Modal backdrop scrim opacity (`ScrimTokens.ContainerOpacity = 0.32f`).
+pub const SCRIM_ALPHA: f32 = 0.32
+/// Concentric inset (pt) for decorative `focus_for` anchors so `pkg/ui`'s `+3.5` pt outset
+/// keyboard focus ring stays strictly inside each item's own bounds with zero clipping or
+/// sibling occlusion.
+pub const FOCUS_INSET: f32 = 4.0
+
+/// Default M3E Navigation Bar height (`NavigationBarTokens.ContainerHeight = 64.0.dp`).
+pub const NAV_BAR_HEIGHT: f32 = 64.0
+/// Tall M3 Navigation Bar height (`NavigationBarTokens.TallContainerHeight = 80.0.dp`).
+pub const NAV_BAR_TALL_HEIGHT: f32 = 80.0
+/// Active indicator pill width (pt) for vertical Navigation Bar items (`56.0.dp`).
+pub const NAV_BAR_VERTICAL_INDICATOR_W: f32 = 56.0
+/// Active indicator pill height (pt) for vertical Navigation Bar items (`32.0.dp`).
+pub const NAV_BAR_VERTICAL_INDICATOR_H: f32 = 32.0
+/// Active indicator pill height (pt) for horizontal Navigation Bar items (`40.0.dp`).
+pub const NAV_BAR_HORIZONTAL_INDICATOR_H: f32 = 40.0
+/// Leading and trailing padding (pt) inside horizontal Navigation Bar indicators (`16.0.dp`).
+pub const NAV_BAR_HORIZONTAL_INDICATOR_PAD_X: f32 = 16.0
+/// Gap (pt) between icon/indicator and label in Navigation Bar items (`4.0.dp`).
+pub const NAV_BAR_ICON_LABEL_SPACE: f32 = 4.0
+/// Horizontal padding (pt) at the ends of the Navigation Bar row (`8.0.dp`).
+pub const NAV_BAR_ITEM_PAD_X: f32 = 8.0
+/// Vertical inset (pt) inside the Navigation Bar row so focus rings never clip at viewport bottom.
+pub const NAV_BAR_ITEM_PAD_Y: f32 = 5.0
+/// Optical icon size (pt) for Navigation Bar items (`24.0.dp`).
+pub const NAV_BAR_ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+/// Minimum accessible touch target size (pt) (`48.0.dp`).
+pub const NAV_BAR_MIN_TOUCH_TARGET: f32 = 48.0
+
+/// Narrow collapsed Navigation Rail width (`NavigationRailCollapsedTokens.NarrowContainerWidth = 80.0.dp`).
+pub const NAV_RAIL_NARROW_WIDTH: f32 = 80.0
+/// Default collapsed Navigation Rail width (`NavigationRailCollapsedTokens.ContainerWidth = 96.0.dp`).
+pub const NAV_RAIL_COLLAPSED_WIDTH: f32 = 96.0
+/// Minimum expanded Navigation Rail width (`NavigationRailExpandedTokens.ContainerWidthMinimum = 220.0.dp`).
+pub const NAV_RAIL_EXPANDED_MIN_WIDTH: f32 = 220.0
+/// Maximum expanded Navigation Rail width (`NavigationRailExpandedTokens.ContainerWidthMaximum = 360.0.dp`).
+pub const NAV_RAIL_EXPANDED_MAX_WIDTH: f32 = 360.0
+/// Canonical Compose top space for Navigation Rail (`NavigationRailCollapsedTokens.TopSpace = 44.0.dp`).
+pub const NAV_RAIL_TOP_SPACE: f32 = 44.0
+/// Active indicator width (pt) for vertical collapsed Navigation Rail items (`56.0.dp`).
+pub const NAV_RAIL_VERTICAL_INDICATOR_W: f32 = 56.0
+/// Active indicator height (pt) for vertical collapsed Navigation Rail items (`32.0.dp`).
+pub const NAV_RAIL_VERTICAL_INDICATOR_H: f32 = 32.0
+/// Minimum height (pt) for vertical collapsed Navigation Rail items (`56.0.dp`).
+pub const NAV_RAIL_VERTICAL_ITEM_MIN_H: f32 = 56.0
+/// Active indicator height (pt) for horizontal expanded Navigation Rail items (`56.0.dp`).
+pub const NAV_RAIL_HORIZONTAL_ITEM_H: f32 = 56.0
+/// Horizontal gap (pt) between icon and label in expanded Navigation Rail items (`8.0.dp`).
+pub const NAV_RAIL_HORIZONTAL_ICON_LABEL_SPACE: f32 = 8.0
+/// Horizontal padding (pt) inside expanded Navigation Rail items (`16.0.dp`).
+pub const NAV_RAIL_HORIZONTAL_PAD_X: f32 = 16.0
+/// Vertical gap (pt) between collapsed Navigation Rail items (`NavigationRailCollapsedTokens.ItemVerticalSpace = 4.0.dp`).
+pub const NAV_RAIL_ITEM_GAP: f32 = 4.0
+/// Inner padding (pt) inside the scrollable Navigation Rail destination list so focus rings never clip.
+pub const NAV_RAIL_SCROLL_PAD: f32 = 4.0
+/// Vertical gap (pt) between `header`, `items`, and `footer` children inside the Navigation Rail body column.
+pub const NAV_RAIL_BODY_GAP: f32 = 8.0
+/// Bottom padding (pt) inside the Navigation Rail body column.
+pub const NAV_RAIL_BOTTOM_PAD: f32 = 16.0
+/// End-edge corner radius (pt) for Modal Expanded Navigation Rail (`CornerLarge = 16.0.dp`).
+pub const NAV_RAIL_MODAL_CORNER_RADIUS: f32 = 16.0
+/// Optical icon size (pt) for Navigation Rail items (`24.0.dp`).
+pub const NAV_RAIL_ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+
+/// Minimum Navigation Drawer width (`NavigationDrawer.kt: MinimumDrawerWidth = 240.0.dp`).
+pub const NAV_DRAWER_MIN_WIDTH: f32 = 240.0
+/// Comfortable default Navigation Drawer width (`320.0` pt within `[240.0, 360.0]`).
+pub const NAV_DRAWER_DEFAULT_WIDTH: f32 = 320.0
+/// Maximum Navigation Drawer width (`NavigationDrawerTokens.ContainerWidth = 360.0.dp`).
+pub const NAV_DRAWER_MAX_WIDTH: f32 = 360.0
+/// Active indicator pill height (pt) for Navigation Drawer items (`56.0.dp`).
+pub const NAV_DRAWER_ITEM_HEIGHT: f32 = 56.0
+/// Horizontal outer padding (pt) around Navigation Drawer items (`ItemPadding = 12.0.dp`).
+pub const NAV_DRAWER_ITEM_PAD_X: f32 = 12.0
+/// Logical start padding (pt) inside a Navigation Drawer item (`16.0.dp`).
+pub const NAV_DRAWER_ITEM_CONTENT_START: f32 = 16.0
+/// Logical end padding (pt) inside a Navigation Drawer item (`24.0.dp`).
+pub const NAV_DRAWER_ITEM_CONTENT_END: f32 = 24.0
+/// Gap (pt) between leading icon and label inside a Navigation Drawer item (`12.0.dp`).
+pub const NAV_DRAWER_ICON_LABEL_SPACE: f32 = 12.0
+/// End-edge corner radius (pt) for Modal Navigation Drawer (`CornerLargeEnd = 16.0.dp`).
+pub const NAV_DRAWER_MODAL_CORNER_RADIUS: f32 = 16.0
+/// End hairline divider thickness (pt) for Standard Navigation Drawer and Rail (`1.0.dp`).
+pub const NAV_DRAWER_DIVIDER_W: f32 = 1.0
+/// Optical icon size (pt) for Navigation Drawer items (`24.0.dp`).
+pub const NAV_DRAWER_ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+
+priv const PREFERRED_SCRIM_MARGIN: f32 = 56.0
+priv const MIN_SCRIM_STRIP: f32 = 48.0
+priv const NAV_BAR_MIN_HEIGHT: f32 = 56.0
+priv const NAV_BAR_VERTICAL_RADIUS: f32 = 12.0
+priv const NAV_RAIL_COLLAPSED_RADIUS: f32 = 12.0
+priv const NAV_RAIL_COLLAPSED_MAX_W: f32 = 120.0
+priv const NAV_RAIL_DEFAULT_TOP_SPACE: f32 = NAV_RAIL_BOTTOM_PAD
+priv const NAV_RAIL_COLLAPSED_PAD_X: f32 = 8.0
+priv const NAV_RAIL_EXPANDED_PAD_X: f32 = 12.0
+priv const NAV_RAIL_SLOT_GAP: f32 = NAV_RAIL_BODY_GAP
+priv const NAV_DRAWER_LIST_PAD_Y: f32 = 8.0
+priv const NAV_DRAWER_SECTION_PAD_X: f32 = 16.0
+priv const NAV_DRAWER_SECTION_PAD_TOP: f32 = 14.0
+priv const NAV_DRAWER_SECTION_PAD_BOTTOM: f32 = 6.0
+priv const NAV_DRAWER_DIVIDER_PAD_Y: f32 = 8.0
+priv const NAV_DRAWER_DIVIDER_INSET: f32 = 16.0
+priv const NAV_BAR_HORIZ_BADGE_GAP: f32 = 12.0
+priv const NAV_BAR_LABEL_PLACEHOLDER_H: f32 = 16.0
+
+// ---------------------------------------------------------------------------
+// 2. Public Data Types & Configuration Specs
+// ---------------------------------------------------------------------------
+
+/// Shared navigation destination descriptor for `navigation_bar`, `navigation_rail`,
+/// and `navigation_drawer`.
+///
+/// Non-`Copy` (holds `str` fields and optional `BadgeKind` > 64 bytes); pass by slice
+/// `[NavDestination]` for zero-allocation static/stack destination arrays.
+@derive(Eq, Hash, Show)
+pub struct NavDestination {
+    /// Stable identifier used both as the item's `ui.View` child key and for matching `selected_id`.
+    pub id: str
+    /// Display label and accessible name of the destination.
+    pub label: str
+    /// Material Symbol icon (`24.0` pt optical size).
+    pub icon: material.icon.Icon
+    /// Optional Material 3 badge (`Dot`, `Count`, or `Label`).
+    pub badge: Option<material.BadgeKind> = .None
+    /// Enables pointer/keyboard interaction (`false` renders M3 disabled tokens and `ui.DISABLED`).
+    pub enabled: bool = true
+}
+
+/// One entry in a `navigation_drawer` / `modal_navigation_drawer`: a selectable destination,
+/// a `TitleSmall` section header, or a `1.0` pt horizontal divider.
+@derive(Eq, Hash, Show)
+pub enum NavDrawerItem {
+    Destination(NavDestination)
+    Section(str)
+    Divider
+}
+
+/// Item orientation inside `navigation_bar` and `press_navigation_bar`.
+@derive(Copy, Eq, Hash, Show)
+pub enum NavBarItemLayout {
+    /// Icon stacked above label (`56 × 32` pt `CornerFull` active indicator). Default for Compact.
+    Vertical
+    /// Icon beside label (`40.0` pt tall `CornerFull` active indicator with `16.0` pt padding). Medium M3E.
+    Horizontal
+}
+
+/// Configuration for `navigation_bar` and `press_navigation_bar` (non-`Copy`, passed by borrow).
+@derive(Eq)
+pub struct NavBarStyle {
+    /// Container height in logical points (`64.0` M3E default, or `80.0` tall; clamped `>= 56.0`).
+    pub height: f32 = NAV_BAR_HEIGHT
+    /// Vertical (`56 × 32` pill) or Horizontal (`40` pt tall pill) item arrangement.
+    pub item_layout: NavBarItemLayout = .Vertical
+    /// Drop shadow elevation (`Level2` two-layer shadows by default, or `Level0` flat).
+    pub elevation: material.surface.Elevation = .Level2
+    /// Draws a `1.0` pt `outline_variant` top hairline divider (ideal with `elevation: .Level0`).
+    pub top_divider: bool = false
+    /// Displays labels on inactive destinations (`true` default; `false` shows label only when active).
+    pub always_show_labels: bool = true
+    /// Optional `View.shared(tag)` identifier for active indicator pill glide.
+    /// Leave empty `""` (default) to disable `View.shared` and guarantee zero cross-instance collisions.
+    pub shared_tag: str = ""
+}
+
+/// Presentation mode for `navigation_rail` / `modal_navigation_rail`.
+@derive(Copy, Eq, Hash, Show)
+pub enum NavRailMode {
+    /// Collapsed vertical rail (`80` pt narrow or `96` pt default, `56 × 32` `CornerFull` indicator).
+    Collapsed
+    /// Expanded horizontal-item rail (`220..360` pt, `56` pt tall `CornerFull` pill items, `LabelLarge`).
+    Expanded
+    /// Modal overlay expanded rail (`surface_container`, `Level2` two-layer shadows, `16` pt end-edge
+    /// corners mirrored in RTL, `Scrim @ 0.32`, `Role.Dialog`, `Escape` + scrim dismiss).
+    ModalExpanded
+}
+
+/// Configuration for `navigation_rail`, `press_navigation_rail`, `modal_navigation_rail`,
+/// and `press_modal_navigation_rail` (non-`Copy`, passed by borrow).
+@derive(Eq)
+pub struct NavRailStyle {
+    pub mode: NavRailMode = .Collapsed
+    /// Optional explicit width (pt). `0.0` selects the mode default (`96` / `80` Collapsed, `220` Expanded).
+    pub width: f32 = 0.0
+    /// Uses `80.0` pt `NarrowContainerWidth` in `Collapsed` mode when `width == 0.0`.
+    pub narrow: bool = false
+    /// Draws a `1.0` pt `outline_variant` hairline divider along the logical end edge (standard modes).
+    pub end_divider: bool = false
+    /// Displays labels on inactive items in `Collapsed` mode (`true` default).
+    pub always_show_labels: bool = true
+    /// Top padding (pt) above header / destination list (`16.0` default; use `NAV_RAIL_TOP_SPACE` = `44.0` for Compose top space).
+    pub top_space: f32 = NAV_RAIL_DEFAULT_TOP_SPACE
+    /// Optional item row height override (`0.0` uses `56.0` pt default; positive values clamp `>= 48.0` Collapsed / `>= 40.0` Expanded).
+    pub item_height: f32 = 0.0
+    /// Optional vertical height (pt) reserved by custom `header` + `footer` + body gaps when
+    /// using `navigation_rail_scrollable_with` / `press_navigation_rail_scrollable_with`.
+    /// When `0.0` (default): reserves `(48.0 + NAV_RAIL_BODY_GAP) * 2.0` (`112.0` pt — standard
+    /// `48` pt header + `48` pt footer + body gaps) if `header` emits any nodes, or `0.0` pt if
+    /// `header` is empty. Callers with non-standard header/footer heights should pass exact
+    /// `chrome_height = header_h + footer_h + (body_children - 1) * NAV_RAIL_BODY_GAP`.
+    pub chrome_height: f32 = 0.0
+    /// Dismiss `ModalExpanded` rail when clicking the backdrop scrim (`true` default).
+    pub dismiss_on_scrim: bool = true
+    /// Dismiss `ModalExpanded` rail when pressing `Escape` (`true` default).
+    pub dismiss_on_escape: bool = true
+    /// Accessibility pane title announced for `ModalExpanded` dialog (`"Navigation rail"` default).
+    pub pane_title: str = "Navigation rail"
+    /// Optional `View.shared(tag)` identifier for active indicator pill glide.
+    /// Leave empty `""` (default) to disable `View.shared` and guarantee zero cross-instance collisions.
+    pub shared_tag: str = ""
+}
+
+/// Pure headless vertical scroll state for `navigation_rail_scrollable_with` and
+/// `press_navigation_rail_scrollable_with` (`4` bytes, `Copy`).
+@derive(Copy, Eq, Hash, Show)
+pub struct NavRailScrollState {
+    /// Current vertical scroll offset in logical points (`>= 0.0`).
+    pub scroll_y: f32 = 0.0
+}
+
+/// Scroll and focus-reveal events emitted by `navigation_rail_scrollable_with` and
+/// `press_navigation_rail_scrollable_with` (`32` bytes, `<= 64` bytes, `Copy`).
+@derive(Copy, Eq, Show)
+pub enum NavRailScrollEvent {
+    /// Pointer wheel scroll delta inside the rail destination list (`dy > 0` scrolls down).
+    Scroll { dy: f32, max_scroll: f32 }
+    /// Auto-scroll request emitted when keyboard focus (`Tab`/`Shift+Tab`) enters an item so
+    /// the complete row and its concentric inset focus ring stay 100% visible inside the clip.
+    Reveal { top: f32, bottom: f32, view_h: f32 }
+    /// Keyboard `Tab`/`Shift+Tab` traversal across disabled or offscreen destinations:
+    /// snaps `[top, bottom]` into `[scroll_y, scroll_y + view_h]` and focuses `target` via
+    /// `NavRailScrollState.apply_cmds`.
+    StepFocus { target: ui.Id, top: f32, bottom: f32, view_h: f32 }
+}
+
+/// Applies `ev` to `s` with zero heap allocations (`Scroll` clamps `scroll_y` into
+/// `[0.0, max_scroll]`; `Reveal` and `StepFocus` snap `scroll_y` so `[top, bottom]` fits
+/// completely inside `[scroll_y, scroll_y + view_h]`).
+@budget(max_heap_allocs: 0)
+pub fn NavRailScrollState.apply(mut s: NavRailScrollState, ev: NavRailScrollEvent) {
+    match ev {
+        .Scroll { dy, max_scroll } => {
+            let cap = clean_nonneg(max_scroll)
+            let delta = if std.f32.is_finite(dy) { dy } else { 0.0 }
+            s.scroll_y = std.num.clamp<f32>(clean_nonneg(s.scroll_y) + delta, 0.0, cap)
+        }
+        .Reveal { top, bottom, view_h } | .StepFocus { target: _, top, bottom, view_h } => {
+            let vh = clean_nonneg(view_h)
+            let t = clean_nonneg(top)
+            let b = std.num.max<f32>(clean_nonneg(bottom), t)
+            let cur = clean_nonneg(s.scroll_y)
+            if t < cur {
+                s.scroll_y = t
+            } else if vh > 0.0 && b > cur + vh {
+                s.scroll_y = std.num.max<f32>(b - vh, 0.0)
+            }
+        }
+    }
+}
+
+/// Applies `ev` to `s` via `NavRailScrollState.apply` and queues `cmds.focus(target)` when
+/// `ev` is `NavRailScrollEvent.StepFocus` so `Tab`/`Shift+Tab` traverses across disabled or
+/// offscreen rail destinations cleanly.
+pub fn NavRailScrollState.apply_cmds<Msg>(
+    mut s: NavRailScrollState,
+    ev: NavRailScrollEvent,
+    mut cmds: ui.Cmds<Msg>,
+) {
+    s.apply(ev)
+    if ev is .StepFocus { target, .. } {
+        cmds.focus(target)
+    }
+}
+
+/// Returns the natural vertical content height (pt) of `count` scrollable rail destinations
+/// of height `item_height` inside the zero-padding virtual list.
+@budget(max_heap_allocs: 0)
+pub fn rail_items_natural_height(count: u64, item_height: f32) -> f32 {
+    if count == 0u64 { return 0.0 }
+    let rh = clean_nonneg(item_height)
+    count.to_f32() * rh
+}
+
+/// Presentation variant for `navigation_drawer` / `modal_navigation_drawer`.
+@derive(Copy, Eq, Hash, Show)
+pub enum NavDrawerVariant {
+    /// Docked permanent drawer (`surface`, `Level0`, `240..360` pt, optional `1` pt end hairline divider).
+    Standard
+    /// Modal overlay drawer (`surface_container_low`, `Level1` two-layer shadows, `240..360` pt,
+    /// `16` pt end-edge corners mirrored in RTL, `Scrim @ 0.32`, `Role.Dialog`, `Escape` + scrim dismiss).
+    Modal
+}
+
+/// Configuration for `navigation_drawer`, `press_navigation_drawer`, `modal_navigation_drawer`,
+/// and `press_modal_navigation_drawer` (non-`Copy`, passed by borrow).
+@derive(Eq)
+pub struct NavDrawerStyle {
+    pub variant: NavDrawerVariant = .Standard
+    /// Preferred drawer width in logical points (clamped to `[240.0, 360.0]`, default `320.0`).
+    pub width: f32 = NAV_DRAWER_DEFAULT_WIDTH
+    /// Draws a `1.0` pt `outline_variant` hairline divider on the logical end edge (`Standard` variant).
+    pub end_divider: bool = true
+    /// Dismiss `Modal` drawer when clicking the backdrop scrim (`true` default).
+    pub dismiss_on_scrim: bool = true
+    /// Dismiss `Modal` drawer when pressing `Escape` (`true` default).
+    pub dismiss_on_escape: bool = true
+    /// Accessibility pane title announced for `Modal` dialog (`"Navigation drawer"` default).
+    pub pane_title: str = "Navigation drawer"
+    /// Optional `View.shared(tag)` identifier for active indicator pill glide.
+    /// Leave empty `""` (default) to disable `View.shared` and guarantee zero cross-instance collisions.
+    pub shared_tag: str = ""
+}
+
+// ---------------------------------------------------------------------------
+// 3. Resolved Token Descriptors & Pure Zero-Alloc Helpers
+// ---------------------------------------------------------------------------
+
+/// Resolved container, indicator, icon, label, divider, and elevation tokens for `NavigationBar`.
+@derive(Eq)
+pub struct ResolvedNavBar {
+    pub container_bg: ui.Color
+    pub active_indicator: ui.Color
+    pub active_icon: ui.Color
+    pub active_label: ui.Color
+    pub inactive_icon: ui.Color
+    pub inactive_label: ui.Color
+    pub disabled_content: ui.Color
+    pub disabled_indicator: ui.Color
+    pub divider: Option<ui.Color>
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+    pub height: f32
+}
+
+/// Resolved container, indicator, icon, label, scrim, divider, radii, and elevation tokens for `NavigationRail`.
+@derive(Eq)
+pub struct ResolvedNavRail {
+    pub container_bg: ui.Color
+    pub active_indicator: ui.Color
+    pub active_icon: ui.Color
+    pub active_label: ui.Color
+    pub inactive_icon: ui.Color
+    pub inactive_label: ui.Color
+    pub disabled_content: ui.Color
+    pub disabled_indicator: ui.Color
+    pub state_layer: ui.Color
+    pub scrim: ui.Color
+    pub divider: Option<ui.Color>
+    pub radii: ui.CornerRadii
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+    pub width: f32
+    pub item_height: f32
+}
+
+/// Resolved container, indicator, icon, label, headline, scrim, divider, radii, and elevation tokens for `NavigationDrawer`.
+@derive(Eq)
+pub struct ResolvedNavDrawer {
+    pub container_bg: ui.Color
+    pub active_indicator: ui.Color
+    pub active_icon: ui.Color
+    pub active_label: ui.Color
+    pub inactive_icon: ui.Color
+    pub inactive_label: ui.Color
+    pub headline_fg: ui.Color
+    pub disabled_content: ui.Color
+    pub disabled_indicator: ui.Color
+    pub scrim: ui.Color
+    pub divider: Option<ui.Color>
+    pub section_divider: ui.Color
+    pub radii: ui.CornerRadii
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+    pub width: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_pos_or(v: f32, fallback: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { fallback } else { ui.nonneg_f32(v) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+/// Returns the Material 3 modal scrim color (`scheme.scrim.with_alpha(0.32)`).
+@budget(max_heap_allocs: 0)
+pub fn scrim_color(scheme: material.color.ColorScheme) -> ui.Color {
+    scheme.scrim.with_alpha(SCRIM_ALPHA)
+}
+
+/// Returns logical end-edge corner radii for start-docked modal navigation panels
+/// (`CornerLargeEnd`): `(0, r, r, 0)` in LTR (physical right corners) and
+/// `(r, 0, 0, r)` in RTL (physical left corners).
+@budget(max_heap_allocs: 0)
+pub fn end_edge_radii(radius: f32, rtl: bool) -> ui.CornerRadii {
+    let r = clean_nonneg(radius)
+    if rtl {
+        ui.CornerRadii.new(r, 0.0, 0.0, r)
+    } else {
+        ui.CornerRadii.new(0.0, r, r, 0.0)
+    }
+}
+
+/// Sanitizes Navigation Bar height (defaults to `64.0` pt, clamped `>= 56.0` pt).
+@budget(max_heap_allocs: 0)
+pub fn nav_bar_height(requested: f32) -> f32 {
+    let raw = clean_pos_or(requested, NAV_BAR_HEIGHT)
+    std.num.max<f32>(raw, NAV_BAR_MIN_HEIGHT)
+}
+
+/// Computes the presented width (pt) of a Navigation Rail for `mode`, `requested_w`, `narrow`,
+/// and viewport width `vp_w`.
+@budget(max_heap_allocs: 0)
+pub fn nav_rail_width(mode: NavRailMode, requested_w: f32, narrow: bool, vp_w: f32) -> f32 {
+    match mode {
+        .Collapsed => {
+            if std.f32.is_finite(requested_w) && requested_w > 0.0 {
+                std.num.clamp<f32>(requested_w, NAV_RAIL_NARROW_WIDTH, NAV_RAIL_COLLAPSED_MAX_W)
+            } else if narrow {
+                NAV_RAIL_NARROW_WIDTH
+            } else {
+                NAV_RAIL_COLLAPSED_WIDTH
+            }
+        }
+        .Expanded => {
+            let raw = clean_pos_or(requested_w, NAV_RAIL_EXPANDED_MIN_WIDTH)
+            std.num.clamp<f32>(raw, NAV_RAIL_EXPANDED_MIN_WIDTH, NAV_RAIL_EXPANDED_MAX_WIDTH)
+        }
+        .ModalExpanded => {
+            let raw = clean_pos_or(requested_w, NAV_RAIL_EXPANDED_MIN_WIDTH)
+            let req = std.num.clamp<f32>(raw, NAV_RAIL_EXPANDED_MIN_WIDTH, NAV_RAIL_EXPANDED_MAX_WIDTH)
+            let vw = clean_nonneg(vp_w)
+            if !(vw > 0.0) { return req }
+            let preferred = std.num.min<f32>(
+                std.num.max<f32>(vw - PREFERRED_SCRIM_MARGIN, NAV_RAIL_EXPANDED_MIN_WIDTH),
+                req,
+            )
+            if vw > MIN_SCRIM_STRIP {
+                std.num.min<f32>(preferred, vw - MIN_SCRIM_STRIP)
+            } else {
+                std.num.min<f32>(preferred, vw)
+            }
+        }
+    }
+}
+
+/// Computes the presented width (pt) of a Navigation Drawer for `variant`, `requested_w`,
+/// and viewport width `vp_w` (clamped to `[240.0, 360.0]`, and capped on narrow viewports in
+/// `Modal` variant so a clickable `>= 48.0` pt scrim strip always remains).
+@budget(max_heap_allocs: 0)
+pub fn nav_drawer_width(variant: NavDrawerVariant, requested_w: f32, vp_w: f32) -> f32 {
+    let raw = clean_pos_or(requested_w, NAV_DRAWER_DEFAULT_WIDTH)
+    let req = std.num.clamp<f32>(raw, NAV_DRAWER_MIN_WIDTH, NAV_DRAWER_MAX_WIDTH)
+    match variant {
+        .Standard => req
+        .Modal => {
+            let vw = clean_nonneg(vp_w)
+            if !(vw > 0.0) { return req }
+            let preferred = std.num.min<f32>(
+                std.num.max<f32>(vw - PREFERRED_SCRIM_MARGIN, NAV_DRAWER_MIN_WIDTH),
+                req,
+            )
+            if vw > MIN_SCRIM_STRIP {
+                std.num.min<f32>(preferred, vw - MIN_SCRIM_STRIP)
+            } else {
+                std.num.min<f32>(preferred, vw)
+            }
+        }
+    }
+}
+
+/// Deterministic child key for `dest` at `index` (zero heap allocation for ids `<= 23` bytes
+/// or empty ids using the built-in `"nav_0".."nav_15"` fallback table).
+pub fn destination_key(dest: NavDestination, index: u64) -> str {
+    if !dest.id.is_empty() {
+        return dest.id.clone()
+    }
+    fallback_item_key(index)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fallback_item_key(index: u64) -> str {
+    match index {
+        0u64 => "nav_0"
+        1u64 => "nav_1"
+        2u64 => "nav_2"
+        3u64 => "nav_3"
+        4u64 => "nav_4"
+        5u64 => "nav_5"
+        6u64 => "nav_6"
+        7u64 => "nav_7"
+        8u64 => "nav_8"
+        9u64 => "nav_9"
+        10u64 => "nav_10"
+        11u64 => "nav_11"
+        12u64 => "nav_12"
+        13u64 => "nav_13"
+        14u64 => "nav_14"
+        15u64 => "nav_15"
+        _ => "nav_$index"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn nav_a11y_flags(active: bool, enabled: bool) -> u8 {
+    let dis: u8 = if !enabled { ui.DISABLED } else { 0u8 }
+    let sel: u8 = if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    dis | sel
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_dest_active(dest: NavDestination, selected_id: str) -> bool {
+    !selected_id.is_empty() && !dest.id.is_empty() && dest.id == selected_id
+}
+
+/// Resolves `spec` against `scheme` into exact `NavigationBarTokens.kt` tokens with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn NavBarStyle.resolve(
+    spec: NavBarStyle,
+    scheme: material.color.ColorScheme,
+) -> ResolvedNavBar {
+    let dark = scheme.is_dark()
+    let active_label = match spec.item_layout {
+        .Vertical => scheme.secondary
+        .Horizontal => scheme.on_secondary_container
+    }
+    ResolvedNavBar {
+        container_bg: scheme.surface_container
+        active_indicator: scheme.secondary_container
+        active_icon: scheme.on_secondary_container
+        active_label
+        inactive_icon: scheme.on_surface_variant
+        inactive_label: scheme.on_surface_variant
+        disabled_content: material.surface.disabled_content(scheme)
+        disabled_indicator: material.surface.disabled_container(scheme)
+        divider: if spec.top_divider { .Some(scheme.outline_variant) } else { .None }
+        elevation: spec.elevation
+        shadows: material.surface.Shadow.pair_for_level(spec.elevation, dark)
+        height: nav_bar_height(spec.height)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_rail_with_mode(
+    spec: NavRailStyle,
+    mode: NavRailMode,
+    scheme: material.color.ColorScheme,
+    vp_w: f32,
+    rtl: bool,
+) -> ResolvedNavRail {
+    let dark = scheme.is_dark()
+    let is_modal = mode is .ModalExpanded
+    let is_collapsed = mode is .Collapsed
+    let container_bg = if is_modal { scheme.surface_container } else { scheme.surface }
+    let elevation: material.surface.Elevation = if is_modal { .Level2 } else { .Level0 }
+    let active_label = if is_collapsed { scheme.secondary } else { scheme.on_secondary_container }
+    let item_height = if std.f32.is_finite(spec.item_height) && spec.item_height > 0.0 {
+        let floor: f32 = if is_collapsed { NAV_BAR_MIN_TOUCH_TARGET } else { 40.0 }
+        std.num.max<f32>(spec.item_height, floor)
+    } else if is_collapsed {
+        NAV_RAIL_VERTICAL_ITEM_MIN_H
+    } else {
+        NAV_RAIL_HORIZONTAL_ITEM_H
+    }
+    ResolvedNavRail {
+        container_bg
+        active_indicator: scheme.secondary_container
+        active_icon: scheme.on_secondary_container
+        active_label
+        inactive_icon: scheme.on_surface_variant
+        inactive_label: scheme.on_surface_variant
+        disabled_content: material.surface.disabled_content(scheme)
+        disabled_indicator: material.surface.disabled_container(scheme)
+        state_layer: scheme.on_secondary_container
+        scrim: if is_modal { scrim_color(scheme) } else { ui.Color.clear() }
+        divider: if !is_modal && spec.end_divider { .Some(scheme.outline_variant) } else { .None }
+        radii: if is_modal { end_edge_radii(NAV_RAIL_MODAL_CORNER_RADIUS, rtl) } else { ui.CornerRadii.zero() }
+        elevation
+        shadows: material.surface.Shadow.pair_for_level(elevation, dark)
+        width: nav_rail_width(mode, spec.width, spec.narrow, vp_w)
+        item_height
+    }
+}
+
+/// Resolves `spec` against `scheme`, viewport width `vp_w`, and `rtl` into exact
+/// `NavigationRail*Tokens.kt` / `WideNavigationRail.kt` tokens with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn NavRailStyle.resolve(
+    spec: NavRailStyle,
+    scheme: material.color.ColorScheme,
+    vp_w: f32,
+    rtl: bool,
+) -> ResolvedNavRail {
+    resolve_rail_with_mode(spec, spec.mode, scheme, vp_w, rtl)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_drawer_with_variant(
+    spec: NavDrawerStyle,
+    variant: NavDrawerVariant,
+    scheme: material.color.ColorScheme,
+    vp_w: f32,
+    rtl: bool,
+) -> ResolvedNavDrawer {
+    let dark = scheme.is_dark()
+    let is_modal = variant is .Modal
+    let container_bg = if is_modal { scheme.surface_container_low } else { scheme.surface }
+    let elevation: material.surface.Elevation = if is_modal { .Level1 } else { .Level0 }
+    ResolvedNavDrawer {
+        container_bg
+        active_indicator: scheme.secondary_container
+        active_icon: scheme.on_secondary_container
+        active_label: scheme.on_secondary_container
+        inactive_icon: scheme.on_surface_variant
+        inactive_label: scheme.on_surface_variant
+        headline_fg: scheme.on_surface_variant
+        disabled_content: material.surface.disabled_content(scheme)
+        disabled_indicator: material.surface.disabled_container(scheme)
+        scrim: if is_modal { scrim_color(scheme) } else { ui.Color.clear() }
+        divider: if !is_modal && spec.end_divider { .Some(scheme.outline_variant) } else { .None }
+        section_divider: scheme.outline_variant
+        radii: if is_modal { end_edge_radii(NAV_DRAWER_MODAL_CORNER_RADIUS, rtl) } else { ui.CornerRadii.zero() }
+        elevation
+        shadows: material.surface.Shadow.pair_for_level(elevation, dark)
+        width: nav_drawer_width(variant, spec.width, vp_w)
+    }
+}
+
+/// Resolves `spec` against `scheme`, viewport width `vp_w`, and `rtl` into exact
+/// `NavigationDrawerTokens.kt` tokens with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn NavDrawerStyle.resolve(
+    spec: NavDrawerStyle,
+    scheme: material.color.ColorScheme,
+    vp_w: f32,
+    rtl: bool,
+) -> ResolvedNavDrawer {
+    resolve_drawer_with_variant(spec, spec.variant, scheme, vp_w, rtl)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Shared Focus Anchor, Indicator, Badge & State-Layer Helpers
+// ---------------------------------------------------------------------------
+
+/// Emits a decorative `4.0` pt concentric inset `focus_for: owner` anchor so `pkg/ui`'s
+/// `+3.5` pt outset keyboard focus ring remains strictly inside the item's own bounds and
+/// never clips at viewport/scroll edges or gets occluded by adjacent rows.
+priv fn emit_inset_focus_anchor<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    owner: ui.Id,
+    capsule: bool,
+    outer_radius: f32,
+) {
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets.all(FOCUS_INSET)
+        transition: .Inherit
+    })
+    let anchor_st = if capsule {
+        v.style(ui.Style {
+            bg: .None
+            corners: .Capsule
+            transition: .Inherit
+            focus_for: owner
+        })
+    } else {
+        let inset_r = std.num.max<f32>(outer_radius - FOCUS_INSET, 0.0)
+        v.style(ui.Style {
+            bg: .None
+            corners: if inset_r > 0.0 { .Rounded } else { .Sharp }
+            radius: inset_r
+            transition: .Inherit
+            focus_for: owner
+        })
+    }
+    v.stack("focus_wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.rect("focus_anchor", ui.Box { w: .Fill, h: .Fill, style: anchor_st })
+        v.decorative()
+    }
+}
+
+/// Builds the active indicator `ui.StyleId` (`CornerFull` capsule, `transition: FastSpatial`
+/// only when `shared_tag` is non-empty, `.Inherit` otherwise).
+priv fn make_indicator_style<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    fill: ui.Color,
+    shared_tag: str,
+    mo: material.motion.MotionScheme,
+) -> ui.StyleId {
+    let tr: ui.Transition = if !shared_tag.is_empty() {
+        mo.transition(.FastSpatial)
+    } else {
+        .Inherit
+    }
+    v.style(ui.Style {
+        bg: .Some(fill)
+        corners: .Capsule
+        transition: tr
+    })
+}
+
+/// Emits the active indicator pill and conditionally attaches `v.shared(shared_tag)` ONLY
+/// when `shared_tag` is non-empty (isolating multiple nav components on the same screen).
+priv fn emit_indicator_pill<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    w: ui.Sizing,
+    h: ui.Sizing,
+    st: ui.StyleId,
+    shared_tag: str,
+) {
+    v.rect("indicator", ui.Box { w, h, style: st })
+    v.decorative()
+    if !shared_tag.is_empty() {
+        v.shared(shared_tag)
+    }
+}
+
+/// Builds a fringe-free transparent resting state-layer style (`sl.with_alpha(0.0)` resting
+/// fill, `HOVER_ALPHA` hover, `FOCUS_ALPHA` / `PRESSED_ALPHA` pressed, suppressed cleanly to
+/// resting transparent while a `Press` ripple is active).
+priv fn make_state_layer_style<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    sl: ui.Color,
+    enabled: bool,
+    ripple_active: bool,
+    capsule: bool,
+    radius: f32,
+) -> ui.StyleId {
+    let rest = sl.with_alpha(0.0)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if !enabled {
+        (.None, .None)
+    } else if ripple_active {
+        (.Some(rest), .Some(rest))
+    } else {
+        (
+            .Some(sl.with_alpha(material.surface.HOVER_ALPHA)),
+            .Some(sl.with_alpha(material.surface.FOCUS_ALPHA)),
+        )
+    }
+    v.style(ui.Style {
+        bg: .Some(rest)
+        hover_bg
+        pressed_bg
+        corners: if capsule { .Capsule } else { .Rounded }
+        radius: if capsule { 0.0 } else { radius }
+        clip_children: true
+        inherit_hover: true
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn own_icon(ic: material.icon.Icon) -> material.icon.Icon from {} {
+    ic
+}
+
+priv fn draw_badged_icon<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    icon: material.icon.Icon,
+    icon_fg: ui.Color,
+    badge_opt: Option<material.BadgeKind>,
+) needs { material.Theme } {
+    match badge_opt {
+        .Some(_) => {
+            material.badged_box(
+                mut v, "badged", badge_opt,
+                material.BadgeStyle { decorative: true },
+            ) { mut sv =>
+                material.icon.draw(mut sv, "ic", own_icon(icon), NAV_BAR_ICON_SIZE, icon_fg)
+            }
+        }
+        .None => {
+            material.icon.draw(mut v, "ic", icon, NAV_BAR_ICON_SIZE, icon_fg)
+        }
+    }
+}
+
+priv fn has_large_badge(badge_opt: Option<material.BadgeKind>) -> bool {
+    match badge_opt {
+        .Some(.Count(_)) | .Some(.Label(_)) => true
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Navigation Bar (`navigation_bar` & `press_navigation_bar`)
+// ---------------------------------------------------------------------------
+
+priv fn emit_nav_bar_item_body<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    dest: NavDestination,
+    active: bool,
+    style: NavBarStyle,
+    rb: ResolvedNavBar,
+    ty: material.typography.Typography,
+    mo: material.motion.MotionScheme,
+    item_id: ui.Id,
+    press: material.surface.Press,
+    ripple: material.surface.RippleState,
+    use_press: bool,
+) needs { material.Theme } {
+    let ind_fill = if dest.enabled { rb.active_indicator } else { rb.disabled_indicator }
+    let icon_fg = if !dest.enabled {
+        rb.disabled_content
+    } else if active {
+        rb.active_icon
+    } else {
+        rb.inactive_icon
+    }
+    let label_fg = if !dest.enabled {
+        rb.disabled_content
+    } else if active {
+        rb.active_label
+    } else {
+        rb.inactive_label
+    }
+    let sl = if active { rb.active_icon } else { rb.inactive_icon }
+    let show_label = style.always_show_labels || active
+    let ind_st = make_indicator_style(mut v, ind_fill, style.shared_tag, mo)
+
+    match style.item_layout {
+        .Vertical => {
+            let state_st = make_state_layer_style(
+                mut v, sl, dest.enabled, ripple.active, false, NAV_BAR_VERTICAL_RADIUS,
+            )
+            // Layer 1: Active 56 x 32 CornerFull indicator pill aligned with icon slot.
+            if active {
+                v.col("ind_col", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    gap: if show_label { NAV_BAR_ICON_LABEL_SPACE } else { 0.0 }
+                    align: .Center
+                    justify: .Center
+                }) { mut v =>
+                    v.decorative()
+                    emit_indicator_pill(
+                        mut v,
+                        .Fixed { pt: NAV_BAR_VERTICAL_INDICATOR_W },
+                        .Fixed { pt: NAV_BAR_VERTICAL_INDICATOR_H },
+                        ind_st,
+                        style.shared_tag,
+                    )
+                    if show_label {
+                        v.spacer("ind_lbl_sp", .Fixed { pt: 0.0 }, .Fixed { pt: NAV_BAR_LABEL_PLACEHOLDER_H })
+                    }
+                }
+            }
+            // Layer 2: Fringe-free state layer + clipped circular press ripple.
+            v.stack("state", ui.Box { w: .Fill, h: .Fill, style: state_st }) { mut v =>
+                v.decorative()
+                if use_press && dest.enabled {
+                    material.surface.paint_ripple(mut v, item_id, press, ripple, sl)
+                }
+            }
+            // Layer 3: Icon (with optional badged_box) + LabelMedium label.
+            let label_style = if active { ty.emphasized(.LabelMedium) } else { ty.get(.LabelMedium) }
+            let lbl_st = v.style(label_style.apply_aligned(ui.Style {
+                color: .Some(label_fg)
+                transition: .Inherit
+            }, .Center))
+            v.col("content", ui.Box {
+                w: .Fill
+                h: .Fill
+                gap: if show_label { NAV_BAR_ICON_LABEL_SPACE } else { 0.0 }
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                v.decorative()
+                v.row("icon_slot", ui.Box {
+                    w: .Fixed { pt: NAV_BAR_VERTICAL_INDICATOR_W }
+                    h: .Fixed { pt: NAV_BAR_VERTICAL_INDICATOR_H }
+                    align: .Center
+                    justify: .Center
+                }) { mut v =>
+                    v.decorative()
+                    draw_badged_icon(mut v, dest.icon, icon_fg, dest.badge)
+                }
+                if show_label {
+                    v.text_box("label", dest.label, .Fill, .Hug, lbl_st)
+                    v.decorative()
+                }
+            }
+            // Layer 4: Concentric inset keyboard focus anchor (zero bottom-edge clipping / sibling occlusion).
+            if dest.enabled {
+                emit_inset_focus_anchor(mut v, item_id, false, NAV_BAR_VERTICAL_RADIUS)
+            }
+        }
+        .Horizontal => {
+            let state_st = make_state_layer_style(
+                mut v, sl, dest.enabled, ripple.active, true, 0.0,
+            )
+            // Layer 1: Active 40 pt tall CornerFull indicator pill centered vertically.
+            if active {
+                v.col("ind_col", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: .Center
+                }) { mut v =>
+                    v.decorative()
+                    emit_indicator_pill(
+                        mut v,
+                        .Fill,
+                        .Fixed { pt: NAV_BAR_HORIZONTAL_INDICATOR_H },
+                        ind_st,
+                        style.shared_tag,
+                    )
+                }
+            }
+            // Layer 2: Fringe-free state layer + clipped circular press ripple.
+            v.col("state_wrap", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                v.decorative()
+                v.stack("state", ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: NAV_BAR_HORIZONTAL_INDICATOR_H }
+                    style: state_st
+                }) { mut v =>
+                    v.decorative()
+                    if use_press && dest.enabled {
+                        material.surface.paint_ripple(mut v, item_id, press, ripple, sl)
+                    }
+                }
+            }
+            // Layer 3: Horizontal icon (with optional badged_box) + LabelMedium label.
+            let label_style = if active { ty.emphasized(.LabelMedium) } else { ty.get(.LabelMedium) }
+            let lbl_st = v.style(label_style.apply_aligned(ui.Style {
+                color: .Some(label_fg)
+                transition: .Inherit
+            }, .Center))
+            let icon_gap = if has_large_badge(dest.badge) {
+                NAV_BAR_HORIZ_BADGE_GAP
+            } else {
+                NAV_BAR_ICON_LABEL_SPACE
+            }
+            v.row("content", ui.Box {
+                w: .Fill
+                h: .Fill
+                pad: ui.Insets.xy(NAV_BAR_HORIZONTAL_INDICATOR_PAD_X, 0.0)
+                gap: if show_label { icon_gap } else { 0.0 }
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                v.decorative()
+                draw_badged_icon(mut v, dest.icon, icon_fg, dest.badge)
+                if show_label {
+                    v.text("label", dest.label, lbl_st)
+                    v.decorative()
+                }
+            }
+            // Layer 4: Concentric inset capsule keyboard focus anchor.
+            if dest.enabled {
+                emit_inset_focus_anchor(mut v, item_id, true, 0.0)
+            }
+        }
+    }
+}
+
+priv fn open_nav_bar_shell<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    rb: ResolvedNavBar,
+    body: (mut ui.View<Msg>) -> (),
+) {
+    let has_shadow = rb.shadows.ambient.alpha > 0.0
+    let bar_pad = ui.Insets.xy(NAV_BAR_ITEM_PAD_X, NAV_BAR_ITEM_PAD_Y)
+
+    if has_shadow {
+        let amb_st = v.style(rb.shadows.ambient.apply(ui.Style {
+            bg: .None
+            corners: .Sharp
+            pad: ui.Insets.zero()
+            clip_children: false
+            transition: .Inherit
+        }))
+        let face_st = v.style(rb.shadows.key.apply(ui.Style {
+            bg: .Some(rb.container_bg)
+            corners: .Sharp
+            pad: ui.Insets.zero()
+            clip_children: false
+            transition: .Inherit
+        }))
+        let og: ui.Group = v.open_stack(key, ui.Box {
+            w: .Fill
+            h: .Fixed { pt: rb.height }
+            style: amb_st
+        })
+        defer v.end(move og)
+        let fg: ui.Group = v.open_col("face", ui.Box {
+            w: .Fill
+            h: .Fill
+            style: face_st
+        })
+        defer v.end(move fg)
+        if rb.divider is .Some(div_col) {
+            let div_st = v.style(ui.Style { bg: .Some(div_col), transition: .Inherit })
+            v.rect("divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
+            v.decorative()
+        }
+        let rg: ui.Group = v.open_row("items", ui.Box {
+            w: .Fill
+            h: .Fill
+            pad: bar_pad
+            gap: 0.0
+            align: .Center
+        })
+        defer v.end(move rg)
+        body(mut v)
+        return
+    }
+
+    let bar_st = v.style(ui.Style {
+        bg: .Some(rb.container_bg)
+        corners: .Sharp
+        pad: ui.Insets.zero()
+        clip_children: false
+        transition: .Inherit
+    })
+    let cg: ui.Group = v.open_col(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: rb.height }
+        style: bar_st
+    })
+    defer v.end(move cg)
+    if rb.divider is .Some(div_col) {
+        let div_st = v.style(ui.Style { bg: .Some(div_col), transition: .Inherit })
+        v.rect("divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
+        v.decorative()
+    }
+    let rg: ui.Group = v.open_row("items", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: bar_pad
+        gap: 0.0
+        align: .Center
+    })
+    defer v.end(move rg)
+    body(mut v)
+}
+
+/// Emits a stateless Material 3 Expressive Navigation Bar (`NavigationBarTokens.kt`):
+/// `surface_container`, `Level2` two-layer shadows (or `Level0` with optional hairline
+/// top divider), `64.0` pt default or `80.0` pt tall height, `CornerFull` `secondary_container`
+/// active indicator (`56 × 32` vertical or `40` pt tall horizontal), `on_secondary_container`
+/// active icon, `secondary` active `LabelMedium` (`on_secondary_container` in horizontal pill),
+/// `on_surface_variant` inactive tokens, `material.badged_box` support, `>= 48 × 48` pt targets,
+/// `5.0` pt vertical inset + `4.0` pt concentric inset focus anchors, and optional isolated
+/// `View.shared(style.shared_tag)` indicator glide.
+pub fn navigation_bar<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavBarStyle,
+    on_select: (u64) -> Msg,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rb = style.resolve(scheme)
+
+    open_nav_bar_shell(mut v, key, rb) { mut v =>
+        for i in 0u64..destinations.len {
+            let dest = destinations[i]
+            let dk = if !dest.id.is_empty() { dest.id } else { fallback_item_key(i) }
+            let item_id = v.scope_id().child(dk)
+            let active = is_dest_active(dest, selected_id)
+            let flags = nav_a11y_flags(active, dest.enabled)
+            let wrap_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+            {
+                let g: ui.Group = v.open_stack(dk, ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    min_w: NAV_BAR_MIN_TOUCH_TARGET
+                    min_h: NAV_BAR_MIN_TOUCH_TARGET
+                    style: wrap_st
+                })
+                defer v.end(move g)
+                emit_nav_bar_item_body(
+                    mut v, dest, active, style, rb, ty, mo, item_id,
+                    material.surface.Press {}, material.surface.RippleState {}, false,
+                )
+            }
+            v.on_click(on_select(i))
+            v.describe_label(dest.label)
+            v.describe(flags, "")
+        }
+    }
+}
+
+/// Emits a `Press`-integrated Material 3 Expressive Navigation Bar with fringe-free
+/// `sl.with_alpha(0.0)` resting fills, single-state-layer clipped circular press ripples,
+/// and automatic press release via `material.surface.Press.route`.
+pub fn press_navigation_bar<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavBarStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rb = style.resolve(scheme)
+
+    open_nav_bar_shell(mut v, key, rb) { mut v =>
+        for i in 0u64..destinations.len {
+            let dest = destinations[i]
+            let dk = if !dest.id.is_empty() { dest.id } else { fallback_item_key(i) }
+            let item_id = v.scope_id().child(dk)
+            let active = is_dest_active(dest, selected_id)
+            let flags = nav_a11y_flags(active, dest.enabled)
+            let eff_press = if dest.enabled { press } else { material.surface.Press { seq: press.seq } }
+            let ripple = material.surface.sample_ripple(mut v, dk, eff_press)
+            let wrap_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+            let act: A = on_select(i)
+            {
+                let g: ui.Group = v.open_stack(dk, ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    min_w: NAV_BAR_MIN_TOUCH_TARGET
+                    min_h: NAV_BAR_MIN_TOUCH_TARGET
+                    style: wrap_st
+                })
+                defer v.end(move g)
+                emit_nav_bar_item_body(
+                    mut v, dest, active, style, rb, ty, mo, item_id,
+                    press, ripple, true,
+                )
+            }
+            if dest.enabled {
+                v.on_click(on_action(.Activate(act.clone())))
+                v.describe_label(dest.label)
+                v.describe(flags, "")
+                material.surface.attach_press(mut v, item_id, on_action, move act)
+            } else {
+                v.on_click(on_action(.Activate(move act)))
+                v.describe_label(dest.label)
+                v.describe(flags, "")
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Navigation Rail (Collapsed, Expanded & Modal Expanded)
+// ---------------------------------------------------------------------------
+
+priv fn emit_rail_item_body<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    dest: NavDestination,
+    active: bool,
+    mode: NavRailMode,
+    always_show_labels: bool,
+    shared_tag: str,
+    rr: ResolvedNavRail,
+    ty: material.typography.Typography,
+    mo: material.motion.MotionScheme,
+    item_id: ui.Id,
+    press: material.surface.Press,
+    ripple: material.surface.RippleState,
+    use_press: bool,
+) needs { material.Theme } {
+    let ind_fill = if dest.enabled { rr.active_indicator } else { rr.disabled_indicator }
+    let icon_fg = if !dest.enabled {
+        rr.disabled_content
+    } else if active {
+        rr.active_icon
+    } else {
+        rr.inactive_icon
+    }
+    let label_fg = if !dest.enabled {
+        rr.disabled_content
+    } else if active {
+        rr.active_label
+    } else {
+        rr.inactive_label
+    }
+    let sl = rr.state_layer
+    let ind_st = make_indicator_style(mut v, ind_fill, shared_tag, mo)
+
+    match mode {
+        .Collapsed => {
+            let show_label = always_show_labels || active
+            let state_st = make_state_layer_style(
+                mut v, sl, dest.enabled, ripple.active, false, NAV_RAIL_COLLAPSED_RADIUS,
+            )
+            // Layer 1: Active 56 x 32 CornerFull indicator pill.
+            if active {
+                v.col("ind_col", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    gap: if show_label { NAV_BAR_ICON_LABEL_SPACE } else { 0.0 }
+                    align: .Center
+                    justify: .Center
+                }) { mut v =>
+                    v.decorative()
+                    emit_indicator_pill(
+                        mut v,
+                        .Fixed { pt: NAV_RAIL_VERTICAL_INDICATOR_W },
+                        .Fixed { pt: NAV_RAIL_VERTICAL_INDICATOR_H },
+                        ind_st,
+                        shared_tag,
+                    )
+                    if show_label {
+                        v.spacer("ind_lbl_sp", .Fixed { pt: 0.0 }, .Fixed { pt: NAV_BAR_LABEL_PLACEHOLDER_H })
+                    }
+                }
+            }
+            // Layer 2: Fringe-free state layer + clipped circular press ripple.
+            v.stack("state", ui.Box { w: .Fill, h: .Fill, style: state_st }) { mut v =>
+                v.decorative()
+                if use_press && dest.enabled {
+                    material.surface.paint_ripple(mut v, item_id, press, ripple, sl)
+                }
+            }
+            // Layer 3: Icon (with optional badged_box) + LabelMedium label.
+            let label_style = if active { ty.emphasized(.LabelMedium) } else { ty.get(.LabelMedium) }
+            let lbl_st = v.style(label_style.apply_aligned(ui.Style {
+                color: .Some(label_fg)
+                transition: .Inherit
+            }, .Center))
+            v.col("content", ui.Box {
+                w: .Fill
+                h: .Fill
+                gap: if show_label { NAV_BAR_ICON_LABEL_SPACE } else { 0.0 }
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                v.decorative()
+                v.row("icon_slot", ui.Box {
+                    w: .Fixed { pt: NAV_RAIL_VERTICAL_INDICATOR_W }
+                    h: .Fixed { pt: NAV_RAIL_VERTICAL_INDICATOR_H }
+                    align: .Center
+                    justify: .Center
+                }) { mut v =>
+                    v.decorative()
+                    draw_badged_icon(mut v, dest.icon, icon_fg, dest.badge)
+                }
+                if show_label {
+                    v.text_box("label", dest.label, .Fill, .Hug, lbl_st)
+                    v.decorative()
+                }
+            }
+            // Layer 4: Concentric inset keyboard focus anchor.
+            if dest.enabled {
+                emit_inset_focus_anchor(mut v, item_id, false, NAV_RAIL_COLLAPSED_RADIUS)
+            }
+        }
+        .Expanded | .ModalExpanded => {
+            let state_st = make_state_layer_style(
+                mut v, sl, dest.enabled, ripple.active, true, 0.0,
+            )
+            // Layer 1: Active 56 pt CornerFull indicator pill.
+            if active {
+                emit_indicator_pill(mut v, .Fill, .Fill, ind_st, shared_tag)
+            }
+            // Layer 2: Fringe-free state layer + clipped circular press ripple.
+            v.stack("state", ui.Box { w: .Fill, h: .Fill, style: state_st }) { mut v =>
+                v.decorative()
+                if use_press && dest.enabled {
+                    material.surface.paint_ripple(mut v, item_id, press, ripple, sl)
+                }
+            }
+            // Layer 3: Leading icon + LabelLarge text + optional trailing badge.
+            let align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+            let label_style = if active { ty.emphasized(.LabelLarge) } else { ty.get(.LabelLarge) }
+            let lbl_st = v.style(label_style.apply_aligned(ui.Style {
+                color: .Some(label_fg)
+                transition: .Inherit
+            }, align))
+            v.row("content", ui.Box {
+                w: .Fill
+                h: .Fill
+                pad: ui.Insets.xy(NAV_RAIL_HORIZONTAL_PAD_X, 0.0)
+                gap: NAV_RAIL_HORIZONTAL_ICON_LABEL_SPACE
+                align: .Center
+            }) { mut v =>
+                v.decorative()
+                material.icon.draw(mut v, "ic", dest.icon, NAV_RAIL_ICON_SIZE, icon_fg)
+                v.text_box("label", dest.label, .Fill, .Hug, lbl_st)
+                v.decorative()
+                if dest.badge is .Some(kind) {
+                    material.badge(mut v, "badge", kind, material.BadgeStyle { decorative: true })
+                }
+            }
+            // Layer 4: Concentric inset capsule keyboard focus anchor.
+            if dest.enabled {
+                emit_inset_focus_anchor(mut v, item_id, true, 0.0)
+            }
+        }
+    }
+}
+
+priv fn emit_rail_items_stateless<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    destinations: [NavDestination],
+    selected_id: str,
+    mode: NavRailMode,
+    always_show_labels: bool,
+    shared_tag: str,
+    rr: ResolvedNavRail,
+    ty: material.typography.Typography,
+    mo: material.motion.MotionScheme,
+    on_select: (u64) -> Msg,
+) needs { material.Theme } {
+    let is_collapsed = mode is .Collapsed
+    let sg: ui.Group = v.open_scroll("items", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: ui.Insets.all(NAV_RAIL_SCROLL_PAD)
+        gap: NAV_RAIL_ITEM_GAP
+        align: if is_collapsed { .Center } else { .Start }
+    })
+    defer v.end(move sg)
+
+    for i in 0u64..destinations.len {
+        let dest = destinations[i]
+        let dk = if !dest.id.is_empty() { dest.id } else { fallback_item_key(i) }
+        let item_id = v.scope_id().child(dk)
+        let active = is_dest_active(dest, selected_id)
+        let flags = nav_a11y_flags(active, dest.enabled)
+        let wrap_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+        {
+            let g: ui.Group = v.open_stack(dk, ui.Box {
+                w: .Fill
+                h: .Fixed { pt: rr.item_height }
+                style: wrap_st
+            })
+            defer v.end(move g)
+            emit_rail_item_body(
+                mut v, dest, active, mode, always_show_labels, shared_tag, rr, ty, mo, item_id,
+                material.surface.Press {}, material.surface.RippleState {}, false,
+            )
+        }
+        v.on_click(on_select(i))
+        v.describe_label(dest.label)
+        v.describe(flags, "")
+    }
+}
+
+priv fn emit_rail_items_press<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    destinations: [NavDestination],
+    selected_id: str,
+    mode: NavRailMode,
+    always_show_labels: bool,
+    shared_tag: str,
+    rr: ResolvedNavRail,
+    ty: material.typography.Typography,
+    mo: material.motion.MotionScheme,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+) needs { material.Theme } {
+    let is_collapsed = mode is .Collapsed
+    let sg: ui.Group = v.open_scroll("items", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: ui.Insets.all(NAV_RAIL_SCROLL_PAD)
+        gap: NAV_RAIL_ITEM_GAP
+        align: if is_collapsed { .Center } else { .Start }
+    })
+    defer v.end(move sg)
+
+    for i in 0u64..destinations.len {
+        let dest = destinations[i]
+        let dk = if !dest.id.is_empty() { dest.id } else { fallback_item_key(i) }
+        let item_id = v.scope_id().child(dk)
+        let active = is_dest_active(dest, selected_id)
+        let flags = nav_a11y_flags(active, dest.enabled)
+        let eff_press = if dest.enabled { press } else { material.surface.Press { seq: press.seq } }
+        let ripple = material.surface.sample_ripple(mut v, dk, eff_press)
+        let wrap_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+        let act: A = on_select(i)
+        {
+            let g: ui.Group = v.open_stack(dk, ui.Box {
+                w: .Fill
+                h: .Fixed { pt: rr.item_height }
+                style: wrap_st
+            })
+            defer v.end(move g)
+            emit_rail_item_body(
+                mut v, dest, active, mode, always_show_labels, shared_tag, rr, ty, mo, item_id,
+                press, ripple, true,
+            )
+        }
+        v.on_click(on_action(.Activate(act.clone())))
+        v.describe_label(dest.label)
+        v.describe(flags, "")
+        if dest.enabled {
+            material.surface.attach_press(mut v, item_id, on_action, move act)
+        }
+    }
+}
+
+priv fn rail_body_box(mode: NavRailMode, top_space: f32) -> ui.Box {
+    let is_collapsed = mode is .Collapsed
+    let pad_x = if is_collapsed { NAV_RAIL_COLLAPSED_PAD_X } else { NAV_RAIL_EXPANDED_PAD_X }
+    let pad_top = clean_nonneg(top_space)
+    let outer_pad = ui.Insets {
+        left: pad_x
+        top: pad_top
+        right: pad_x
+        bottom: NAV_RAIL_DEFAULT_TOP_SPACE
+        specified: true
+    }
+    ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: outer_pad
+        gap: NAV_RAIL_SLOT_GAP
+        align: if is_collapsed { .Center } else { .Start }
+    }
+}
+
+priv fn emit_end_divider<Msg: std.Storable>(mut v: ui.View<Msg>, divider: Option<ui.Color>) {
+    if divider is .Some(div_col) {
+        let div_st = v.style(ui.Style { bg: .Some(div_col), corners: .Sharp, transition: .Inherit })
+        v.rect("divider", ui.Box { w: .Fixed { pt: NAV_DRAWER_DIVIDER_W }, h: .Fill, style: div_st })
+        v.decorative()
+    }
+}
+
+/// Emits a stateless Material 3 Expressive Navigation Rail (`Collapsed` or `Expanded`) with
+/// composable `header` and `footer` slots, a scrollable destination list (`4.0` pt inner pad
+/// + `4.0` pt concentric inset focus anchors), and isolated `View.shared(style.shared_tag)`.
+pub fn navigation_rail_with<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavRailStyle,
+    on_select: (u64) -> Msg,
+    header: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let eff_mode: NavRailMode = if style.mode is .ModalExpanded { .Expanded } else { style.mode }
+    let rr = resolve_rail_with_mode(style, eff_mode, scheme, v.vp().w, rtl)
+
+    let row_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let panel_st = v.style(ui.Style {
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rr.container_bg)
+        corners: .Sharp
+        radius: 0.0
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let rg: ui.Group = v.open_row(key, ui.Box { w: .Fixed { pt: rr.width }, h: .Fill, style: row_st })
+    defer v.end(move rg)
+
+    if rtl { emit_end_divider(mut v, rr.divider) }
+    {
+        let pg: ui.Group = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, style: panel_st })
+        defer v.end(move pg)
+        let col: ui.Group = v.open_col("body", rail_body_box(eff_mode, style.top_space))
+        defer v.end(move col)
+        header(mut v)
+        emit_rail_items_stateless(
+            mut v, destinations, selected_id, eff_mode, style.always_show_labels,
+            style.shared_tag, rr, ty, mo, on_select,
+        )
+        footer(mut v)
+    }
+    if !rtl { emit_end_divider(mut v, rr.divider) }
+}
+
+/// Emits a stateless Material 3 Expressive Navigation Rail (`Collapsed` or `Expanded`) without
+/// custom header or footer slots.
+pub fn navigation_rail<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavRailStyle,
+    on_select: (u64) -> Msg,
+) needs { material.Theme } {
+    navigation_rail_with(
+        mut v, key, destinations, selected_id, style, on_select,
+        { mut _v => }, { mut _v => },
+    )
+}
+
+/// Emits a `Press`-integrated Material 3 Expressive Navigation Rail (`Collapsed` or `Expanded`)
+/// with composable `header` and `footer` slots, fringe-free `sl.with_alpha(0.0)` resting fills,
+/// single-state-layer clipped circular ripples, and `Press.route` auto-release.
+pub fn press_navigation_rail_with<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavRailStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+    header: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let eff_mode: NavRailMode = if style.mode is .ModalExpanded { .Expanded } else { style.mode }
+    let rr = resolve_rail_with_mode(style, eff_mode, scheme, v.vp().w, rtl)
+
+    let row_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let panel_st = v.style(ui.Style {
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rr.container_bg)
+        corners: .Sharp
+        radius: 0.0
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let rg: ui.Group = v.open_row(key, ui.Box { w: .Fixed { pt: rr.width }, h: .Fill, style: row_st })
+    defer v.end(move rg)
+
+    if rtl { emit_end_divider(mut v, rr.divider) }
+    {
+        let pg: ui.Group = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, style: panel_st })
+        defer v.end(move pg)
+        let col: ui.Group = v.open_col("body", rail_body_box(eff_mode, style.top_space))
+        defer v.end(move col)
+        header(mut v)
+        emit_rail_items_press(
+            mut v, destinations, selected_id, eff_mode, style.always_show_labels,
+            style.shared_tag, rr, ty, mo, press, on_action, on_select,
+        )
+        footer(mut v)
+    }
+    if !rtl { emit_end_divider(mut v, rr.divider) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn estimate_rail_avail_h(
+    vp_h: f32,
+    top_space: f32,
+    chrome_height: f32,
+) -> f32 {
+    let vh = clean_nonneg(vp_h)
+    if !(vh > 0.0) { return 0.0 }
+    let pad_y = clean_nonneg(top_space) + NAV_RAIL_BOTTOM_PAD
+    let chrome = clean_nonneg(chrome_height)
+    std.num.max<f32>(vh - pad_y - chrome, 0.0)
+}
+
+@derive(Copy, Eq)
+priv struct RailTabJump {
+    has_prev: bool = false
+    prev_id: ui.Id = ui.Id.none()
+    prev_rev_top: f32 = 0.0
+    prev_rev_bot: f32 = 0.0
+    has_next: bool = false
+    next_id: ui.Id = ui.Id.none()
+    next_rev_top: f32 = 0.0
+    next_rev_bot: f32 = 0.0
+    view_h: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_prev_enabled(destinations: [NavDestination], from: u64) -> Option<u64> {
+    if from == 0u64 { return .None }
+    let j = from
+    while j > 0u64 {
+        j -= 1u64
+        if destinations[j].enabled { return .Some(j) }
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_next_enabled(destinations: [NavDestination], from: u64) -> Option<u64> {
+    let j = from + 1u64
+    while j < destinations.len {
+        if destinations[j].enabled { return .Some(j) }
+        j += 1u64
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dest_item_id(list_id: ui.Id, destinations: [NavDestination], idx: u64) -> ui.Id {
+    let d = destinations[idx]
+    let dk = if !d.id.is_empty() { d.id } else { fallback_item_key(idx) }
+    list_id.child(dk)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rail_reveal_bounds(idx: u64, item_height: f32, natural_h: f32) -> (f32, f32) {
+    let item_top = idx.to_f32() * item_height
+    let rev_top = std.num.max<f32>(item_top - NAV_RAIL_SCROLL_PAD, 0.0)
+    let rev_bot = std.num.min<f32>(item_top + item_height + NAV_RAIL_SCROLL_PAD, natural_h)
+    (rev_top, rev_bot)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn build_rail_tab_jump(
+    list_id: ui.Id,
+    destinations: [NavDestination],
+    idx: u64,
+    item_height: f32,
+    natural_h: f32,
+    scroll_y: f32,
+    view_h: f32,
+) -> RailTabJump {
+    let has_prev = false
+    let prev_id = ui.Id.none()
+    let prev_rev_top: f32 = 0.0
+    let prev_rev_bot: f32 = 0.0
+    if find_prev_enabled(destinations, idx) is .Some(pi) {
+        let prev_bot = (pi + 1u64).to_f32() * item_height
+        if pi + 1u64 < idx || prev_bot <= scroll_y + 0.5 {
+            has_prev = true
+            prev_id = dest_item_id(list_id, destinations, pi)
+            let (rt, rb) = rail_reveal_bounds(pi, item_height, natural_h)
+            prev_rev_top = rt
+            prev_rev_bot = rb
+        }
+    }
+    let has_next = false
+    let next_id = ui.Id.none()
+    let next_rev_top: f32 = 0.0
+    let next_rev_bot: f32 = 0.0
+    if find_next_enabled(destinations, idx) is .Some(ni) {
+        let next_top = ni.to_f32() * item_height
+        if ni > idx + 1u64 || next_top >= scroll_y + view_h - 0.5 {
+            has_next = true
+            next_id = dest_item_id(list_id, destinations, ni)
+            let (rt, rb) = rail_reveal_bounds(ni, item_height, natural_h)
+            next_rev_top = rt
+            next_rev_bot = rb
+        }
+    }
+    RailTabJump {
+        has_prev
+        prev_id
+        prev_rev_top
+        prev_rev_bot
+        has_next
+        next_id
+        next_rev_top
+        next_rev_bot
+        view_h
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_interior_disabled(destinations: [NavDestination], idx: u64) -> bool {
+    find_prev_enabled(destinations, idx) is .Some(_) && find_next_enabled(destinations, idx) is .Some(_)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn disabled_bounce_target(
+    list_id: ui.Id,
+    destinations: [NavDestination],
+    idx: u64,
+    item_height: f32,
+    natural_h: f32,
+) -> (bool, ui.Id, f32, f32) {
+    let chosen: Option<u64> = match find_next_enabled(destinations, idx) {
+        .Some(ni) => .Some(ni)
+        .None => find_prev_enabled(destinations, idx)
+    }
+    match chosen {
+        .Some(ti) => {
+            let (rt, rb) = rail_reveal_bounds(ti, item_height, natural_h)
+            (true, dest_item_id(list_id, destinations, ti), rt, rb)
+        }
+        .None => (false, ui.Id.none(), 0.0, 0.0)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_rail_chrome_height(chrome_height: f32, has_header: bool) -> f32 {
+    if std.f32.is_finite(chrome_height) && chrome_height > 0.0 {
+        chrome_height
+    } else if has_header {
+        (48.0 + NAV_RAIL_BODY_GAP) * 2.0
+    } else {
+        0.0
+    }
+}
+
+priv fn attach_rail_press_and_reveal<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    id: ui.Id,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+    on_scroll: fn(NavRailScrollEvent) -> A,
+    rev_top: f32,
+    rev_bot: f32,
+    view_h: f32,
+    max_scroll: f32,
+    jump: RailTabJump,
+) {
+    let mask = ui.InputMask.of(.Down)
+        .with(.Up)
+        .with(.Cancel)
+        .with(.Focus)
+        .with(.Blur)
+        .with(.Wheel)
+        .with(.Key)
+    v.on_input_masked(mask) { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(on_action(.Press(.Down {
+                id
+                x: e.x
+                y: e.y
+                w: e.rect.w
+                h: e.rect.h
+                time_ns: e.time_ns
+            })))
+            .Up { button: .Left } => {
+                let inside = e.x >= 0.0 && e.x <= e.rect.w && e.y >= 0.0 && e.y <= e.rect.h
+                if inside {
+                    .Send(on_action(.Activate(action.clone())))
+                } else {
+                    .Send(on_action(.Press(.Release { id, time_ns: e.time_ns })))
+                }
+            }
+            .Cancel => .Send(on_action(.Press(.Release { id, time_ns: e.time_ns })))
+            .Focus => .Send(on_action(.Activate(on_scroll(.Reveal {
+                top: rev_top
+                bottom: rev_bot
+                view_h
+            }))))
+            .Blur => .Send(on_action(.Press(.Blur { id })))
+            .Wheel { dx: _, dy, precise: _ } => {
+                if dy != 0.0 {
+                    .Send(on_action(.Activate(on_scroll(.Scroll { dy, max_scroll }))))
+                } else {
+                    .Pass
+                }
+            }
+            .Key { key: .Tab, repeat: _ } => {
+                if !e.mods.ctrl && !e.mods.opt && !e.mods.cmd {
+                    if !e.mods.shift && jump.has_next {
+                        .Send(on_action(.Activate(on_scroll(.StepFocus {
+                            target: jump.next_id
+                            top: jump.next_rev_top
+                            bottom: jump.next_rev_bot
+                            view_h: jump.view_h
+                        }))))
+                    } else if e.mods.shift && jump.has_prev {
+                        .Send(on_action(.Activate(on_scroll(.StepFocus {
+                            target: jump.prev_id
+                            top: jump.prev_rev_top
+                            bottom: jump.prev_rev_bot
+                            view_h: jump.view_h
+                        }))))
+                    } else {
+                        .Pass
+                    }
+                } else {
+                    .Pass
+                }
+            }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn emit_rail_items_scrollable_stateless<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    destinations: [NavDestination],
+    selected_id: str,
+    mode: NavRailMode,
+    always_show_labels: bool,
+    shared_tag: str,
+    est_avail_h: f32,
+    scroll: NavRailScrollState,
+    rr: ResolvedNavRail,
+    ty: material.typography.Typography,
+    mo: material.motion.MotionScheme,
+    on_select: (u64) -> Msg,
+    on_scroll: fn(NavRailScrollEvent) -> Msg,
+) needs { material.Theme } {
+    let n = destinations.len
+    let is_collapsed = mode is .Collapsed
+    let natural_h = rail_items_natural_height(n, rr.item_height)
+    let col_natural_h = if n > 0u64 {
+        2.0 * NAV_RAIL_SCROLL_PAD + natural_h + (if n > 1u64 { (n - 1u64).to_f32() * NAV_RAIL_ITEM_GAP } else { 0.0 })
+    } else {
+        0.0
+    }
+    let needs_scroll = n > 0u64 && est_avail_h > 0.0 && col_natural_h > est_avail_h + 0.5
+
+    if !needs_scroll {
+        let cg: ui.Group = v.open_col("items", ui.Box {
+            w: .Fill
+            h: .Fill
+            pad: ui.Insets.all(NAV_RAIL_SCROLL_PAD)
+            gap: NAV_RAIL_ITEM_GAP
+            align: if is_collapsed { .Center } else { .Start }
+        })
+        defer v.end(move cg)
+        for i in 0u64..n {
+            let dest = destinations[i]
+            let dk = if !dest.id.is_empty() { dest.id } else { fallback_item_key(i) }
+            let item_id = v.scope_id().child(dk)
+            let active = is_dest_active(dest, selected_id)
+            let flags = nav_a11y_flags(active, dest.enabled)
+            let wrap_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+            {
+                let g: ui.Group = v.open_stack(dk, ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: rr.item_height }
+                    style: wrap_st
+                })
+                defer v.end(move g)
+                emit_rail_item_body(
+                    mut v, dest, active, mode, always_show_labels, shared_tag, rr, ty, mo, item_id,
+                    material.surface.Press {}, material.surface.RippleState {}, false,
+                )
+            }
+            v.on_click(on_select(i))
+            v.describe_label(dest.label)
+            v.describe(flags, "")
+        }
+        return
+    }
+
+    let max_scroll = std.num.max<f32>(natural_h - est_avail_h, 0.0)
+    let clamped_scroll = std.num.clamp<f32>(clean_nonneg(scroll.scroll_y), 0.0, max_scroll)
+    let list_at = ui.ListAt {
+        first: 0u64
+        end: n
+        anchor: 0u64
+        top: -clamped_scroll
+        sticky: .None
+        count: n
+    }
+    let lg: ui.Group = v.open_list("items", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: ui.Insets.zero()
+    }, list_at)
+    defer v.end(move lg)
+
+    let list_id = v.scope_id()
+    for i in 0u64..n {
+        let dest = destinations[i]
+        let dk = if !dest.id.is_empty() { dest.id } else { fallback_item_key(i) }
+        let item_id = list_id.child(dk)
+        let active = is_dest_active(dest, selected_id)
+        let flags = nav_a11y_flags(active, dest.enabled)
+        let wrap_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+        if dest.enabled {
+            let (rev_top, rev_bot) = rail_reveal_bounds(i, rr.item_height, natural_h)
+            let jump = build_rail_tab_jump(
+                list_id, destinations, i, rr.item_height, natural_h, clamped_scroll, est_avail_h,
+            )
+            {
+                let g: ui.Group = v.open_stack(dk, ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: rr.item_height }
+                    style: wrap_st
+                })
+                defer v.end(move g)
+                emit_rail_item_body(
+                    mut v, dest, active, mode, always_show_labels, shared_tag, rr, ty, mo, item_id,
+                    material.surface.Press {}, material.surface.RippleState {}, false,
+                )
+            }
+            v.on_click(on_select(i))
+            v.describe_label(dest.label)
+            v.describe(flags, "")
+            let mask = ui.InputMask.of(.Focus).with(.Wheel).with(.Key)
+            v.on_input_masked(mask) { move e =>
+                match e.kind {
+                    .Focus => .Send(on_scroll(.Reveal {
+                        top: rev_top
+                        bottom: rev_bot
+                        view_h: est_avail_h
+                    }))
+                    .Wheel { dx: _, dy, precise: _ } => {
+                        if dy != 0.0 {
+                            .Send(on_scroll(.Scroll { dy, max_scroll }))
+                        } else {
+                            .Pass
+                        }
+                    }
+                    .Key { key: .Tab, repeat: _ } => {
+                        if !e.mods.ctrl && !e.mods.opt && !e.mods.cmd {
+                            if !e.mods.shift && jump.has_next {
+                                .Send(on_scroll(.StepFocus {
+                                    target: jump.next_id
+                                    top: jump.next_rev_top
+                                    bottom: jump.next_rev_bot
+                                    view_h: jump.view_h
+                                }))
+                            } else if e.mods.shift && jump.has_prev {
+                                .Send(on_scroll(.StepFocus {
+                                    target: jump.prev_id
+                                    top: jump.prev_rev_top
+                                    bottom: jump.prev_rev_bot
+                                    view_h: jump.view_h
+                                }))
+                            } else {
+                                .Pass
+                            }
+                        } else {
+                            .Pass
+                        }
+                    }
+                    _ => .Pass
+                }
+            }
+        } else if is_interior_disabled(destinations, i) {
+            // `pkg/ui` (`routes.blood:382`) registers any non-`.Scroll` `on_input_masked` node in
+            // `r.staged.tabs`. Restricting `wheel_catch` strictly to interior disabled rows
+            // (`first_en < i < last_en`) guarantees both neighbors leap over `i` via `.StepFocus`,
+            // while boundary disabled rows (`i < first_en` or `i > last_en`) emit pure `ui.DISABLED`
+            // rows so `Tab`/`Shift+Tab` exits to header/footer on the 1st keypress with zero trap.
+            let (has_bounce, bounce_id, bounce_top, bounce_bot) = disabled_bounce_target(
+                list_id, destinations, i, rr.item_height, natural_h,
+            )
+            let g: ui.Group = v.open_stack(dk, ui.Box {
+                w: .Fill
+                h: .Fixed { pt: rr.item_height }
+                style: wrap_st
+            })
+            defer v.end(move g)
+            let wc_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+            v.rect("wheel_catch", ui.Box { w: .Fill, h: .Fill, style: wc_st })
+            v.decorative()
+            v.on_input_masked(ui.InputMask.of(.Wheel).with(.Focus)) { move e =>
+                match e.kind {
+                    .Wheel { dx: _, dy, precise: _ } => {
+                        if dy != 0.0 {
+                            .Send(on_scroll(.Scroll { dy, max_scroll }))
+                        } else {
+                            .Pass
+                        }
+                    }
+                    .Focus => {
+                        if has_bounce {
+                            .Send(on_scroll(.StepFocus {
+                                target: bounce_id
+                                top: bounce_top
+                                bottom: bounce_bot
+                                view_h: est_avail_h
+                            }))
+                        } else {
+                            .Pass
+                        }
+                    }
+                    _ => .Pass
+                }
+            }
+            {
+                let dg: ui.Group = v.open_stack("item", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    style: wrap_st
+                })
+                defer v.end(move dg)
+                emit_rail_item_body(
+                    mut v, dest, active, mode, always_show_labels, shared_tag, rr, ty, mo, item_id,
+                    material.surface.Press {}, material.surface.RippleState {}, false,
+                )
+            }
+            v.on_click(on_select(i))
+            v.describe_label(dest.label)
+            v.describe(flags, "")
+        } else {
+            {
+                let g: ui.Group = v.open_stack(dk, ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: rr.item_height }
+                    style: wrap_st
+                })
+                defer v.end(move g)
+                emit_rail_item_body(
+                    mut v, dest, active, mode, always_show_labels, shared_tag, rr, ty, mo, item_id,
+                    material.surface.Press {}, material.surface.RippleState {}, false,
+                )
+            }
+            v.on_click(on_select(i))
+            v.describe_label(dest.label)
+            v.describe(flags, "")
+        }
+    }
+}
+
+priv fn emit_rail_items_scrollable_press<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    destinations: [NavDestination],
+    selected_id: str,
+    mode: NavRailMode,
+    always_show_labels: bool,
+    shared_tag: str,
+    est_avail_h: f32,
+    scroll: NavRailScrollState,
+    rr: ResolvedNavRail,
+    ty: material.typography.Typography,
+    mo: material.motion.MotionScheme,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+    on_scroll: fn(NavRailScrollEvent) -> A,
+) needs { material.Theme } {
+    let n = destinations.len
+    let is_collapsed = mode is .Collapsed
+    let natural_h = rail_items_natural_height(n, rr.item_height)
+    let col_natural_h = if n > 0u64 {
+        2.0 * NAV_RAIL_SCROLL_PAD + natural_h + (if n > 1u64 { (n - 1u64).to_f32() * NAV_RAIL_ITEM_GAP } else { 0.0 })
+    } else {
+        0.0
+    }
+    let needs_scroll = n > 0u64 && est_avail_h > 0.0 && col_natural_h > est_avail_h + 0.5
+
+    if !needs_scroll {
+        let cg: ui.Group = v.open_col("items", ui.Box {
+            w: .Fill
+            h: .Fill
+            pad: ui.Insets.all(NAV_RAIL_SCROLL_PAD)
+            gap: NAV_RAIL_ITEM_GAP
+            align: if is_collapsed { .Center } else { .Start }
+        })
+        defer v.end(move cg)
+        for i in 0u64..n {
+            let dest = destinations[i]
+            let dk = if !dest.id.is_empty() { dest.id } else { fallback_item_key(i) }
+            let item_id = v.scope_id().child(dk)
+            let active = is_dest_active(dest, selected_id)
+            let flags = nav_a11y_flags(active, dest.enabled)
+            let eff_press = if dest.enabled { press } else { material.surface.Press { seq: press.seq } }
+            let ripple = material.surface.sample_ripple(mut v, dk, eff_press)
+            let wrap_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+            let act: A = on_select(i)
+            {
+                let g: ui.Group = v.open_stack(dk, ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: rr.item_height }
+                    style: wrap_st
+                })
+                defer v.end(move g)
+                emit_rail_item_body(
+                    mut v, dest, active, mode, always_show_labels, shared_tag, rr, ty, mo, item_id,
+                    press, ripple, true,
+                )
+            }
+            v.on_click(on_action(.Activate(act.clone())))
+            v.describe_label(dest.label)
+            v.describe(flags, "")
+            if dest.enabled {
+                material.surface.attach_press(mut v, item_id, on_action, move act)
+            }
+        }
+        return
+    }
+
+    let max_scroll = std.num.max<f32>(natural_h - est_avail_h, 0.0)
+    let clamped_scroll = std.num.clamp<f32>(clean_nonneg(scroll.scroll_y), 0.0, max_scroll)
+    let list_at = ui.ListAt {
+        first: 0u64
+        end: n
+        anchor: 0u64
+        top: -clamped_scroll
+        sticky: .None
+        count: n
+    }
+    let lg: ui.Group = v.open_list("items", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: ui.Insets.zero()
+    }, list_at)
+    defer v.end(move lg)
+
+    let list_id = v.scope_id()
+    for i in 0u64..n {
+        let dest = destinations[i]
+        let dk = if !dest.id.is_empty() { dest.id } else { fallback_item_key(i) }
+        let item_id = list_id.child(dk)
+        let active = is_dest_active(dest, selected_id)
+        let flags = nav_a11y_flags(active, dest.enabled)
+        let eff_press = if dest.enabled { press } else { material.surface.Press { seq: press.seq } }
+        let ripple = material.surface.sample_ripple(mut v, dk, eff_press)
+        let wrap_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+        let act: A = on_select(i)
+        if dest.enabled {
+            let (rev_top, rev_bot) = rail_reveal_bounds(i, rr.item_height, natural_h)
+            let jump = build_rail_tab_jump(
+                list_id, destinations, i, rr.item_height, natural_h, clamped_scroll, est_avail_h,
+            )
+            {
+                let g: ui.Group = v.open_stack(dk, ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: rr.item_height }
+                    style: wrap_st
+                })
+                defer v.end(move g)
+                emit_rail_item_body(
+                    mut v, dest, active, mode, always_show_labels, shared_tag, rr, ty, mo, item_id,
+                    press, ripple, true,
+                )
+            }
+            v.on_click(on_action(.Activate(act.clone())))
+            v.describe_label(dest.label)
+            v.describe(flags, "")
+            attach_rail_press_and_reveal(
+                mut v, item_id, on_action, move act, on_scroll,
+                rev_top, rev_bot, est_avail_h, max_scroll, jump,
+            )
+        } else if is_interior_disabled(destinations, i) {
+            // `pkg/ui` (`routes.blood:382`) registers any non-`.Scroll` `on_input_masked` node in
+            // `r.staged.tabs`. Restricting `wheel_catch` strictly to interior disabled rows
+            // (`first_en < i < last_en`) guarantees both neighbors leap over `i` via `.StepFocus`,
+            // while boundary disabled rows (`i < first_en` or `i > last_en`) emit pure `ui.DISABLED`
+            // rows so `Tab`/`Shift+Tab` exits to header/footer on the 1st keypress with zero trap.
+            let (has_bounce, bounce_id, bounce_top, bounce_bot) = disabled_bounce_target(
+                list_id, destinations, i, rr.item_height, natural_h,
+            )
+            let g: ui.Group = v.open_stack(dk, ui.Box {
+                w: .Fill
+                h: .Fixed { pt: rr.item_height }
+                style: wrap_st
+            })
+            defer v.end(move g)
+            let wc_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+            v.rect("wheel_catch", ui.Box { w: .Fill, h: .Fill, style: wc_st })
+            v.decorative()
+            v.on_input_masked(ui.InputMask.of(.Wheel).with(.Focus)) { move e =>
+                match e.kind {
+                    .Wheel { dx: _, dy, precise: _ } => {
+                        if dy != 0.0 {
+                            .Send(on_action(.Activate(on_scroll(.Scroll { dy, max_scroll }))))
+                        } else {
+                            .Pass
+                        }
+                    }
+                    .Focus => {
+                        if has_bounce {
+                            .Send(on_action(.Activate(on_scroll(.StepFocus {
+                                target: bounce_id
+                                top: bounce_top
+                                bottom: bounce_bot
+                                view_h: est_avail_h
+                            }))))
+                        } else {
+                            .Pass
+                        }
+                    }
+                    _ => .Pass
+                }
+            }
+            {
+                let dg: ui.Group = v.open_stack("item", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    style: wrap_st
+                })
+                defer v.end(move dg)
+                emit_rail_item_body(
+                    mut v, dest, active, mode, always_show_labels, shared_tag, rr, ty, mo, item_id,
+                    press, ripple, true,
+                )
+            }
+            v.on_click(on_action(.Activate(move act)))
+            v.describe_label(dest.label)
+            v.describe(flags, "")
+        } else {
+            {
+                let g: ui.Group = v.open_stack(dk, ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: rr.item_height }
+                    style: wrap_st
+                })
+                defer v.end(move g)
+                emit_rail_item_body(
+                    mut v, dest, active, mode, always_show_labels, shared_tag, rr, ty, mo, item_id,
+                    press, ripple, true,
+                )
+            }
+            v.on_click(on_action(.Activate(move act)))
+            v.describe_label(dest.label)
+            v.describe(flags, "")
+        }
+    }
+}
+
+/// Emits a stateless Material 3 Expressive Navigation Rail with controlled `NavRailScrollState`
+/// (`v.open_list` with zero-padding contiguous rows, per-item `.Wheel`, `.Focus` reveal, and
+/// `.Key(.Tab)` `StepFocus` traversal across disabled/offscreen items) with zero phantom Tab
+/// stops, zero unlabeled `#access` buttons, and exact `panel -> body -> items -> <dest>` paths.
+///
+/// Pass `NavRailStyle.chrome_height` equal to `header_h + footer_h + (body_children - 1) * NAV_RAIL_BODY_GAP`
+/// when using non-standard header/footer heights; `0.0` defaults to `112.0` pt (`48` pt header +
+/// `48` pt footer + body gaps) when `header` emits nodes, or `0.0` pt when `header` is empty.
+pub fn navigation_rail_scrollable_with<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavRailStyle,
+    scroll: NavRailScrollState,
+    on_select: (u64) -> Msg,
+    on_scroll: fn(NavRailScrollEvent) -> Msg,
+    header: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let eff_mode: NavRailMode = if style.mode is .ModalExpanded { .Expanded } else { style.mode }
+    let vp = v.vp()
+    let rr = resolve_rail_with_mode(style, eff_mode, scheme, vp.w, rtl)
+
+    let row_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let panel_st = v.style(ui.Style {
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rr.container_bg)
+        corners: .Sharp
+        radius: 0.0
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let rg: ui.Group = v.open_row(key, ui.Box { w: .Fixed { pt: rr.width }, h: .Fill, style: row_st })
+    defer v.end(move rg)
+
+    if rtl { emit_end_divider(mut v, rr.divider) }
+    {
+        let pg: ui.Group = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, style: panel_st })
+        defer v.end(move pg)
+        let col: ui.Group = v.open_col("body", rail_body_box(eff_mode, style.top_space))
+        defer v.end(move col)
+        let before_hdr = v.node_count()
+        header(mut v)
+        let has_header = v.node_count() > before_hdr
+        let eff_chrome = resolve_rail_chrome_height(style.chrome_height, has_header)
+        let est_avail_h = estimate_rail_avail_h(vp.h, style.top_space, eff_chrome)
+        emit_rail_items_scrollable_stateless(
+            mut v, destinations, selected_id, eff_mode, style.always_show_labels,
+            style.shared_tag, est_avail_h, scroll,
+            rr, ty, mo, on_select, on_scroll,
+        )
+        footer(mut v)
+    }
+    if !rtl { emit_end_divider(mut v, rr.divider) }
+}
+
+/// Emits a `Press`-integrated Material 3 Expressive Navigation Rail with controlled
+/// `NavRailScrollState` (`v.open_list` with zero-padding contiguous rows, per-item `.Wheel`,
+/// `.Focus` reveal, and `.Key(.Tab)` `StepFocus` traversal across disabled/offscreen items) with
+/// zero phantom Tab stops, zero unlabeled `#access` buttons, and exact `panel -> body -> items -> <dest>` paths.
+///
+/// Pass `NavRailStyle.chrome_height` equal to `header_h + footer_h + (body_children - 1) * NAV_RAIL_BODY_GAP`
+/// when using non-standard header/footer heights; `0.0` defaults to `112.0` pt (`48` pt header +
+/// `48` pt footer + body gaps) when `header` emits nodes, or `0.0` pt when `header` is empty.
+pub fn press_navigation_rail_scrollable_with<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavRailStyle,
+    scroll: NavRailScrollState,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+    on_scroll: fn(NavRailScrollEvent) -> A,
+    header: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let eff_mode: NavRailMode = if style.mode is .ModalExpanded { .Expanded } else { style.mode }
+    let vp = v.vp()
+    let rr = resolve_rail_with_mode(style, eff_mode, scheme, vp.w, rtl)
+
+    let row_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let panel_st = v.style(ui.Style {
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rr.container_bg)
+        corners: .Sharp
+        radius: 0.0
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let rg: ui.Group = v.open_row(key, ui.Box { w: .Fixed { pt: rr.width }, h: .Fill, style: row_st })
+    defer v.end(move rg)
+
+    if rtl { emit_end_divider(mut v, rr.divider) }
+    {
+        let pg: ui.Group = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, style: panel_st })
+        defer v.end(move pg)
+        let col: ui.Group = v.open_col("body", rail_body_box(eff_mode, style.top_space))
+        defer v.end(move col)
+        let before_hdr = v.node_count()
+        header(mut v)
+        let has_header = v.node_count() > before_hdr
+        let eff_chrome = resolve_rail_chrome_height(style.chrome_height, has_header)
+        let est_avail_h = estimate_rail_avail_h(vp.h, style.top_space, eff_chrome)
+        emit_rail_items_scrollable_press(
+            mut v, destinations, selected_id, eff_mode, style.always_show_labels,
+            style.shared_tag, est_avail_h, scroll,
+            rr, ty, mo, press, on_action, on_select, on_scroll,
+        )
+        footer(mut v)
+    }
+    if !rtl { emit_end_divider(mut v, rr.divider) }
+}
+
+/// Emits a `Press`-integrated Material 3 Expressive Navigation Rail (`Collapsed` or `Expanded`)
+/// without custom header or footer slots.
+pub fn press_navigation_rail<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavRailStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+) needs { material.Theme } {
+    press_navigation_rail_with(
+        mut v, key, destinations, selected_id, style, press, on_action, on_select,
+        { mut _v => }, { mut _v => },
+    )
+}
+
+/// Emits a full-viewport Material 3 Modal Expanded Navigation Rail overlay when `open` is `true`
+/// (emitting 0 nodes when `false`) with composable `header` and `footer` slots:
+/// `surface_container`, `Level2` two-layer Key + Ambient shadows, `16.0` pt end-edge corners
+/// mirrored in RTL, `Scrim @ 0.32`, `Role.Dialog` + `describe_pane_title`, and `Escape` +
+/// scrim click dismissal.
+pub fn modal_navigation_rail_with<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavRailStyle,
+    on_select: (u64) -> Msg,
+    move on_dismiss: Msg,
+    header: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) needs { material.Theme } {
+    if !open {
+        let _ = move on_dismiss
+        return
+    }
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let rr = resolve_rail_with_mode(style, .ModalExpanded, scheme, v.vp().w, rtl)
+
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rr.scrim)
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let anchor_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let amb_st = v.style(rr.shadows.ambient.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .None
+        radii: .Some(rr.radii)
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    }))
+    let face_st = v.style(rr.shadows.key.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rr.container_bg)
+        radii: .Some(rr.radii)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    }))
+
+    let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+    defer v.end(move sg)
+
+    v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    if style.dismiss_on_scrim {
+        v.on_click(on_dismiss.clone())
+    }
+    v.decorative()
+
+    let anc: ui.Group = v.open_row("anchor", ui.Box { w: .Fill, h: .Fill, style: anchor_st })
+    defer v.end(move anc)
+
+    if rtl {
+        v.spacer("scrim_gap", .Fill, .Fixed { pt: 0.0 })
+    }
+    {
+        let sh_grp: ui.Group = v.open_stack("sheet", ui.Box {
+            w: .Fixed { pt: rr.width }
+            h: .Fill
+            style: amb_st
+        })
+        defer v.end(move sh_grp)
+        v.describe_dialog()
+        if !style.pane_title.is_empty() {
+            v.describe_pane_title(style.pane_title)
+        }
+        if style.dismiss_on_escape {
+            v.key(.Escape, ui.Mods {}, move on_dismiss)
+        } else {
+            let _ = move on_dismiss
+        }
+        let fg_grp: ui.Group = v.open_col("face", ui.Box { w: .Fill, h: .Fill, style: face_st })
+        defer v.end(move fg_grp)
+        let col: ui.Group = v.open_col("body", rail_body_box(.ModalExpanded, style.top_space))
+        defer v.end(move col)
+        header(mut v)
+        emit_rail_items_stateless(
+            mut v, destinations, selected_id, .ModalExpanded, style.always_show_labels,
+            style.shared_tag, rr, ty, mo, on_select,
+        )
+        footer(mut v)
+    }
+    if !rtl {
+        v.spacer("scrim_gap", .Fill, .Fixed { pt: 0.0 })
+    }
+}
+
+/// Emits a full-viewport stateless Modal Expanded Navigation Rail overlay without custom
+/// header or footer slots.
+pub fn modal_navigation_rail<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavRailStyle,
+    on_select: (u64) -> Msg,
+    move on_dismiss: Msg,
+) needs { material.Theme } {
+    modal_navigation_rail_with(
+        mut v, key, open, destinations, selected_id, style, on_select, move on_dismiss,
+        { mut _v => }, { mut _v => },
+    )
+}
+
+/// Emits a `Press`-integrated full-viewport Modal Expanded Navigation Rail overlay with
+/// composable `header` and `footer` slots, routing destination selection and `Escape`/scrim
+/// dismissal through `material.surface.PressAction<A>`.
+pub fn press_modal_navigation_rail_with<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavRailStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+    move dismiss_action: A,
+    header: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) needs { material.Theme } {
+    if !open {
+        let _ = move dismiss_action
+        return
+    }
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let rr = resolve_rail_with_mode(style, .ModalExpanded, scheme, v.vp().w, rtl)
+
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rr.scrim)
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let anchor_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let amb_st = v.style(rr.shadows.ambient.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .None
+        radii: .Some(rr.radii)
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    }))
+    let face_st = v.style(rr.shadows.key.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rr.container_bg)
+        radii: .Some(rr.radii)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    }))
+
+    let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+    defer v.end(move sg)
+
+    v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    if style.dismiss_on_scrim {
+        v.on_click(on_action(.Activate(dismiss_action.clone())))
+    }
+    v.decorative()
+
+    let anc: ui.Group = v.open_row("anchor", ui.Box { w: .Fill, h: .Fill, style: anchor_st })
+    defer v.end(move anc)
+
+    if rtl {
+        v.spacer("scrim_gap", .Fill, .Fixed { pt: 0.0 })
+    }
+    {
+        let sh_grp: ui.Group = v.open_stack("sheet", ui.Box {
+            w: .Fixed { pt: rr.width }
+            h: .Fill
+            style: amb_st
+        })
+        defer v.end(move sh_grp)
+        v.describe_dialog()
+        if !style.pane_title.is_empty() {
+            v.describe_pane_title(style.pane_title)
+        }
+        if style.dismiss_on_escape {
+            v.key(.Escape, ui.Mods {}, on_action(.Activate(dismiss_action.clone())))
+        }
+        let fg_grp: ui.Group = v.open_col("face", ui.Box { w: .Fill, h: .Fill, style: face_st })
+        defer v.end(move fg_grp)
+        let col: ui.Group = v.open_col("body", rail_body_box(.ModalExpanded, style.top_space))
+        defer v.end(move col)
+        header(mut v)
+        emit_rail_items_press(
+            mut v, destinations, selected_id, .ModalExpanded, style.always_show_labels,
+            style.shared_tag, rr, ty, mo, press, on_action, on_select,
+        )
+        footer(mut v)
+    }
+    if !rtl {
+        v.spacer("scrim_gap", .Fill, .Fixed { pt: 0.0 })
+    }
+    let _ = move dismiss_action
+}
+
+/// Emits a `Press`-integrated full-viewport Modal Expanded Navigation Rail overlay without
+/// custom header or footer slots.
+pub fn press_modal_navigation_rail<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    destinations: [NavDestination],
+    selected_id: str,
+    style: NavRailStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+    move dismiss_action: A,
+) needs { material.Theme } {
+    press_modal_navigation_rail_with(
+        mut v, key, open, destinations, selected_id, style, press, on_action,
+        on_select, move dismiss_action, { mut _v => }, { mut _v => },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 7. Navigation Drawer (Standard & Modal)
+// ---------------------------------------------------------------------------
+
+priv fn emit_drawer_section_header<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    ix: u64,
+    title: str,
+    rd: ResolvedNavDrawer,
+    ty: material.typography.Typography,
+) {
+    let align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let title_st = v.style(ty.get(.TitleSmall).apply_aligned(ui.Style {
+        color: .Some(rd.headline_fg)
+        transition: .Inherit
+    }, align))
+    let pad = ui.Insets {
+        left: NAV_DRAWER_SECTION_PAD_X
+        top: NAV_DRAWER_SECTION_PAD_TOP
+        right: NAV_DRAWER_SECTION_PAD_X
+        bottom: NAV_DRAWER_SECTION_PAD_BOTTOM
+        specified: true
+    }
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, pad }) { mut v =>
+        v.text_box("section", title, .Fill, .Hug, title_st)
+        v.describe_heading()
+    }
+}
+
+priv fn emit_drawer_divider<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    ix: u64,
+    rd: ResolvedNavDrawer,
+) needs { material.Theme } {
+    let pad = ui.Insets.xy(0.0, NAV_DRAWER_DIVIDER_PAD_Y)
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, pad }) { mut v =>
+        v.decorative()
+        material.horizontal_divider(
+            mut v, "divider",
+            material.DividerStyle {
+                inset_start: NAV_DRAWER_DIVIDER_INSET
+                inset_end: NAV_DRAWER_DIVIDER_INSET
+                color: .Some(rd.section_divider)
+            },
+        )
+    }
+}
+
+priv fn emit_drawer_dest_body<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    dest: NavDestination,
+    active: bool,
+    style: NavDrawerStyle,
+    rd: ResolvedNavDrawer,
+    ty: material.typography.Typography,
+    mo: material.motion.MotionScheme,
+    item_id: ui.Id,
+    press: material.surface.Press,
+    ripple: material.surface.RippleState,
+    use_press: bool,
+) needs { material.Theme } {
+    let ind_fill = if dest.enabled { rd.active_indicator } else { rd.disabled_indicator }
+    let icon_fg = if !dest.enabled {
+        rd.disabled_content
+    } else if active {
+        rd.active_icon
+    } else {
+        rd.inactive_icon
+    }
+    let label_fg = if !dest.enabled {
+        rd.disabled_content
+    } else if active {
+        rd.active_label
+    } else {
+        rd.inactive_label
+    }
+    let sl = if active { rd.active_icon } else { rd.inactive_label }
+    let ind_st = make_indicator_style(mut v, ind_fill, style.shared_tag, mo)
+    let state_st = make_state_layer_style(mut v, sl, dest.enabled, ripple.active, true, 0.0)
+
+    // Layer 1: Active 56 pt CornerFull indicator pill.
+    if active {
+        emit_indicator_pill(mut v, .Fill, .Fill, ind_st, style.shared_tag)
+    }
+    // Layer 2: Fringe-free state layer + clipped circular press ripple.
+    v.stack("state", ui.Box { w: .Fill, h: .Fill, style: state_st }) { mut v =>
+        v.decorative()
+        if use_press && dest.enabled {
+            material.surface.paint_ripple(mut v, item_id, press, ripple, sl)
+        }
+    }
+    // Layer 3: Leading icon + LabelLarge text + optional trailing badge (16 pt start, 24 pt end).
+    let rtl = v.rtl()
+    let align: ui.TextAlign = if rtl { .Right } else { .Left }
+    let label_style = if active { ty.emphasized(.LabelLarge) } else { ty.get(.LabelLarge) }
+    let lbl_st = v.style(label_style.apply_aligned(ui.Style {
+        color: .Some(label_fg)
+        transition: .Inherit
+    }, align))
+    let content_pad = ui.Insets {
+        left: NAV_DRAWER_ITEM_CONTENT_START
+        top: 0.0
+        right: NAV_DRAWER_ITEM_CONTENT_END
+        bottom: 0.0
+        specified: true
+    }
+    v.row("content", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: content_pad
+        gap: NAV_DRAWER_ICON_LABEL_SPACE
+        align: .Center
+    }) { mut v =>
+        v.decorative()
+        material.icon.draw(mut v, "ic", dest.icon, NAV_DRAWER_ICON_SIZE, icon_fg)
+        v.text_box("label", dest.label, .Fill, .Hug, lbl_st)
+        v.decorative()
+        if dest.badge is .Some(kind) {
+            material.badge(mut v, "badge", kind, material.BadgeStyle { decorative: true })
+        }
+    }
+    // Layer 4: Concentric 4.0 pt inset capsule focus anchor so stacked rows never occlude rings.
+    if dest.enabled {
+        emit_inset_focus_anchor(mut v, item_id, true, 0.0)
+    }
+}
+
+priv fn emit_drawer_items_stateless<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    items: [NavDrawerItem],
+    selected_id: str,
+    style: NavDrawerStyle,
+    rd: ResolvedNavDrawer,
+    ty: material.typography.Typography,
+    mo: material.motion.MotionScheme,
+    on_select: (u64) -> Msg,
+) needs { material.Theme } {
+    let list_pad = ui.Insets.xy(NAV_DRAWER_ITEM_PAD_X, NAV_DRAWER_LIST_PAD_Y)
+    let sg: ui.Group = v.open_scroll("items", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: list_pad
+        gap: 0.0
+    })
+    defer v.end(move sg)
+
+    for i in 0u64..items.len {
+        match items[i] {
+            .Section(title) => emit_drawer_section_header(mut v, i, title, rd, ty)
+            .Divider => emit_drawer_divider(mut v, i, rd)
+            .Destination(dest) => {
+                let dk = if !dest.id.is_empty() { dest.id } else { fallback_item_key(i) }
+                let item_id = v.scope_id().child(dk)
+                let active = is_dest_active(dest, selected_id)
+                let flags = nav_a11y_flags(active, dest.enabled)
+                let wrap_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+                {
+                    let g: ui.Group = v.open_stack(dk, ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: NAV_DRAWER_ITEM_HEIGHT }
+                        style: wrap_st
+                    })
+                    defer v.end(move g)
+                    emit_drawer_dest_body(
+                        mut v, dest, active, style, rd, ty, mo, item_id,
+                        material.surface.Press {}, material.surface.RippleState {}, false,
+                    )
+                }
+                v.on_click(on_select(i))
+                v.describe_label(dest.label)
+                v.describe(flags, "")
+            }
+        }
+    }
+}
+
+priv fn emit_drawer_items_press<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    items: [NavDrawerItem],
+    selected_id: str,
+    style: NavDrawerStyle,
+    rd: ResolvedNavDrawer,
+    ty: material.typography.Typography,
+    mo: material.motion.MotionScheme,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+) needs { material.Theme } {
+    let list_pad = ui.Insets.xy(NAV_DRAWER_ITEM_PAD_X, NAV_DRAWER_LIST_PAD_Y)
+    let sg: ui.Group = v.open_scroll("items", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: list_pad
+        gap: 0.0
+    })
+    defer v.end(move sg)
+
+    for i in 0u64..items.len {
+        match items[i] {
+            .Section(title) => emit_drawer_section_header(mut v, i, title, rd, ty)
+            .Divider => emit_drawer_divider(mut v, i, rd)
+            .Destination(dest) => {
+                let dk = if !dest.id.is_empty() { dest.id } else { fallback_item_key(i) }
+                let item_id = v.scope_id().child(dk)
+                let active = is_dest_active(dest, selected_id)
+                let flags = nav_a11y_flags(active, dest.enabled)
+                let eff_press = if dest.enabled { press } else { material.surface.Press { seq: press.seq } }
+                let ripple = material.surface.sample_ripple(mut v, dk, eff_press)
+                let wrap_st = v.style(ui.Style { bg: .None, pad: ui.Insets.zero(), transition: .Inherit })
+                let act: A = on_select(i)
+                {
+                    let g: ui.Group = v.open_stack(dk, ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: NAV_DRAWER_ITEM_HEIGHT }
+                        style: wrap_st
+                    })
+                    defer v.end(move g)
+                    emit_drawer_dest_body(
+                        mut v, dest, active, style, rd, ty, mo, item_id,
+                        press, ripple, true,
+                    )
+                }
+                v.on_click(on_action(.Activate(act.clone())))
+                v.describe_label(dest.label)
+                v.describe(flags, "")
+                if dest.enabled {
+                    material.surface.attach_press(mut v, item_id, on_action, move act)
+                }
+            }
+        }
+    }
+}
+
+/// Emits a docked stateless Material 3 Standard Navigation Drawer (`surface`, `Level0`,
+/// `240..360` pt, optional `1.0` pt end hairline divider, `56` pt `CornerFull` active indicator,
+/// `TitleSmall` section headers, `1` pt dividers, `12` pt horizontal item pad, `4.0` pt inset
+/// concentric focus anchors, and composable `header` and `footer` slots).
+///
+/// `on_select` receives the index `i` of the activated `.Destination` entry in `items`.
+pub fn navigation_drawer_with<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [NavDrawerItem],
+    selected_id: str,
+    style: NavDrawerStyle,
+    on_select: (u64) -> Msg,
+    header: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let rd = resolve_drawer_with_variant(style, .Standard, scheme, v.vp().w, rtl)
+
+    let row_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let panel_st = v.style(ui.Style {
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rd.container_bg)
+        corners: .Sharp
+        radius: 0.0
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let rg: ui.Group = v.open_row(key, ui.Box { w: .Fixed { pt: rd.width }, h: .Fill, style: row_st })
+    defer v.end(move rg)
+
+    if rtl { emit_end_divider(mut v, rd.divider) }
+    {
+        let pg: ui.Group = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, style: panel_st })
+        defer v.end(move pg)
+        let col: ui.Group = v.open_col("body", ui.Box { w: .Fill, h: .Fill })
+        defer v.end(move col)
+        header(mut v)
+        emit_drawer_items_stateless(mut v, items, selected_id, style, rd, ty, mo, on_select)
+        footer(mut v)
+    }
+    if !rtl { emit_end_divider(mut v, rd.divider) }
+}
+
+/// Emits a docked stateless Material 3 Standard Navigation Drawer without custom header/footer slots.
+pub fn navigation_drawer<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [NavDrawerItem],
+    selected_id: str,
+    style: NavDrawerStyle,
+    on_select: (u64) -> Msg,
+) needs { material.Theme } {
+    navigation_drawer_with(
+        mut v, key, items, selected_id, style, on_select,
+        { mut _v => }, { mut _v => },
+    )
+}
+
+/// Emits a `Press`-integrated docked Material 3 Standard Navigation Drawer with composable
+/// `header` and `footer` slots, fringe-free `sl.with_alpha(0.0)` resting fills, clipped
+/// circular ripples, and `Press.route` auto-release.
+pub fn press_navigation_drawer_with<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [NavDrawerItem],
+    selected_id: str,
+    style: NavDrawerStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+    header: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let rd = resolve_drawer_with_variant(style, .Standard, scheme, v.vp().w, rtl)
+
+    let row_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let panel_st = v.style(ui.Style {
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rd.container_bg)
+        corners: .Sharp
+        radius: 0.0
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let rg: ui.Group = v.open_row(key, ui.Box { w: .Fixed { pt: rd.width }, h: .Fill, style: row_st })
+    defer v.end(move rg)
+
+    if rtl { emit_end_divider(mut v, rd.divider) }
+    {
+        let pg: ui.Group = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, style: panel_st })
+        defer v.end(move pg)
+        let col: ui.Group = v.open_col("body", ui.Box { w: .Fill, h: .Fill })
+        defer v.end(move col)
+        header(mut v)
+        emit_drawer_items_press(
+            mut v, items, selected_id, style, rd, ty, mo,
+            press, on_action, on_select,
+        )
+        footer(mut v)
+    }
+    if !rtl { emit_end_divider(mut v, rd.divider) }
+}
+
+/// Emits a `Press`-integrated docked Material 3 Standard Navigation Drawer without custom
+/// header or footer slots.
+pub fn press_navigation_drawer<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [NavDrawerItem],
+    selected_id: str,
+    style: NavDrawerStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+) needs { material.Theme } {
+    press_navigation_drawer_with(
+        mut v, key, items, selected_id, style, press, on_action, on_select,
+        { mut _v => }, { mut _v => },
+    )
+}
+
+/// Emits a full-viewport stateless Material 3 Modal Navigation Drawer overlay when `open` is `true`
+/// (emitting 0 nodes when `false`) with composable `header` and `footer` slots:
+/// `surface_container_low`, `Level1` two-layer Key + Ambient shadows, `240..360` pt width,
+/// `16.0` pt end-edge corners mirrored in RTL, `Scrim @ 0.32`, `Role.Dialog` + `describe_pane_title`,
+/// and `Escape` + scrim click dismissal.
+pub fn modal_navigation_drawer_with<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    items: [NavDrawerItem],
+    selected_id: str,
+    style: NavDrawerStyle,
+    on_select: (u64) -> Msg,
+    move on_dismiss: Msg,
+    header: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) needs { material.Theme } {
+    if !open {
+        let _ = move on_dismiss
+        return
+    }
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let rd = resolve_drawer_with_variant(style, .Modal, scheme, v.vp().w, rtl)
+
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rd.scrim)
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let anchor_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let amb_st = v.style(rd.shadows.ambient.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .None
+        radii: .Some(rd.radii)
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    }))
+    let face_st = v.style(rd.shadows.key.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rd.container_bg)
+        radii: .Some(rd.radii)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    }))
+
+    let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+    defer v.end(move sg)
+
+    v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    if style.dismiss_on_scrim {
+        v.on_click(on_dismiss.clone())
+    }
+    v.decorative()
+
+    let anc: ui.Group = v.open_row("anchor", ui.Box { w: .Fill, h: .Fill, style: anchor_st })
+    defer v.end(move anc)
+
+    if rtl {
+        v.spacer("scrim_gap", .Fill, .Fixed { pt: 0.0 })
+    }
+    {
+        let sh_grp: ui.Group = v.open_stack("sheet", ui.Box {
+            w: .Fixed { pt: rd.width }
+            h: .Fill
+            style: amb_st
+        })
+        defer v.end(move sh_grp)
+        v.describe_dialog()
+        if !style.pane_title.is_empty() {
+            v.describe_pane_title(style.pane_title)
+        }
+        if style.dismiss_on_escape {
+            v.key(.Escape, ui.Mods {}, move on_dismiss)
+        } else {
+            let _ = move on_dismiss
+        }
+        let fg_grp: ui.Group = v.open_col("face", ui.Box { w: .Fill, h: .Fill, style: face_st })
+        defer v.end(move fg_grp)
+        let col: ui.Group = v.open_col("body", ui.Box { w: .Fill, h: .Fill })
+        defer v.end(move col)
+        header(mut v)
+        emit_drawer_items_stateless(mut v, items, selected_id, style, rd, ty, mo, on_select)
+        footer(mut v)
+    }
+    if !rtl {
+        v.spacer("scrim_gap", .Fill, .Fixed { pt: 0.0 })
+    }
+}
+
+/// Emits a full-viewport stateless Material 3 Modal Navigation Drawer overlay without custom
+/// header or footer slots.
+pub fn modal_navigation_drawer<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    items: [NavDrawerItem],
+    selected_id: str,
+    style: NavDrawerStyle,
+    on_select: (u64) -> Msg,
+    move on_dismiss: Msg,
+) needs { material.Theme } {
+    modal_navigation_drawer_with(
+        mut v, key, open, items, selected_id, style, on_select, move on_dismiss,
+        { mut _v => }, { mut _v => },
+    )
+}
+
+/// Emits a `Press`-integrated full-viewport Material 3 Modal Navigation Drawer overlay with
+/// composable `header` and `footer` slots, routing destination selection and `Escape`/scrim
+/// dismissal through `material.surface.PressAction<A>`.
+pub fn press_modal_navigation_drawer_with<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    items: [NavDrawerItem],
+    selected_id: str,
+    style: NavDrawerStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+    move dismiss_action: A,
+    header: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) needs { material.Theme } {
+    if !open {
+        let _ = move dismiss_action
+        return
+    }
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let rd = resolve_drawer_with_variant(style, .Modal, scheme, v.vp().w, rtl)
+
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rd.scrim)
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    })
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let anchor_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let amb_st = v.style(rd.shadows.ambient.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .None
+        radii: .Some(rd.radii)
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: true
+        fade_exit: true
+        transition: .Inherit
+    }))
+    let face_st = v.style(rd.shadows.key.apply(ui.Style {
+        overlay: true
+        blocks_input: true
+        direction: if rtl { .RightToLeft } else { .LeftToRight }
+        bg: .Some(rd.container_bg)
+        radii: .Some(rd.radii)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    }))
+
+    let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+    defer v.end(move sg)
+
+    v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    if style.dismiss_on_scrim {
+        v.on_click(on_action(.Activate(dismiss_action.clone())))
+    }
+    v.decorative()
+
+    let anc: ui.Group = v.open_row("anchor", ui.Box { w: .Fill, h: .Fill, style: anchor_st })
+    defer v.end(move anc)
+
+    if rtl {
+        v.spacer("scrim_gap", .Fill, .Fixed { pt: 0.0 })
+    }
+    {
+        let sh_grp: ui.Group = v.open_stack("sheet", ui.Box {
+            w: .Fixed { pt: rd.width }
+            h: .Fill
+            style: amb_st
+        })
+        defer v.end(move sh_grp)
+        v.describe_dialog()
+        if !style.pane_title.is_empty() {
+            v.describe_pane_title(style.pane_title)
+        }
+        if style.dismiss_on_escape {
+            v.key(.Escape, ui.Mods {}, on_action(.Activate(dismiss_action.clone())))
+        }
+        let fg_grp: ui.Group = v.open_col("face", ui.Box { w: .Fill, h: .Fill, style: face_st })
+        defer v.end(move fg_grp)
+        let col: ui.Group = v.open_col("body", ui.Box { w: .Fill, h: .Fill })
+        defer v.end(move col)
+        header(mut v)
+        emit_drawer_items_press(
+            mut v, items, selected_id, style, rd, ty, mo,
+            press, on_action, on_select,
+        )
+        footer(mut v)
+    }
+    if !rtl {
+        v.spacer("scrim_gap", .Fill, .Fixed { pt: 0.0 })
+    }
+    let _ = move dismiss_action
+}
+
+/// Emits a `Press`-integrated full-viewport Material 3 Modal Navigation Drawer overlay without
+/// custom header or footer slots.
+pub fn press_modal_navigation_drawer<Msg: std.Storable, A: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    items: [NavDrawerItem],
+    selected_id: str,
+    style: NavDrawerStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    on_select: (u64) -> A,
+    move dismiss_action: A,
+) needs { material.Theme } {
+    press_modal_navigation_drawer_with(
+        mut v, key, open, items, selected_id, style, press, on_action,
+        on_select, move dismiss_action, { mut _v => }, { mut _v => },
+    )
+}

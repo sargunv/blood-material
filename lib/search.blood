@@ -1,0 +1,1165 @@
+/// Material 3 Expressive Search (`SearchBar` & `SearchView` Docked / Full-Screen)
+/// built on Blood `pkg/ui`.
+///
+/// Mirrors `androidx.compose.material3:material3:1.5.0-alpha15`
+/// (`SearchBarTokens.kt`, `SearchViewTokens.kt`, `SearchBar.kt`):
+/// - **`SearchBar`**: `56` pt container height, `CornerFull` (`28` pt) capsule,
+///   `surface_container_high`, configurable two-layer `Level3` Key + Ambient shadows,
+///   `BodyLarge` text (`on_surface` input, `on_surface_variant` placeholder), `on_surface`
+///   leading `Search` icon (`48×48` interactive button when `leading_interactive: true`),
+///   automatic trailing `48×48` `Close` clear button when query is non-empty, optional custom
+///   trailing slot (`search_bar_with` / `press_search_bar_with`), built directly on
+///   `View.text_field` with ZERO duplicate Blood `v.text` placeholder painted over the native
+///   `<input placeholder>` (`host.js:694`).
+/// - **`SearchView`**:
+///   - `Docked`: `CornerExtraLarge` (`28` pt), `56` pt header, min height `240` pt clamped to
+///     viewport, `surface_container_high`, two-layer `Level3` Key + Ambient shadows, `1` pt
+///     `scheme.outline` header divider, leading `48×48` `ArrowBack` button (RTL auto-mirrored),
+///     live `View.text_field`, trailing `48×48` `Close` clear button, `Escape` dismissal, and
+///     composable scrollable results/suggestions `body` slot.
+///   - `FullScreen`: `CornerNone` (`0` pt), `72` pt header, `overlay: true, blocks_input: true`,
+///     two-layer `Level3` Key + Ambient shadows, `v.describe_dialog()`, `v.describe_pane_title`,
+///     `1` pt `scheme.outline` header divider, leading `48×48` `ArrowBack`, live `View.text_field`,
+///     trailing `Close` clear button, `Escape` dismissal, and scrollable `body` slot.
+/// - Pure `@budget(max_heap_allocs: 0)` token resolvers, `@derive(Copy)` structs `<= 64` B,
+///   `Style.transition: .Inherit`, RTL via `v.rtl()`, and zero warm-frame heap allocations.
+namespace material.search
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Compose 1.5.0-alpha15 Search Tokens & Constants
+// ---------------------------------------------------------------------------
+
+/// `SearchBar` container height (`SearchBarTokens.ContainerHeight = 56.0.dp`).
+pub const BAR_HEIGHT: f32 = 56.0
+/// `SearchBar` full-pill corner radius at `56.0` pt height (`SearchBarTokens.ContainerShape = CornerFull`).
+pub const BAR_RADIUS: f32 = 28.0
+/// `SearchBar` avatar optical diameter (`SearchBarTokens.AvatarSize = 30.0.dp`).
+pub const BAR_AVATAR_SIZE: f32 = 30.0
+/// `SearchBar` recommended minimum width (`SearchBar.kt: SearchBarMinWidth = 360.dp`).
+pub const BAR_MIN_WIDTH: f32 = 360.0
+/// `SearchBar` recommended maximum width (`SearchBar.kt: SearchBarMaxWidth = 720.dp`).
+pub const BAR_MAX_WIDTH: f32 = 720.0
+/// Horizontal inner padding of `SearchBar` and `SearchView` headers (`4.0` pt so `48×48`
+/// leading/trailing icon buttons align their `24` pt icons at `16.0` pt from the container edge
+/// and their `40×40` circular pills sit concentrically inside the `28` pt capsule corners).
+pub const HEADER_PAD_X: f32 = 4.0
+/// Horizontal text inset when no leading or trailing icon slot occupies that side (`16.0` pt).
+pub const TEXT_EDGE_PAD: f32 = 16.0
+
+/// Docked `SearchView` corner radius (`SearchViewTokens.DockedContainerShape = CornerExtraLarge = 28.0.dp`).
+pub const VIEW_DOCKED_RADIUS: f32 = 28.0
+/// Docked `SearchView` header height (`SearchViewTokens.DockedHeaderContainerHeight = 56.0.dp`).
+pub const VIEW_DOCKED_HEADER_HEIGHT: f32 = 56.0
+/// Docked `SearchView` minimum container height (`SearchBar.kt: DockedExpandedTableMinHeight = 240.dp`).
+pub const VIEW_DOCKED_MIN_HEIGHT: f32 = 240.0
+/// Full-Screen `SearchView` corner radius (`SearchViewTokens.FullScreenContainerShape = CornerNone = 0.0.dp`).
+pub const VIEW_FULL_SCREEN_RADIUS: f32 = 0.0
+/// Full-Screen `SearchView` header height (`SearchViewTokens.FullScreenHeaderContainerHeight = 72.0.dp`).
+pub const VIEW_FULL_SCREEN_HEADER_HEIGHT: f32 = 72.0
+/// Header bottom divider thickness (`1.0` pt in `SearchViewTokens.DividerColor = Outline`).
+pub const VIEW_DIVIDER_HEIGHT: f32 = 1.0
+
+/// Leading & trailing icon optical size (`24.0` pt).
+pub const ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+/// Interactive icon button minimum touch target (`48.0 × 48.0` pt).
+pub const ICON_BUTTON_HIT_SIZE: f32 = material.MIN_TOUCH_TARGET
+/// Visual circular state-layer/ripple pill diameter inside `48×48` header icon buttons (`40.0` pt).
+pub const ICON_BUTTON_VIS_SIZE: f32 = 40.0
+/// Single-line `View.text_field` height centered vertically in `56` / `72` pt headers (`48.0` pt).
+pub const FIELD_HEIGHT: f32 = 48.0
+
+priv const ICON_BUTTON_RADIUS: f32 = 20.0
+priv const VIEWPORT_CLAMP_MARGIN: f32 = 32.0
+priv const FULL_SCREEN_ENTER_DY: f32 = 16.0
+priv const DEFAULT_PANE_TITLE: str = "Search"
+
+// ---------------------------------------------------------------------------
+// 2. Public Types & Pure Zero-Alloc Token / Geometry Resolvers
+// ---------------------------------------------------------------------------
+
+/// Presentation variant for Material 3 `SearchView`.
+@derive(Copy, Eq, Hash, Show)
+pub enum SearchViewVariant {
+    /// Docked card panel: `CornerExtraLarge` (`28` pt), `56` pt header, min height `240` pt
+    /// clamped to viewport, two-layer `Level3` shadows.
+    Docked
+    /// Full-screen modal overlay: `CornerNone` (`0` pt), `72` pt header, `overlay: true,
+    /// blocks_input: true`, `Role.Dialog` + pane title, `Escape` dismissal.
+    FullScreen
+}
+
+/// Discrete control actions emitted by `SearchBar` and `SearchView`.
+@derive(Copy, Eq, Hash, Show)
+pub enum SearchAction {
+    /// Leading `Search` (or custom) button clicked when `leading_interactive: true`.
+    LeadingClick
+    /// Trailing `Close` clear button clicked (visible when query is non-empty).
+    Clear
+    /// Leading `ArrowBack` button clicked or `Escape` pressed in `SearchView`.
+    Close
+    /// `Enter` pressed while focused in the search query `View.text_field`.
+    Submit
+    /// Search input focus state changed (`true` on focus, `false` on blur; emitted when `track_focus: true`).
+    FocusChanged(bool)
+}
+
+/// Unified event payload for stateless `search_bar`, `search_bar_with`, and `search_view`.
+pub enum SearchEvent {
+    /// Live text edit from `View.text_field` (apply via `field.apply_change(move ch)`).
+    Change(ui.FieldChange)
+    /// Discrete control action (`LeadingClick`, `Clear`, `Close`, `Submit`, `FocusChanged`).
+    Action(SearchAction)
+}
+
+/// Responsive vertical height bounds (`min_h`, `max_h`) for a Docked `SearchView`.
+@derive(Copy, Eq, Hash, Show)
+pub struct DockedHeightBounds {
+    pub min_h: f32
+    pub max_h: f32
+}
+
+/// Configuration for `search_bar`, `search_bar_with`, `press_search_bar`, and
+/// `press_search_bar_with` (`<= 64` B).
+@derive(Copy, Eq)
+pub struct SearchBarStyle {
+    /// Two-layer Key + Ambient shadow elevation (`Level3` default per `SearchBarTokens.ContainerElevation`).
+    pub elevation: material.surface.Elevation = .Level3
+    /// Optional leading icon (`Icon.Search` default; `.None` omits leading icon).
+    pub leading_icon: Option<material.icon.Icon> = .Some(.Search)
+    /// When `true`, renders the leading icon as an interactive `48×48` button emitting `SearchAction.LeadingClick`.
+    pub leading_interactive: bool = false
+    /// When `true`, displays a trailing `48×48` `Close` clear button whenever `field.value` is non-empty.
+    pub show_clear: bool = true
+    /// When `true`, attaches `InputMask.focus_change()` on the input field to emit `SearchAction.FocusChanged`.
+    pub track_focus: bool = false
+    /// Maximum width in logical points (`BAR_MAX_WIDTH = 720.0` pt default; `0.0` = unconstrained `.Fill`).
+    pub max_width: f32 = BAR_MAX_WIDTH
+    /// Optional container color override (`.None` uses `Theme.colors().surface_container_high`).
+    pub container_color: Option<ui.Color> = .None
+}
+
+/// Configuration for `search_view` and `press_search_view` (`<= 64` B).
+@derive(Copy, Eq)
+pub struct SearchViewStyle {
+    /// `Docked` (`28` pt rounded, `56` pt header) or `FullScreen` (`0` pt sharp overlay, `72` pt header).
+    pub variant: SearchViewVariant = .Docked
+    /// Two-layer Key + Ambient shadow elevation (`Level3` default per `SearchViewTokens.ContainerElevation`).
+    pub elevation: material.surface.Elevation = .Level3
+    /// When `true`, displays a trailing `48×48` `Close` clear button whenever `field.value` is non-empty.
+    pub show_clear: bool = true
+    /// When `true`, pressing `Escape` emits `SearchAction.Close` (`true` default).
+    pub dismiss_on_escape: bool = true
+    /// When `true`, attaches `InputMask.focus_change()` on the input field to emit `SearchAction.FocusChanged`.
+    pub track_focus: bool = false
+    /// Maximum width in logical points for `Docked` mode (`BAR_MAX_WIDTH = 720.0` pt default; `0.0` = unconstrained).
+    pub max_width: f32 = BAR_MAX_WIDTH
+    /// Minimum height in logical points for `Docked` mode (`VIEW_DOCKED_MIN_HEIGHT = 240.0` pt, clamped to viewport).
+    pub min_height: f32 = VIEW_DOCKED_MIN_HEIGHT
+    /// Optional maximum height in logical points for `Docked` mode (`0.0` clamps automatically to viewport).
+    pub max_height: f32 = 0.0
+    /// Inner padding applied to the scrollable results/suggestions `body` container.
+    pub body_pad: ui.Insets = ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 8.0, specified: true }
+    /// Vertical gap between items inside the scrollable `body` container (`0.0` default for dense lists).
+    pub body_gap: f32 = 0.0
+}
+
+/// Resolved Material 3 1.5.0-alpha15 `SearchBar` color, shape, and two-layer shadow tokens.
+@derive(Eq)
+pub struct ResolvedSearchBar {
+    pub container: ui.Color
+    pub input_text: ui.Color
+    pub supporting_text: ui.Color
+    pub leading_icon: ui.Color
+    pub trailing_icon: ui.Color
+    pub focus_indicator: ui.Color
+    pub shape: material.shape.Shape
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+}
+
+/// Resolved Material 3 1.5.0-alpha15 `SearchView` color, divider, header height, shape,
+/// and two-layer shadow tokens.
+@derive(Eq)
+pub struct ResolvedSearchView {
+    pub container: ui.Color
+    pub input_text: ui.Color
+    pub supporting_text: ui.Color
+    pub leading_icon: ui.Color
+    pub trailing_icon: ui.Color
+    pub divider: ui.Color
+    pub header_height: f32
+    pub shape: material.shape.Shape
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+/// Resolves all verbatim Compose `material3:1.5.0-alpha15` `SearchBarTokens` against
+/// `scheme` and `shapes` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_search_bar_tokens(
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+    style: SearchBarStyle = SearchBarStyle {},
+) -> ResolvedSearchBar {
+    ResolvedSearchBar {
+        container: style.container_color ?? scheme.surface_container_high
+        input_text: scheme.on_surface
+        supporting_text: scheme.on_surface_variant
+        leading_icon: scheme.on_surface
+        trailing_icon: scheme.on_surface_variant
+        focus_indicator: scheme.secondary
+        shape: shapes.get(.Full)
+        elevation: style.elevation
+        shadows: material.surface.Shadow.pair_for_level(style.elevation, scheme.is_dark())
+    }
+}
+
+/// Resolves all verbatim Compose `material3:1.5.0-alpha15` `SearchViewTokens` against
+/// `scheme` and `shapes` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_search_view_tokens(
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+    style: SearchViewStyle = SearchViewStyle {},
+) -> ResolvedSearchView {
+    let (header_height, shape) = match style.variant {
+        .Docked => (VIEW_DOCKED_HEADER_HEIGHT, shapes.get(.ExtraLarge))
+        .FullScreen => (VIEW_FULL_SCREEN_HEADER_HEIGHT, shapes.get(.None))
+    }
+    ResolvedSearchView {
+        container: scheme.surface_container_high
+        input_text: scheme.on_surface
+        supporting_text: scheme.on_surface_variant
+        leading_icon: scheme.on_surface
+        trailing_icon: scheme.on_surface_variant
+        divider: scheme.outline
+        header_height
+        shape
+        elevation: style.elevation
+        shadows: material.surface.Shadow.pair_for_level(style.elevation, scheme.is_dark())
+    }
+}
+
+/// Computes viewport-clamped `(min_h, max_h)` height bounds for a Docked `SearchView`
+/// (`VIEW_DOCKED_MIN_HEIGHT = 240.0` pt default, clamped to `vp_h - 32.0` on short screens
+/// so the docked container never overflows the viewport).
+@budget(max_heap_allocs: 0)
+pub fn resolve_docked_height_bounds(
+    vp_h: f32,
+    requested_min_h: f32 = VIEW_DOCKED_MIN_HEIGHT,
+    requested_max_h: f32 = 0.0,
+) -> DockedHeightBounds {
+    let vh = clean_nonneg(vp_h)
+    let base_min = clean_nonneg(requested_min_h)
+    let raw_min = if base_min > 0.0 { base_min } else { VIEW_DOCKED_MIN_HEIGHT }
+    let req_max = clean_nonneg(requested_max_h)
+    let vp_cap: f32 = if !(vh > 0.0) {
+        if req_max > 0.0 { req_max } else { std.num.max<f32>(raw_min, 420.0) }
+    } else if vh > VIEWPORT_CLAMP_MARGIN + VIEW_DOCKED_HEADER_HEIGHT {
+        vh - VIEWPORT_CLAMP_MARGIN
+    } else {
+        vh
+    }
+    let max_h = if req_max > 0.0 {
+        std.num.min<f32>(req_max, vp_cap)
+    } else {
+        vp_cap
+    }
+    let min_h = std.num.min<f32>(raw_min, max_h)
+    DockedHeightBounds { min_h, max_h }
+}
+
+/// Returns the deterministic `ui.Id` of the inner `View.text_field` inside a `SearchBar`
+/// whose outer container ID is `bar_id`.
+@budget(max_heap_allocs: 0)
+pub fn search_bar_input_id(bar_id: ui.Id) -> ui.Id {
+    bar_id.child("face").child("row").child("input")
+}
+
+/// Returns the deterministic `ui.Id` of the inner `View.text_field` inside a `SearchView`
+/// whose outer container ID is `view_id`.
+@budget(max_heap_allocs: 0)
+pub fn search_view_input_id(view_id: ui.Id) -> ui.Id {
+    view_id.child("face").child("header").child("input")
+}
+
+// ---------------------------------------------------------------------------
+// 3. Internal Icon Buttons, Input Field & Two-Layer Shadow Helpers
+// ---------------------------------------------------------------------------
+
+priv fn draw_header_icon_button_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    fg: ui.Color,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let clear_fg = fg.with_alpha(0.0)
+    let pill_st = v.style(ui.Style {
+        bg: .Some(clear_fg)
+        hover_bg: .Some(material.surface.state_layer(clear_fg, fg, material.surface.HOVER_ALPHA))
+        pressed_bg: .Some(material.surface.state_layer(clear_fg, fg, material.surface.PRESSED_ALPHA))
+        color: .Some(fg)
+        radius: ICON_BUTTON_RADIUS
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+            h: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: ICON_BUTTON_VIS_SIZE }
+            h: .Fixed { pt: ICON_BUTTON_VIS_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            material.icon.draw(mut v, "icon", icon, ICON_SIZE, fg)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+}
+
+priv fn draw_header_icon_button_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    fg: ui.Color,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<SearchAction>) -> Msg,
+    action: SearchAction,
+) needs { material.Theme } {
+    let id = v.scope_id().child(key)
+    let clear_fg = fg.with_alpha(0.0)
+    let ripple = material.surface.sample_ripple(mut v, key, press)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(clear_fg), .Some(clear_fg))
+    } else {
+        (
+            .Some(material.surface.state_layer(clear_fg, fg, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(clear_fg, fg, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let pill_st = v.style(ui.Style {
+        bg: .Some(clear_fg)
+        hover_bg
+        pressed_bg
+        color: .Some(fg)
+        radius: ICON_BUTTON_RADIUS
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    let dx = std.num.max<f32>((press.w - ICON_BUTTON_VIS_SIZE) * 0.5, 0.0)
+    let dy = std.num.max<f32>((press.h - ICON_BUTTON_VIS_SIZE) * 0.5, 0.0)
+    let local_press = material.surface.Press {
+        x: std.num.clamp<f32>(press.x - dx, 0.0, ICON_BUTTON_VIS_SIZE)
+        y: std.num.clamp<f32>(press.y - dy, 0.0, ICON_BUTTON_VIS_SIZE)
+        w: ICON_BUTTON_VIS_SIZE
+        h: ICON_BUTTON_VIS_SIZE
+        ..press
+    }
+    {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+            h: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: ICON_BUTTON_VIS_SIZE }
+            h: .Fixed { pt: ICON_BUTTON_VIS_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        material.surface.paint_ripple(mut v, id, local_press, ripple, fg)
+        v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            material.icon.draw(mut v, "icon", icon, ICON_SIZE, fg)
+        }
+    }
+    v.on_click(on_action(.Activate(action)))
+    v.describe_label(label)
+    material.surface.attach_press(mut v, id, on_action, action)
+}
+
+priv fn draw_static_leading_icon<Msg>(
+    mut v: ui.View<Msg>,
+    icon: material.icon.Icon,
+    fg: ui.Color,
+) {
+    v.row("leading", ui.Box {
+        w: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+        h: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+        align: .Center
+        justify: .Center
+    }) { mut v =>
+        v.decorative()
+        material.icon.draw(mut v, "icon", icon, ICON_SIZE, fg)
+    }
+}
+
+/// Emits the live single-line `View.text_field` with M3 `BodyLarge` typography (`on_surface`
+/// for entered text, `on_surface_variant` for empty placeholder). NEVER emits a duplicate
+/// Blood `v.text` placeholder over `v.text_field` because `host.js:694` renders
+/// `input.placeholder = placeholder` natively on web and `declare_field_with_hint` paints
+/// the placeholder on native/headless.
+priv fn emit_search_input_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    placeholder: str,
+    field: ui.TextField,
+    container_bg: ui.Color,
+    input_fg: ui.Color,
+    placeholder_fg: ui.Color,
+    track_focus: bool,
+    dismiss_on_escape: bool,
+    on_event: fn(move SearchEvent) -> Msg,
+) needs { material.Theme } {
+    let ty = material.Theme.typography()
+    let start_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let font = ty.get(.BodyLarge).font_aligned(start_align)
+    let ink = if field.value.is_empty() { placeholder_fg } else { input_fg }
+    let input_id = v.scope_id().child("input")
+    let field_st = v.style(ui.Style {
+        bg: .Some(container_bg.with_alpha(0.0))
+        color: .Some(ink)
+        font
+        text_align: .Some(start_align)
+        radius: 8.0
+        corners: .Rounded
+        pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0, specified: true }
+        focus_for: input_id
+        transition: .Inherit
+    })
+    v.text_field(
+        "input",
+        placeholder,
+        field,
+        ui.FieldSpec {
+            w: .Fill
+            h: .Fixed { pt: FIELD_HEIGHT }
+            font: .Some(font)
+            style: field_st
+        },
+    ) { move ch => on_event(.Change(move ch)) }
+    v.on_key(.Enter, ui.Mods {}, on_event(.Action(.Submit)))
+    if dismiss_on_escape {
+        v.on_key(.Escape, ui.Mods {}, on_event(.Action(.Close)))
+    }
+    if track_focus {
+        v.on_input_masked(ui.InputMask.focus_change()) { move e =>
+            match e.kind {
+                .Focus => .Send(on_event(.Action(.FocusChanged(true))))
+                .Blur => .Send(on_event(.Action(.FocusChanged(false))))
+                _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn emit_search_input_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    placeholder: str,
+    field: ui.TextField,
+    container_bg: ui.Color,
+    input_fg: ui.Color,
+    placeholder_fg: ui.Color,
+    track_focus: bool,
+    dismiss_on_escape: bool,
+    on_change: fn(move ui.FieldChange) -> Msg,
+    on_action: fn(move material.surface.PressAction<SearchAction>) -> Msg,
+) needs { material.Theme } {
+    let ty = material.Theme.typography()
+    let start_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let font = ty.get(.BodyLarge).font_aligned(start_align)
+    let ink = if field.value.is_empty() { placeholder_fg } else { input_fg }
+    let input_id = v.scope_id().child("input")
+    let field_st = v.style(ui.Style {
+        bg: .Some(container_bg.with_alpha(0.0))
+        color: .Some(ink)
+        font
+        text_align: .Some(start_align)
+        radius: 8.0
+        corners: .Rounded
+        pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0, specified: true }
+        focus_for: input_id
+        transition: .Inherit
+    })
+    v.text_field(
+        "input",
+        placeholder,
+        field,
+        ui.FieldSpec {
+            w: .Fill
+            h: .Fixed { pt: FIELD_HEIGHT }
+            font: .Some(font)
+            style: field_st
+        },
+    ) { move ch => on_change(move ch) }
+    v.on_key(.Enter, ui.Mods {}, on_action(.Activate(.Submit)))
+    if dismiss_on_escape {
+        v.on_key(.Escape, ui.Mods {}, on_action(.Activate(.Close)))
+    }
+    if track_focus {
+        v.on_input_masked(ui.InputMask.focus_change()) { move e =>
+            match e.kind {
+                .Focus => .Send(on_action(.Activate(.FocusChanged(true))))
+                .Blur => .Send(on_action(.Activate(.FocusChanged(false))))
+                _ => .Pass
+            }
+        }
+    }
+}
+
+/// Logical start/end horizontal padding for a `SearchBar` / `SearchView` row.
+/// `pkg/ui`'s `RightToLeft` row layout automatically reflects `Box.pad.left`/`right` to
+/// logical start/end, so we pass `(start_p, end_p)` directly without manually swapping.
+@budget(max_heap_allocs: 0)
+priv fn resolve_bar_row_pad(has_leading: bool, has_trailing_widget: bool) -> ui.Insets {
+    let start_p = if has_leading { HEADER_PAD_X } else { TEXT_EDGE_PAD }
+    let end_p = if has_trailing_widget { HEADER_PAD_X } else { TEXT_EDGE_PAD }
+    ui.Insets { left: start_p, top: 0.0, right: end_p, bottom: 0.0, specified: true }
+}
+
+priv fn describe_search_pane_title<Msg>(mut v: ui.View<Msg>, explicit: str, placeholder: str) {
+    if !explicit.is_empty() {
+        v.describe_pane_title(explicit)
+    } else if !placeholder.is_empty() {
+        v.describe_pane_title(placeholder)
+    } else {
+        v.describe_pane_title(DEFAULT_PANE_TITLE)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Public Entrypoints: `search_bar`, `search_bar_with`, `press_search_bar*`
+// ---------------------------------------------------------------------------
+
+/// Emits a stateless Material 3 `SearchBar` (`56` pt height, `CornerFull` `28` pt capsule,
+/// `surface_container_high`, configurable two-layer `Level3` Key + Ambient shadows, `BodyLarge`
+/// live `View.text_field`, leading `Search` icon, and automatic trailing `Close` clear button
+/// when `field.value` is non-empty) with a custom trailing slot `trailing`.
+pub fn search_bar_with<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    placeholder: str,
+    field: ui.TextField,
+    style: SearchBarStyle,
+    on_event: fn(move SearchEvent) -> Msg,
+    trailing: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let tok = resolve_search_bar_tokens(scheme, shapes, style)
+    let max_w = clean_nonneg(style.max_width)
+    let show_clear_btn = style.show_clear && !field.value.is_empty()
+    let row_pad = resolve_bar_row_pad(style.leading_icon is .Some(_), true)
+
+    let amb_st = v.style(tok.shape.apply(tok.shadows.ambient.apply(ui.Style {
+        bg: .None
+        pad: ui.Insets.zero()
+        clip_children: false
+        transition: .Inherit
+    })))
+    let face_st = v.style(tok.shape.apply(tok.shadows.key.apply(ui.Style {
+        bg: .Some(tok.container)
+        color: .Some(tok.input_text)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    })))
+
+    let og: ui.Group = v.open_stack(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: BAR_HEIGHT }
+        max_w
+        style: amb_st
+    })
+    defer v.end(move og)
+
+    let fg: ui.Group = v.open_stack("face", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: face_st
+    })
+    defer v.end(move fg)
+
+    let rg: ui.Group = v.open_row("row", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: row_pad
+        align: .Center
+    })
+    defer v.end(move rg)
+
+    match style.leading_icon {
+        .Some(ic) => {
+            if style.leading_interactive {
+                draw_header_icon_button_stateless(
+                    mut v, "leading", ic, ic.name(), tok.leading_icon,
+                    on_event(.Action(.LeadingClick)),
+                )
+            } else {
+                draw_static_leading_icon(mut v, ic, tok.leading_icon)
+            }
+        }
+        .None => {}
+    }
+
+    emit_search_input_stateless(
+        mut v, placeholder, field, tok.container, tok.input_text, tok.supporting_text,
+        style.track_focus, false, on_event,
+    )
+
+    if show_clear_btn {
+        draw_header_icon_button_stateless(
+            mut v, "clear", .Close, "Clear search", tok.trailing_icon,
+            on_event(.Action(.Clear)),
+        )
+    }
+
+    let trailing_fg = tok.trailing_icon
+    trailing(mut v, move trailing_fg)
+}
+
+/// Emits a stateless Material 3 `SearchBar` (`56` pt height, `CornerFull` `28` pt capsule,
+/// `surface_container_high`, configurable two-layer `Level3` shadows, `BodyLarge` live
+/// `View.text_field`, leading `Search` icon, and automatic trailing `Close` clear button
+/// when `field.value` is non-empty).
+pub fn search_bar<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    placeholder: str,
+    field: ui.TextField,
+    style: SearchBarStyle,
+    on_event: fn(move SearchEvent) -> Msg,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let tok = resolve_search_bar_tokens(scheme, shapes, style)
+    let max_w = clean_nonneg(style.max_width)
+    let show_clear_btn = style.show_clear && !field.value.is_empty()
+    let row_pad = resolve_bar_row_pad(style.leading_icon is .Some(_), show_clear_btn)
+
+    let amb_st = v.style(tok.shape.apply(tok.shadows.ambient.apply(ui.Style {
+        bg: .None
+        pad: ui.Insets.zero()
+        clip_children: false
+        transition: .Inherit
+    })))
+    let face_st = v.style(tok.shape.apply(tok.shadows.key.apply(ui.Style {
+        bg: .Some(tok.container)
+        color: .Some(tok.input_text)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    })))
+
+    let og: ui.Group = v.open_stack(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: BAR_HEIGHT }
+        max_w
+        style: amb_st
+    })
+    defer v.end(move og)
+
+    let fg: ui.Group = v.open_stack("face", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: face_st
+    })
+    defer v.end(move fg)
+
+    let rg: ui.Group = v.open_row("row", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: row_pad
+        align: .Center
+    })
+    defer v.end(move rg)
+
+    match style.leading_icon {
+        .Some(ic) => {
+            if style.leading_interactive {
+                draw_header_icon_button_stateless(
+                    mut v, "leading", ic, ic.name(), tok.leading_icon,
+                    on_event(.Action(.LeadingClick)),
+                )
+            } else {
+                draw_static_leading_icon(mut v, ic, tok.leading_icon)
+            }
+        }
+        .None => {}
+    }
+
+    emit_search_input_stateless(
+        mut v, placeholder, field, tok.container, tok.input_text, tok.supporting_text,
+        style.track_focus, false, on_event,
+    )
+
+    if show_clear_btn {
+        draw_header_icon_button_stateless(
+            mut v, "clear", .Close, "Clear search", tok.trailing_icon,
+            on_event(.Action(.Clear)),
+        )
+    }
+}
+
+/// Emits an expressive Material 3 `SearchBar` with clipped circular press ripples on
+/// interactive leading and trailing clear buttons (`PressAction<SearchAction>`) plus a custom
+/// trailing slot `trailing`.
+pub fn press_search_bar_with<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    placeholder: str,
+    field: ui.TextField,
+    style: SearchBarStyle,
+    press: material.surface.Press,
+    on_change: fn(move ui.FieldChange) -> Msg,
+    on_action: fn(move material.surface.PressAction<SearchAction>) -> Msg,
+    trailing: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let tok = resolve_search_bar_tokens(scheme, shapes, style)
+    let max_w = clean_nonneg(style.max_width)
+    let show_clear_btn = style.show_clear && !field.value.is_empty()
+    let row_pad = resolve_bar_row_pad(style.leading_icon is .Some(_), true)
+
+    let amb_st = v.style(tok.shape.apply(tok.shadows.ambient.apply(ui.Style {
+        bg: .None
+        pad: ui.Insets.zero()
+        clip_children: false
+        transition: .Inherit
+    })))
+    let face_st = v.style(tok.shape.apply(tok.shadows.key.apply(ui.Style {
+        bg: .Some(tok.container)
+        color: .Some(tok.input_text)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    })))
+
+    let og: ui.Group = v.open_stack(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: BAR_HEIGHT }
+        max_w
+        style: amb_st
+    })
+    defer v.end(move og)
+
+    let fg: ui.Group = v.open_stack("face", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: face_st
+    })
+    defer v.end(move fg)
+
+    let rg: ui.Group = v.open_row("row", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: row_pad
+        align: .Center
+    })
+    defer v.end(move rg)
+
+    match style.leading_icon {
+        .Some(ic) => {
+            if style.leading_interactive {
+                draw_header_icon_button_pressable(
+                    mut v, "leading", ic, ic.name(), tok.leading_icon,
+                    press, on_action, .LeadingClick,
+                )
+            } else {
+                draw_static_leading_icon(mut v, ic, tok.leading_icon)
+            }
+        }
+        .None => {}
+    }
+
+    emit_search_input_pressable(
+        mut v, placeholder, field, tok.container, tok.input_text, tok.supporting_text,
+        style.track_focus, false, on_change, on_action,
+    )
+
+    if show_clear_btn {
+        draw_header_icon_button_pressable(
+            mut v, "clear", .Close, "Clear search", tok.trailing_icon,
+            press, on_action, .Clear,
+        )
+    }
+
+    let trailing_fg = tok.trailing_icon
+    trailing(mut v, move trailing_fg)
+}
+
+/// Emits an expressive Material 3 `SearchBar` with clipped circular press ripples on
+/// interactive leading and trailing clear buttons (`PressAction<SearchAction>`).
+pub fn press_search_bar<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    placeholder: str,
+    field: ui.TextField,
+    style: SearchBarStyle,
+    press: material.surface.Press,
+    on_change: fn(move ui.FieldChange) -> Msg,
+    on_action: fn(move material.surface.PressAction<SearchAction>) -> Msg,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let tok = resolve_search_bar_tokens(scheme, shapes, style)
+    let max_w = clean_nonneg(style.max_width)
+    let show_clear_btn = style.show_clear && !field.value.is_empty()
+    let row_pad = resolve_bar_row_pad(style.leading_icon is .Some(_), show_clear_btn)
+
+    let amb_st = v.style(tok.shape.apply(tok.shadows.ambient.apply(ui.Style {
+        bg: .None
+        pad: ui.Insets.zero()
+        clip_children: false
+        transition: .Inherit
+    })))
+    let face_st = v.style(tok.shape.apply(tok.shadows.key.apply(ui.Style {
+        bg: .Some(tok.container)
+        color: .Some(tok.input_text)
+        pad: ui.Insets.zero()
+        clip_children: true
+        transition: .Inherit
+    })))
+
+    let og: ui.Group = v.open_stack(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: BAR_HEIGHT }
+        max_w
+        style: amb_st
+    })
+    defer v.end(move og)
+
+    let fg: ui.Group = v.open_stack("face", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: face_st
+    })
+    defer v.end(move fg)
+
+    let rg: ui.Group = v.open_row("row", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: row_pad
+        align: .Center
+    })
+    defer v.end(move rg)
+
+    match style.leading_icon {
+        .Some(ic) => {
+            if style.leading_interactive {
+                draw_header_icon_button_pressable(
+                    mut v, "leading", ic, ic.name(), tok.leading_icon,
+                    press, on_action, .LeadingClick,
+                )
+            } else {
+                draw_static_leading_icon(mut v, ic, tok.leading_icon)
+            }
+        }
+        .None => {}
+    }
+
+    emit_search_input_pressable(
+        mut v, placeholder, field, tok.container, tok.input_text, tok.supporting_text,
+        style.track_focus, false, on_change, on_action,
+    )
+
+    if show_clear_btn {
+        draw_header_icon_button_pressable(
+            mut v, "clear", .Close, "Clear search", tok.trailing_icon,
+            press, on_action, .Clear,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Public Entrypoints: `search_view` & `press_search_view`
+// ---------------------------------------------------------------------------
+
+priv fn emit_search_view_body<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    body_pad: ui.Insets,
+    body_gap: f32,
+    fg: ui.Color,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) {
+    let bg: ui.Group = v.open_scroll("body", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: body_pad
+        gap: clean_nonneg(body_gap)
+    })
+    defer v.end(move bg)
+    body(mut v, move fg)
+}
+
+/// Emits a stateless Material 3 `SearchView` (`Docked` or `FullScreen`) when `open` is `true`
+/// (emits 0 nodes when `open` is `false`).
+///
+/// - `Docked`: `CornerExtraLarge` (`28` pt), `56` pt header, min height `240` pt clamped to
+///   viewport, two-layer `Level3` shadows.
+/// - `FullScreen`: `CornerNone` (`0` pt), `72` pt header, `overlay: true, blocks_input: true`,
+///   two-layer `Level3` shadows, `v.describe_dialog()`, `v.describe_pane_title(...)`, and
+///   `Escape` dismissal.
+///
+/// Both variants share `surface_container_high`, `1` pt `scheme.outline` header divider,
+/// leading `48×48` `ArrowBack` button emitting `SearchAction.Close`, live `View.text_field`
+/// query input (zero duplicate placeholder), trailing `48×48` `Close` clear button when
+/// non-empty, and a composable scrollable `body` slot receiving `scheme.on_surface`.
+pub fn search_view<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    placeholder: str,
+    field: ui.TextField,
+    style: SearchViewStyle,
+    on_event: fn(move SearchEvent) -> Msg,
+    pane_title: str = "",
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    if !open { return }
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let tok = resolve_search_view_tokens(scheme, shapes, style)
+    let is_full = style.variant is .FullScreen
+    let show_clear_btn = style.show_clear && !field.value.is_empty()
+    let header_pad = resolve_bar_row_pad(true, show_clear_btn)
+
+    let (outer_w, outer_h, min_h, max_w, max_h): (ui.Sizing, ui.Sizing, f32, f32, f32) = if is_full {
+        (.Fill, .Fill, 0.0, 0.0, 0.0)
+    } else {
+        let hb = resolve_docked_height_bounds(v.vp().h, style.min_height, style.max_height)
+        (.Fill, .Fixed { pt: hb.min_h }, hb.min_h, clean_nonneg(style.max_width), hb.max_h)
+    }
+
+    let amb_st = v.style(tok.shape.apply(tok.shadows.ambient.apply(ui.Style {
+        overlay: is_full
+        blocks_input: is_full
+        bg: .None
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: is_full
+        fade_exit: is_full
+        enter_dy: if is_full { FULL_SCREEN_ENTER_DY } else { 0.0 }
+        transition: .Inherit
+    })))
+    let face_st = v.style(tok.shape.apply(tok.shadows.key.apply(ui.Style {
+        overlay: is_full
+        blocks_input: is_full
+        bg: .Some(tok.container)
+        color: .Some(tok.input_text)
+        pad: ui.Insets.zero()
+        clip_children: true
+        fade_enter: is_full
+        fade_exit: is_full
+        transition: .Inherit
+    })))
+
+    let og: ui.Group = v.open_stack(key, ui.Box {
+        w: outer_w
+        h: outer_h
+        min_h
+        max_w
+        max_h
+        style: amb_st
+    })
+    defer v.end(move og)
+
+    let fg: ui.Group = v.open_col("face", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: face_st
+    })
+    defer v.end(move fg)
+
+    if is_full {
+        v.describe_dialog()
+        describe_search_pane_title(mut v, pane_title, placeholder)
+    }
+    if style.dismiss_on_escape {
+        v.key(.Escape, ui.Mods {}, on_event(.Action(.Close)))
+    }
+
+    {
+        let hg: ui.Group = v.open_row("header", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: tok.header_height }
+            pad: header_pad
+            align: .Center
+        })
+        defer v.end(move hg)
+
+        draw_header_icon_button_stateless(
+            mut v, "back", .ArrowBack, "Back", tok.leading_icon,
+            on_event(.Action(.Close)),
+        )
+        emit_search_input_stateless(
+            mut v, placeholder, field, tok.container, tok.input_text, tok.supporting_text,
+            style.track_focus, style.dismiss_on_escape, on_event,
+        )
+        if show_clear_btn {
+            draw_header_icon_button_stateless(
+                mut v, "clear", .Close, "Clear search", tok.trailing_icon,
+                on_event(.Action(.Clear)),
+            )
+        }
+    }
+
+    material.horizontal_divider(
+        mut v, "header_divider",
+        material.DividerStyle {
+            thickness: VIEW_DIVIDER_HEIGHT
+            color: .Some(tok.divider)
+        },
+    )
+
+    let body_fg = tok.input_text
+    emit_search_view_body(mut v, style.body_pad, style.body_gap, body_fg, body)
+}
+
+/// Emits an expressive Material 3 `SearchView` (`Docked` or `FullScreen`) with clipped
+/// circular press ripples on the leading `48×48` `ArrowBack` button and trailing `Close`
+/// clear button via `PressAction<SearchAction>`.
+///
+/// Emits 0 nodes when `open` is `false`.
+pub fn press_search_view<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    placeholder: str,
+    field: ui.TextField,
+    style: SearchViewStyle,
+    press: material.surface.Press,
+    on_change: fn(move ui.FieldChange) -> Msg,
+    on_action: fn(move material.surface.PressAction<SearchAction>) -> Msg,
+    pane_title: str = "",
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    if !open { return }
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let tok = resolve_search_view_tokens(scheme, shapes, style)
+    let is_full = style.variant is .FullScreen
+    let show_clear_btn = style.show_clear && !field.value.is_empty()
+    let header_pad = resolve_bar_row_pad(true, show_clear_btn)
+
+    let (outer_w, outer_h, min_h, max_w, max_h): (ui.Sizing, ui.Sizing, f32, f32, f32) = if is_full {
+        (.Fill, .Fill, 0.0, 0.0, 0.0)
+    } else {
+        let hb = resolve_docked_height_bounds(v.vp().h, style.min_height, style.max_height)
+        (.Fill, .Fixed { pt: hb.min_h }, hb.min_h, clean_nonneg(style.max_width), hb.max_h)
+    }
+
+    let amb_st = v.style(tok.shape.apply(tok.shadows.ambient.apply(ui.Style {
+        overlay: is_full
+        blocks_input: is_full
+        bg: .None
+        pad: ui.Insets.zero()
+        clip_children: false
+        fade_enter: is_full
+        fade_exit: is_full
+        enter_dy: if is_full { FULL_SCREEN_ENTER_DY } else { 0.0 }
+        transition: .Inherit
+    })))
+    let face_st = v.style(tok.shape.apply(tok.shadows.key.apply(ui.Style {
+        overlay: is_full
+        blocks_input: is_full
+        bg: .Some(tok.container)
+        color: .Some(tok.input_text)
+        pad: ui.Insets.zero()
+        clip_children: true
+        fade_enter: is_full
+        fade_exit: is_full
+        transition: .Inherit
+    })))
+
+    let og: ui.Group = v.open_stack(key, ui.Box {
+        w: outer_w
+        h: outer_h
+        min_h
+        max_w
+        max_h
+        style: amb_st
+    })
+    defer v.end(move og)
+
+    let fg: ui.Group = v.open_col("face", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: face_st
+    })
+    defer v.end(move fg)
+
+    if is_full {
+        v.describe_dialog()
+        describe_search_pane_title(mut v, pane_title, placeholder)
+    }
+    if style.dismiss_on_escape {
+        v.key(.Escape, ui.Mods {}, on_action(.Activate(.Close)))
+    }
+
+    {
+        let hg: ui.Group = v.open_row("header", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: tok.header_height }
+            pad: header_pad
+            align: .Center
+        })
+        defer v.end(move hg)
+
+        draw_header_icon_button_pressable(
+            mut v, "back", .ArrowBack, "Back", tok.leading_icon,
+            press, on_action, .Close,
+        )
+        emit_search_input_pressable(
+            mut v, placeholder, field, tok.container, tok.input_text, tok.supporting_text,
+            style.track_focus, style.dismiss_on_escape, on_change, on_action,
+        )
+        if show_clear_btn {
+            draw_header_icon_button_pressable(
+                mut v, "clear", .Close, "Clear search", tok.trailing_icon,
+                press, on_action, .Clear,
+            )
+        }
+    }
+
+    material.horizontal_divider(
+        mut v, "header_divider",
+        material.DividerStyle {
+            thickness: VIEW_DIVIDER_HEIGHT
+            color: .Some(tok.divider)
+        },
+    )
+
+    let body_fg = tok.input_text
+    emit_search_view_body(mut v, style.body_pad, style.body_gap, body_fg, body)
+}

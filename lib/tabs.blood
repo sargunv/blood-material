@@ -1,0 +1,909 @@
+/// Material 3 Expressive Tabs (`Primary` & `Secondary`) built on Blood `pkg/ui`.
+///
+/// Mirrors `androidx.compose.material3:material3:1.5.0-alpha15`
+/// (`PrimaryNavigationTabTokens.kt`, `SecondaryNavigationTabTokens.kt`, `TabRow.kt`):
+/// - **Primary Tabs**: `48` pt text-only / icon-only or `64` pt icon+label height, `3` pt tall
+///   rounded-top (`3` pt top-left & top-right corners) `scheme.primary` active indicator inset
+///   to label/icon content width (min `24` pt), `scheme.primary` active / `on_surface_variant`
+///   inactive `TitleSmall` typography & `24` pt icons, `scheme.surface` container, and `1` pt
+///   `scheme.surface_variant` bottom divider.
+/// - **Secondary Tabs**: `48` pt height, `2` pt tall full-width sharp `scheme.primary` active
+///   indicator, `scheme.on_surface` active / `on_surface_variant` inactive `TitleSmall`
+///   typography & `24` pt icons, `scheme.surface` container, and `1` pt `scheme.surface_variant`
+///   bottom divider.
+/// - **Unique `View.shared(shared_tag)` isolation**: accepts caller-scoped `shared_tag: str = ""`
+///   (applied on the active indicator only when non-empty so multiple tab bars on the same page
+///   never steal each other's shared-element glide).
+/// - Optional `material.BadgeKind` per tab, `enabled` state, `scrollable` mode (`90` pt min tab
+///   width & `52` pt edge padding per `TabRow.kt`), `4.0` pt inset focus anchors (zero sibling
+///   occlusion of `+3.5` pt focus rings), fringe-free `fg.with_alpha(0.0)` hover fills,
+///   `ui.SELECTABLE | ui.SELECTED` + `ui.DISABLED` semantics, `Style.transition: .Inherit`,
+///   RTL mirroring via `v.rtl()`, and zero warm-frame heap allocations.
+namespace material.tabs
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Compose 1.5.0-alpha15 Tab Tokens & Constants
+// ---------------------------------------------------------------------------
+
+/// Primary tab container height for text-only or icon-only tabs (`PrimaryNavigationTabTokens.ContainerHeight`).
+pub const PRIMARY_HEIGHT_TEXT: f32 = 48.0
+/// Primary tab container height when both icon and label are shown (`PrimaryNavigationTabTokens.IconAndLabelTextContainerHeight`).
+pub const PRIMARY_HEIGHT_ICON_AND_LABEL: f32 = 64.0
+/// Secondary tab container height (`SecondaryNavigationTabTokens.ContainerHeight`).
+pub const SECONDARY_HEIGHT: f32 = 48.0
+
+/// Primary active indicator thickness (`PrimaryNavigationTabTokens.ActiveIndicatorHeight`).
+pub const PRIMARY_INDICATOR_HEIGHT: f32 = 3.0
+/// Primary active indicator top corner radius (`PrimaryNavigationTabTokens.ActiveIndicatorShape = RoundedCornerShape(3.0.dp)`).
+pub const PRIMARY_INDICATOR_RADIUS: f32 = 3.0
+/// Minimum width of a Primary active indicator (`TabRow.kt: maxOf(contentWidth, 24.dp)`).
+pub const PRIMARY_INDICATOR_MIN_WIDTH: f32 = 24.0
+/// Secondary active indicator thickness (`2.0.dp` full-width sharp bar).
+pub const SECONDARY_INDICATOR_HEIGHT: f32 = 2.0
+
+/// Bottom divider height (`SecondaryNavigationTabTokens.DividerHeight = 1.0.dp`).
+pub const DIVIDER_HEIGHT: f32 = 1.0
+/// Tab icon optical size (`PrimaryNavigationTabTokens.IconSize` / `SecondaryNavigationTabTokens.IconSize = 24.0.dp`).
+pub const ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+/// Horizontal text padding inside a tab (`Tab.kt: HorizontalTextPadding = 16.dp`).
+pub const HORIZONTAL_TEXT_PAD: f32 = 16.0
+/// Minimum tab width in scrollable tab rows (`TabRow.kt: ScrollableTabRowMinTabWidth = 90.dp`).
+pub const SCROLLABLE_MIN_TAB_WIDTH: f32 = 90.0
+/// Leading/trailing edge padding in scrollable tab rows (`TabRow.kt: ScrollableTabRowEdgeStartPadding = 52.dp`).
+pub const SCROLLABLE_EDGE_PADDING: f32 = 52.0
+
+/// Inset (pt) for each tab's decorative `focus_for` anchor so `pkg/ui`'s `+3.5` pt outset
+/// focus ring stays strictly inside `[tab.x + 0.5, tab.x + tab.w - 0.5]` and is never
+/// occluded by adjacent tabs or clipped at container edges.
+pub const FOCUS_INSET: f32 = 4.0
+
+priv const PRIMARY_ICON_LABEL_GAP: f32 = 2.0
+priv const SECONDARY_ICON_LABEL_GAP: f32 = 8.0
+priv const INLINE_BADGE_GAP: f32 = 6.0
+priv const TAB_TEXT_HEADROOM: f32 = 1.16
+priv const TAB_TEXT_EXTRA_PT: f32 = 6.0
+priv const FOCUS_ANCHOR_RADIUS: f32 = 4.0
+
+// ---------------------------------------------------------------------------
+// 2. Public Types & Pure Zero-Alloc Token Resolvers
+// ---------------------------------------------------------------------------
+
+/// Visual hierarchy variant for Material 3 Tabs (`Primary` vs `Secondary`).
+@derive(Copy, Eq, Hash, Show)
+pub enum TabVariant {
+    /// Primary navigation tabs: `48` pt text-only or `64` pt icon+label, `3` pt rounded-top
+    /// indicator inset to content width, `primary` active ink.
+    Primary
+    /// Secondary content tabs: `48` pt height, `2` pt full-width sharp indicator,
+    /// `on_surface` active ink.
+    Secondary
+}
+
+/// One tab entry in `tab_row` or `press_tab_row`.
+@derive(Eq)
+pub struct TabItem {
+    /// Concise tab label rendered in `TitleSmall`.
+    pub label: str = ""
+    /// Optional `24` pt Material Symbol icon (stacked above label in `Primary`, leading in `Secondary`).
+    pub icon: Option<material.icon.Icon> = .None
+    /// Optional Material 3 badge (`Dot`, `Count`, or `Label`) anchored to the icon (or inline beside text-only labels).
+    pub badge: Option<material.BadgeKind> = .None
+    /// Visual styling for `badge` (`decorative: true` by default since the tab owns the accessible label).
+    pub badge_style: material.BadgeStyle = material.BadgeStyle { decorative: true }
+    /// Whether this tab can be activated (`true` by default).
+    pub enabled: bool = true
+}
+
+/// Presentation and layout options for `tab_row` and `press_tab_row` (`<= 64` B).
+@derive(Copy, Eq)
+pub struct TabRowStyle {
+    /// `Primary` or `Secondary` tab specification.
+    pub variant: TabVariant = .Primary
+    /// When `true`, tabs size to at least `min_tab_width` (`90` pt default) with `edge_padding`
+    /// (`52` pt default) instead of dividing available width equally.
+    pub scrollable: bool = false
+    /// Renders the `1.0` pt `scheme.surface_variant` bottom divider when `true`.
+    pub show_divider: bool = true
+    /// Minimum width per tab in scrollable mode (`SCROLLABLE_MIN_TAB_WIDTH = 90.0` pt).
+    pub min_tab_width: f32 = SCROLLABLE_MIN_TAB_WIDTH
+    /// Leading/trailing edge padding in scrollable mode (`SCROLLABLE_EDGE_PADDING = 52.0` pt).
+    pub edge_padding: f32 = SCROLLABLE_EDGE_PADDING
+    /// Optional container background override (`.None` uses `Theme.colors().surface`).
+    pub container_color: Option<ui.Color> = .None
+    /// Optional active indicator color override (`.None` uses `Theme.colors().primary`).
+    pub indicator_color: Option<ui.Color> = .None
+    /// Outer corner radius (pt) of an enclosing rounded clip container (`0.0` default).
+    /// When positive, outer corners of the first/last tabs' inset focus anchors curve
+    /// concentrically (`max(corner_radius - FOCUS_INSET, 0.0)`) so `+3.5` pt focus rings
+    /// stay 100% unclipped inside rounded cards/frames in both LTR and RTL.
+    pub corner_radius: f32 = 0.0
+}
+
+/// Resolved Material 3 1.5.0-alpha15 Tab Row color and geometry tokens.
+@derive(Eq)
+pub struct ResolvedTabRow {
+    pub container: ui.Color
+    pub active_label: ui.Color
+    pub active_icon: ui.Color
+    pub inactive_label: ui.Color
+    pub inactive_icon: ui.Color
+    pub disabled_content: ui.Color
+    pub indicator: ui.Color
+    pub divider: ui.Color
+    pub indicator_height: f32
+    pub indicator_radius: f32
+    pub min_height: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+/// Zero-allocation deterministic key for tab `index`.
+@budget(max_heap_allocs: 0)
+priv fn tab_key(index: u64) -> str {
+    match index {
+        0u64 => "0"
+        1u64 => "1"
+        2u64 => "2"
+        3u64 => "3"
+        4u64 => "4"
+        5u64 => "5"
+        6u64 => "6"
+        7u64 => "7"
+        8u64 => "8"
+        9u64 => "9"
+        10u64 => "10"
+        11u64 => "11"
+        12u64 => "12"
+        13u64 => "13"
+        14u64 => "14"
+        15u64 => "15"
+        _ => "$index"
+    }
+}
+
+/// Returns the deterministic `ui.Id` of tab `index` inside a tab row whose container ID is `row_id`.
+@budget(max_heap_allocs: 0)
+pub fn tab_item_id(row_id: ui.Id, index: u64) -> ui.Id {
+    row_id.child("tabs").child(tab_key(index))
+}
+
+/// Resolves the canonical Material 3 container height (`48.0` pt or `64.0` pt) for `(variant, has_icon_and_label)`.
+///
+/// Guarantees `>= 48.0` pt minimum touch-target height for every variant and content combination.
+@budget(max_heap_allocs: 0)
+pub fn resolve_tab_height(variant: TabVariant, has_icon_and_label: bool) -> f32 {
+    match variant {
+        .Primary => if has_icon_and_label { PRIMARY_HEIGHT_ICON_AND_LABEL } else { PRIMARY_HEIGHT_TEXT }
+        .Secondary => SECONDARY_HEIGHT
+    }
+}
+
+/// Resolves all Material 3 1.5.0-alpha15 Primary or Secondary tab tokens against `scheme`
+/// with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_tab_tokens(
+    scheme: material.color.ColorScheme,
+    style: TabRowStyle,
+    has_icon_and_label: bool = false,
+) -> ResolvedTabRow {
+    let container = style.container_color ?? scheme.surface
+    let indicator = style.indicator_color ?? scheme.primary
+    let min_height = resolve_tab_height(style.variant, has_icon_and_label)
+    match style.variant {
+        .Primary => ResolvedTabRow {
+            container
+            active_label: scheme.primary
+            active_icon: scheme.primary
+            inactive_label: scheme.on_surface_variant
+            inactive_icon: scheme.on_surface_variant
+            disabled_content: material.surface.disabled_content(scheme)
+            indicator
+            divider: scheme.surface_variant
+            indicator_height: PRIMARY_INDICATOR_HEIGHT
+            indicator_radius: PRIMARY_INDICATOR_RADIUS
+            min_height
+        }
+        .Secondary => ResolvedTabRow {
+            container
+            active_label: scheme.on_surface
+            active_icon: scheme.on_surface
+            inactive_label: scheme.on_surface_variant
+            inactive_icon: scheme.on_surface_variant
+            disabled_content: material.surface.disabled_content(scheme)
+            indicator
+            divider: scheme.surface_variant
+            indicator_height: SECONDARY_INDICATOR_HEIGHT
+            indicator_radius: 0.0
+            min_height
+        }
+    }
+}
+
+/// Resolved interaction state of one tab for color token lookup.
+@derive(Copy, Eq, Hash, Show)
+pub enum TabState {
+    Inactive
+    Active
+    Disabled
+}
+
+/// Returns the `TabState` for `item` given whether it is currently `selected`.
+@budget(max_heap_allocs: 0)
+pub fn TabItem.state(item: TabItem, selected: bool) -> TabState {
+    if !item.enabled {
+        .Disabled
+    } else if selected {
+        .Active
+    } else {
+        .Inactive
+    }
+}
+
+/// Resolves `(icon_color, label_color)` for a single tab's `TabState`.
+@budget(max_heap_allocs: 0)
+pub fn resolve_tab_content_color(
+    tok: ResolvedTabRow,
+    state: TabState,
+) -> (ui.Color, ui.Color) {
+    match state {
+        .Disabled => (tok.disabled_content, tok.disabled_content)
+        .Active => (tok.active_icon, tok.active_label)
+        .Inactive => (tok.inactive_icon, tok.inactive_label)
+    }
+}
+
+/// Resolves the Primary tab indicator width from measured content width, enforcing Compose
+/// `TabRow.kt`'s `24.0` pt minimum floor and clamping to `max_width` when `max_width > 0.0`.
+@budget(max_heap_allocs: 0)
+pub fn resolve_primary_indicator_width(content_width: f32, max_width: f32 = 0.0) -> f32 {
+    let cw = clean_nonneg(content_width)
+    let floored = std.num.max<f32>(cw, PRIMARY_INDICATOR_MIN_WIDTH)
+    let mw = clean_nonneg(max_width)
+    if mw > 0.0 {
+        std.num.min<f32>(floored, mw)
+    } else {
+        floored
+    }
+}
+
+/// Resolves effective minimum tab width in scrollable mode (`>= SCROLLABLE_MIN_TAB_WIDTH` fallback when `<= 0`).
+@budget(max_heap_allocs: 0)
+pub fn resolve_scrollable_min_tab_width(min_tab_width: f32) -> f32 {
+    let w = clean_nonneg(min_tab_width)
+    if !(w > 0.0) { SCROLLABLE_MIN_TAB_WIDTH } else { w }
+}
+
+/// Resolves per-corner radii `[tl, tr, br, bl]` for tab `index` of `count`'s `4.0` pt inset
+/// focus anchor inside an enclosing container of corner radius `corner_radius` under `rtl`.
+///
+/// When `corner_radius == 0.0`, all four corners use `FOCUS_ANCHOR_RADIUS` (`4.0` pt).
+/// When `corner_radius > 0.0`, outer edges of the first/last tabs (or all four corners when
+/// `count <= 1`) use `max(corner_radius - FOCUS_INSET, 0.0)` so `pkg/ui`'s `+3.5` pt outset
+/// focus ring curves concentrically (`corner_radius - 0.5` pt) with zero corner clipping.
+@budget(max_heap_allocs: 0)
+pub fn resolve_tab_focus_radii(
+    index: u64,
+    count: u64,
+    corner_radius: f32,
+    rtl: bool,
+) -> ui.CornerRadii {
+    let cr = clean_nonneg(corner_radius)
+    if !(cr > 0.0) {
+        return ui.CornerRadii.new(
+            FOCUS_ANCHOR_RADIUS,
+            FOCUS_ANCHOR_RADIUS,
+            FOCUS_ANCHOR_RADIUS,
+            FOCUS_ANCHOR_RADIUS,
+        )
+    }
+    let r_out = std.num.max<f32>(cr - FOCUS_INSET, 0.0)
+    let r_in = FOCUS_ANCHOR_RADIUS
+    let is_first = index == 0u64
+    let is_last = count <= 1u64 || index + 1u64 >= count
+    let phys_left = if rtl { is_last } else { is_first }
+    let phys_right = if rtl { is_first } else { is_last }
+    let tl = if phys_left { r_out } else { r_in }
+    let bl = if phys_left { r_out } else { r_in }
+    let tr = if phys_right { r_out } else { r_in }
+    let br = if phys_right { r_out } else { r_in }
+    ui.CornerRadii.new(tl, tr, br, bl)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tab_a11y_flags(selected: bool, enabled: bool) -> u8 {
+    let dis: u8 = if !enabled { ui.DISABLED } else { 0u8 }
+    let sel: u8 = if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    dis | sel
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scan_has_icon_and_label(items: [TabItem]) -> bool {
+    for i in 0u64..items.len {
+        if items[i].icon is .Some(_) && !items[i].label.is_empty() {
+            return true
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// 3. Internal Layout, Focus Anchor, Indicator & Tab Content Helpers
+// ---------------------------------------------------------------------------
+
+priv fn measure_tab_label_w<Msg>(mut v: ui.View<Msg>, label: str, font: ui.Font) -> f32 {
+    if label.is_empty() { return 0.0 }
+    std.f32.ceil(v.measure_text(label, font) * TAB_TEXT_HEADROOM + TAB_TEXT_EXTRA_PT)
+}
+
+priv fn measure_tab_content_w<Msg>(
+    mut v: ui.View<Msg>,
+    item: TabItem,
+    variant: TabVariant,
+    font: ui.Font,
+) -> f32 {
+    let has_icon = item.icon is .Some(_)
+    let has_label = !item.label.is_empty()
+    let label_w: f32 = if has_label {
+        measure_tab_label_w(mut v, item.label, font)
+    } else {
+        0.0
+    }
+    let badge_w: f32 = match item.badge {
+        .None => 0.0
+        .Some(bk) => {
+            if has_icon || !bk.is_visible(item.badge_style) {
+                0.0
+            } else if bk.is_dot() {
+                INLINE_BADGE_GAP + material.BADGE_DOT_SIZE
+            } else {
+                INLINE_BADGE_GAP + material.BADGE_LARGE_HEIGHT + 8.0
+            }
+        }
+    }
+    match variant {
+        .Primary => {
+            if has_icon && has_label {
+                std.num.max<f32>(ICON_SIZE, label_w)
+            } else if has_icon {
+                ICON_SIZE
+            } else {
+                label_w + badge_w
+            }
+        }
+        .Secondary => {
+            if has_icon && has_label {
+                ICON_SIZE + SECONDARY_ICON_LABEL_GAP + label_w
+            } else if has_icon {
+                ICON_SIZE
+            } else {
+                label_w + badge_w
+            }
+        }
+    }
+}
+
+priv fn emit_tab_focus_anchor<Msg>(mut v: ui.View<Msg>, owner: ui.Id, focus_radii: ui.CornerRadii) {
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets.all(FOCUS_INSET)
+        transition: .Inherit
+    })
+    let uniform = focus_radii.tl == focus_radii.tr
+        && focus_radii.tr == focus_radii.br
+        && focus_radii.br == focus_radii.bl
+    let max_r = std.num.max<f32>(focus_radii.tl, focus_radii.tr)
+    let anchor_st = v.style(ui.Style {
+        bg: .None
+        radius: if uniform { focus_radii.tl } else { max_r }
+        radii: if uniform { .None } else { .Some(focus_radii) }
+        corners: .Rounded
+        focus_for: owner
+        transition: .Inherit
+    })
+    v.stack("focus_wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.rect("focus_anchor", ui.Box { w: .Fill, h: .Fill, style: anchor_st })
+        v.decorative()
+    }
+}
+
+priv fn emit_tab_indicator<Msg>(
+    mut v: ui.View<Msg>,
+    variant: TabVariant,
+    tok: ResolvedTabRow,
+    ind_w: f32,
+    shared_tag: str,
+) {
+    let ind_shape = if tok.indicator_radius > 0.0 {
+        material.shape.Shape.top(tok.indicator_radius)
+    } else {
+        material.shape.Shape.none()
+    }
+    let ind_st = v.style(ind_shape.apply(ui.Style {
+        bg: .Some(tok.indicator)
+        transition: .Inherit
+    }))
+    let width: ui.Sizing = match variant {
+        .Primary => .Fixed { pt: ind_w }
+        .Secondary => .Fill
+    }
+    v.row("ind_row", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .End
+        justify: .Center
+    }) { mut v =>
+        v.decorative()
+        v.rect("indicator", ui.Box {
+            w: width
+            h: .Fixed { pt: tok.indicator_height }
+            style: ind_st
+        })
+        v.decorative()
+        if !shared_tag.is_empty() {
+            v.shared(shared_tag)
+        }
+    }
+}
+
+priv fn draw_tab_icon<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    icon: material.icon.Icon,
+    icon_fg: ui.Color,
+    badge: Option<material.BadgeKind>,
+    badge_style: material.BadgeStyle,
+) needs { material.Theme } {
+    match badge {
+        .Some(_) => {
+            let eff_style = material.BadgeStyle { decorative: true, ..badge_style }
+            material.badged_box(mut v, "badged_icon", badge, eff_style) { mut sv =>
+                material.icon.draw(mut sv, "icon", icon, ICON_SIZE, icon_fg)
+            }
+        }
+        .None => {
+            material.icon.draw(mut v, "icon", icon, ICON_SIZE, icon_fg)
+        }
+    }
+}
+
+priv fn draw_tab_content<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    item: TabItem,
+    variant: TabVariant,
+    icon_fg: ui.Color,
+    label_fg: ui.Color,
+    font: ui.Font,
+) needs { material.Theme } {
+    let has_icon = item.icon is .Some(_)
+    let has_label = !item.label.is_empty()
+    let has_visible_badge = match item.badge {
+        .Some(bk) => bk.is_visible(item.badge_style)
+        .None => false
+    }
+    let label_st = v.style(ui.Style {
+        font
+        text_align: .Some(.Center)
+        color: .Some(label_fg)
+        transition: .Inherit
+    })
+
+    match variant {
+        .Primary => {
+            if has_icon && has_label {
+                let .Some(ic) = item.icon else { return }
+                v.col("content", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    pad: ui.Insets.xy(HORIZONTAL_TEXT_PAD * 0.5, 4.0)
+                    gap: PRIMARY_ICON_LABEL_GAP
+                    align: .Center
+                    justify: .Center
+                }) { mut v =>
+                    v.decorative()
+                    draw_tab_icon(mut v, ic, icon_fg, item.badge, item.badge_style)
+                    v.text_box("label", item.label, .Fill, .Hug, label_st)
+                    v.decorative()
+                }
+            } else if has_icon {
+                let .Some(ic) = item.icon else { return }
+                v.row("content", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: .Center
+                }) { mut v =>
+                    v.decorative()
+                    draw_tab_icon(mut v, ic, icon_fg, item.badge, item.badge_style)
+                }
+            } else {
+                let label_w: ui.Sizing = if has_visible_badge {
+                    .Fixed { pt: measure_tab_label_w(mut v, item.label, font) }
+                } else {
+                    .Fill
+                }
+                v.row("content", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    pad: ui.Insets.xy(HORIZONTAL_TEXT_PAD * 0.5, 0.0)
+                    gap: INLINE_BADGE_GAP
+                    align: .Center
+                    justify: .Center
+                }) { mut v =>
+                    v.decorative()
+                    if has_label {
+                        v.text_box("label", item.label, label_w, .Hug, label_st)
+                        v.decorative()
+                    }
+                    match item.badge {
+                        .Some(bk) => {
+                            let eff_style = material.BadgeStyle { decorative: true, ..item.badge_style }
+                            material.badge(mut v, "badge", bk, eff_style)
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+        .Secondary => {
+            let label_w: ui.Sizing = if has_icon || has_visible_badge {
+                .Fixed { pt: measure_tab_label_w(mut v, item.label, font) }
+            } else {
+                .Fill
+            }
+            v.row("content", ui.Box {
+                w: .Fill
+                h: .Fill
+                pad: ui.Insets.xy(HORIZONTAL_TEXT_PAD * 0.5, 0.0)
+                gap: if has_icon && has_label { SECONDARY_ICON_LABEL_GAP } else { INLINE_BADGE_GAP }
+                align: .Center
+                justify: .Center
+            }) { mut v =>
+                v.decorative()
+                match item.icon {
+                    .Some(ic) => draw_tab_icon(mut v, ic, icon_fg, item.badge, item.badge_style)
+                    .None => {}
+                }
+                if has_label {
+                    v.text_box("label", item.label, label_w, .Hug, label_st)
+                    v.decorative()
+                }
+                if !has_icon {
+                    match item.badge {
+                        .Some(bk) => {
+                            let eff_style = material.BadgeStyle { decorative: true, ..item.badge_style }
+                            material.badge(mut v, "badge", bk, eff_style)
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn describe_tab_label<Msg>(mut v: ui.View<Msg>, item: TabItem) {
+    if !item.label.is_empty() {
+        v.describe_label(item.label)
+        return
+    }
+    match item.icon {
+        .Some(ic) => v.describe_label(ic.name())
+        .None => v.describe_label("Tab")
+    }
+}
+
+@derive(Copy)
+priv struct TabDrawCtx {
+    variant: TabVariant
+    tab_w: ui.Sizing
+    row_h: f32
+    ind_w: f32
+    font: ui.Font
+    selected: bool
+    enabled: bool
+}
+
+priv fn emit_tab_stateless<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    ix: u64,
+    item: TabItem,
+    tok: ResolvedTabRow,
+    ctx: TabDrawCtx,
+    focus_radii: ui.CornerRadii,
+    shared_tag: str,
+    move msg: Msg,
+) needs { material.Theme } {
+    let key = tab_key(ix)
+    let id = v.scope_id().child(key)
+    let (icon_fg, label_fg) = resolve_tab_content_color(tok, item.state(ctx.selected))
+    let sl_fg = label_fg
+    // Fringe-free transparent rest fill (`fg.with_alpha(0.0)`) so hover/press state-layer
+    // blends smoothly from the exact foreground RGB with zero black/gray edge halo.
+    let clear_fg = sl_fg.with_alpha(0.0)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if !ctx.enabled {
+        (.None, .None)
+    } else {
+        (
+            .Some(material.surface.state_layer(clear_fg, sl_fg, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(clear_fg, sl_fg, material.surface.PRESSED_ALPHA)),
+        )
+    }
+    let tab_st = v.style(ui.Style {
+        bg: .Some(clear_fg)
+        hover_bg
+        pressed_bg
+        color: .Some(label_fg)
+        clip_children: true
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let flags = tab_a11y_flags(ctx.selected, ctx.enabled)
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box {
+            w: ctx.tab_w
+            h: .Fixed { pt: ctx.row_h }
+            style: tab_st
+        })
+        defer v.end(move g)
+        draw_tab_content(mut v, item, ctx.variant, icon_fg, label_fg, ctx.font)
+        if ctx.selected {
+            emit_tab_indicator(mut v, ctx.variant, tok, ctx.ind_w, shared_tag)
+        }
+        if ctx.enabled {
+            emit_tab_focus_anchor(mut v, id, focus_radii)
+        }
+    }
+    if ctx.enabled {
+        v.on_click(move msg)
+    } else {
+        let _ = move msg
+    }
+    describe_tab_label(mut v, item)
+    v.describe(flags, "")
+}
+
+priv fn emit_tab_pressable<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    ix: u64,
+    item: TabItem,
+    tok: ResolvedTabRow,
+    ctx: TabDrawCtx,
+    focus_radii: ui.CornerRadii,
+    shared_tag: str,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<u64>) -> Msg,
+) needs { material.Theme } {
+    if !ctx.enabled {
+        emit_tab_stateless(mut v, ix, item, tok, ctx, focus_radii, shared_tag, on_action(.Activate(ix)))
+        return
+    }
+    let key = tab_key(ix)
+    let id = v.scope_id().child(key)
+    let (icon_fg, label_fg) = resolve_tab_content_color(tok, if ctx.selected { .Active } else { .Inactive })
+    let sl_fg = label_fg
+    let clear_fg = sl_fg.with_alpha(0.0)
+    let ripple = material.surface.sample_ripple(mut v, key, press)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(clear_fg), .Some(clear_fg))
+    } else {
+        (
+            .Some(material.surface.state_layer(clear_fg, sl_fg, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(clear_fg, sl_fg, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let tab_st = v.style(ui.Style {
+        bg: .Some(clear_fg)
+        hover_bg
+        pressed_bg
+        color: .Some(label_fg)
+        clip_children: true
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let flags = tab_a11y_flags(ctx.selected, true)
+    {
+        let g: ui.Group = v.open_stack(key, ui.Box {
+            w: ctx.tab_w
+            h: .Fixed { pt: ctx.row_h }
+            style: tab_st
+        })
+        defer v.end(move g)
+        material.surface.paint_ripple(mut v, id, press, ripple, sl_fg)
+        draw_tab_content(mut v, item, ctx.variant, icon_fg, label_fg, ctx.font)
+        if ctx.selected {
+            emit_tab_indicator(mut v, ctx.variant, tok, ctx.ind_w, shared_tag)
+        }
+        emit_tab_focus_anchor(mut v, id, focus_radii)
+    }
+    v.on_click(on_action(.Activate(ix)))
+    describe_tab_label(mut v, item)
+    v.describe(flags, "")
+    material.surface.attach_press(mut v, id, on_action, ix)
+}
+
+priv fn emit_tab_row_shell_divider<Msg>(
+    mut v: ui.View<Msg>,
+    tok: ResolvedTabRow,
+    show_divider: bool,
+) needs { material.Theme } {
+    if !show_divider { return }
+    v.row("div_row", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .End
+    }) { mut v =>
+        v.decorative()
+        material.horizontal_divider(
+            mut v, "divider",
+            material.DividerStyle {
+                thickness: DIVIDER_HEIGHT
+                color: .Some(tok.divider)
+            },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Public Entrypoints: `tab_row` & `press_tab_row`
+// ---------------------------------------------------------------------------
+
+/// Emits a stateless Material 3 Expressive Tab Row (`Primary` or `Secondary`) for `items`
+/// with `selected_index` active.
+///
+/// Pass a unique non-empty `shared_tag` per tab bar instance (e.g. `"demo_tabs_primary"`,
+/// `"demo_tabs_secondary"`) to enable smooth `View.shared` indicator glide across tabs
+/// without colliding with other tab bars or navigation indicators on the same page. Passing
+/// `""` disables shared-element handoff.
+pub fn tab_row<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [TabItem],
+    selected_index: u64,
+    style: TabRowStyle,
+    shared_tag: str = "",
+    on_select: (u64) -> Msg,
+) needs { material.Theme } {
+    if items.len == 0u64 { return }
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let has_icon_and_label = scan_has_icon_and_label(items)
+    let tok = resolve_tab_tokens(scheme, style, has_icon_and_label)
+    let font = ty.get(.TitleSmall).font_aligned(.Center)
+    let min_scroll_w = resolve_scrollable_min_tab_width(style.min_tab_width)
+    let edge_pad = if style.scrollable { clean_nonneg(style.edge_padding) } else { 0.0 }
+    let rtl = v.rtl()
+    let eff_corner_r = if style.scrollable && edge_pad > 0.0 { 0.0 } else { style.corner_radius }
+
+    let outer_st = v.style(ui.Style {
+        bg: .Some(tok.container)
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let row_pad = if style.scrollable && edge_pad > 0.0 {
+        ui.Insets { left: edge_pad, top: 0.0, right: edge_pad, bottom: 0.0, specified: true }
+    } else {
+        ui.Insets.unset()
+    }
+    let outer_w: ui.Sizing = if style.scrollable { .Hug } else { .Fill }
+    let inner_w: ui.Sizing = if style.scrollable { .Hug } else { .Fill }
+
+    let sg: ui.Group = v.open_stack(key, ui.Box {
+        w: outer_w
+        h: .Fixed { pt: tok.min_height }
+        style: outer_st
+    })
+    defer v.end(move sg)
+
+    emit_tab_row_shell_divider(mut v, tok, style.show_divider)
+
+    let tg: ui.Group = v.open_row("tabs", ui.Box {
+        w: inner_w
+        h: .Fill
+        pad: row_pad
+        align: .Center
+    })
+    defer v.end(move tg)
+
+    for i in 0u64..items.len {
+        let item = items[i]
+        let content_w = measure_tab_content_w(mut v, item, style.variant, font)
+        let (tab_w, ind_w): (ui.Sizing, f32) = if style.scrollable {
+            let tw = std.f32.ceil(std.num.max<f32>(content_w + 2.0 * HORIZONTAL_TEXT_PAD, min_scroll_w))
+            (.Fixed { pt: tw }, resolve_primary_indicator_width(content_w, tw - 8.0))
+        } else {
+            (.Fill, resolve_primary_indicator_width(content_w, 0.0))
+        }
+        let ctx = TabDrawCtx {
+            variant: style.variant
+            tab_w
+            row_h: tok.min_height
+            ind_w
+            font
+            selected: i == selected_index
+            enabled: item.enabled
+        }
+        let focus_radii = resolve_tab_focus_radii(i, items.len, eff_corner_r, rtl)
+        emit_tab_stateless(mut v, i, item, tok, ctx, focus_radii, shared_tag, on_select(i))
+    }
+}
+
+/// Emits an expressive Material 3 Tab Row (`Primary` or `Secondary`) with clipped circular
+/// press ripples upholding M3's single-state-layer invariant via `PressAction<u64>`.
+///
+/// Pass a unique non-empty `shared_tag` per tab bar instance so multiple tab bars on the same
+/// page never steal each other's `View.shared` indicator glide.
+pub fn press_tab_row<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [TabItem],
+    selected_index: u64,
+    style: TabRowStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<u64>) -> Msg,
+    shared_tag: str = "",
+) needs { material.Theme } {
+    if items.len == 0u64 { return }
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let has_icon_and_label = scan_has_icon_and_label(items)
+    let tok = resolve_tab_tokens(scheme, style, has_icon_and_label)
+    let font = ty.get(.TitleSmall).font_aligned(.Center)
+    let min_scroll_w = resolve_scrollable_min_tab_width(style.min_tab_width)
+    let edge_pad = if style.scrollable { clean_nonneg(style.edge_padding) } else { 0.0 }
+    let rtl = v.rtl()
+    let eff_corner_r = if style.scrollable && edge_pad > 0.0 { 0.0 } else { style.corner_radius }
+
+    let outer_st = v.style(ui.Style {
+        bg: .Some(tok.container)
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let row_pad = if style.scrollable && edge_pad > 0.0 {
+        ui.Insets { left: edge_pad, top: 0.0, right: edge_pad, bottom: 0.0, specified: true }
+    } else {
+        ui.Insets.unset()
+    }
+    let outer_w: ui.Sizing = if style.scrollable { .Hug } else { .Fill }
+    let inner_w: ui.Sizing = if style.scrollable { .Hug } else { .Fill }
+
+    let sg: ui.Group = v.open_stack(key, ui.Box {
+        w: outer_w
+        h: .Fixed { pt: tok.min_height }
+        style: outer_st
+    })
+    defer v.end(move sg)
+
+    emit_tab_row_shell_divider(mut v, tok, style.show_divider)
+
+    let tg: ui.Group = v.open_row("tabs", ui.Box {
+        w: inner_w
+        h: .Fill
+        pad: row_pad
+        align: .Center
+    })
+    defer v.end(move tg)
+
+    for i in 0u64..items.len {
+        let item = items[i]
+        let content_w = measure_tab_content_w(mut v, item, style.variant, font)
+        let (tab_w, ind_w): (ui.Sizing, f32) = if style.scrollable {
+            let tw = std.f32.ceil(std.num.max<f32>(content_w + 2.0 * HORIZONTAL_TEXT_PAD, min_scroll_w))
+            (.Fixed { pt: tw }, resolve_primary_indicator_width(content_w, tw - 8.0))
+        } else {
+            (.Fill, resolve_primary_indicator_width(content_w, 0.0))
+        }
+        let ctx = TabDrawCtx {
+            variant: style.variant
+            tab_w
+            row_h: tok.min_height
+            ind_w
+            font
+            selected: i == selected_index
+            enabled: item.enabled
+        }
+        let focus_radii = resolve_tab_focus_radii(i, items.len, eff_corner_r, rtl)
+        emit_tab_pressable(mut v, i, item, tok, ctx, focus_radii, shared_tag, press, on_action)
+    }
+}

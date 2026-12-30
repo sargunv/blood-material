@@ -1,0 +1,1073 @@
+namespace material.toolbar_tests
+
+@derive(Copy, Eq)
+enum Msg {
+    Direct(material.toolbar.ToolbarEvent)
+    Interact(material.surface.PressAction<material.toolbar.ToolbarEvent>)
+    SlotAction { tag: u32 }
+    ToggleExpanded
+}
+
+fn wrap_direct(ev: material.toolbar.ToolbarEvent) -> Msg {
+    .Direct(ev)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<material.toolbar.ToolbarEvent>) -> Msg {
+    .Interact(move act)
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, f32, f32, f32, f32) {
+    let n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if n == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if n == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            n += 1u64
+        }
+    }
+    (n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+priv fn assert_focus_ring_inside_item(
+    quads: [ui.engine.QuadInst],
+    item_r: ui.Rect,
+    container_r: ui.Rect,
+    vw: f32,
+    vh: f32,
+) {
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            // Focus ring must stay inside viewport, container, and the 48x48 item itself.
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            assert r[0u64] >= item_r.x - 0.1 && r[1u64] >= item_r.y - 0.1
+            assert r[0u64] + r[2u64] <= item_r.x + item_r.w + 0.1
+            assert r[1u64] + r[3u64] <= item_r.y + item_r.h + 0.1
+            assert r[0u64] >= container_r.x - 0.1 && r[1u64] >= container_r.y - 0.1
+            assert r[0u64] + r[2u64] <= container_r.x + container_r.w + 0.1
+            assert r[1u64] + r[3u64] <= container_r.y + container_r.h + 0.1
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+priv fn assert_focus_ring_in_viewport(quads: [ui.engine.QuadInst], vw: f32, vh: f32) {
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+priv fn color_near(q_fill: [f16; 4], c: ui.Color) -> bool {
+    std.f32.abs(q_fill[0u64].to_f32() - c.r) < 0.02
+        && std.f32.abs(q_fill[1u64].to_f32() - c.g) < 0.02
+        && std.f32.abs(q_fill[2u64].to_f32() - c.b) < 0.02
+        && std.f32.abs(q_fill[3u64].to_f32() - c.a) < 0.02
+}
+
+priv fn has_quad_with_color(quads: [ui.engine.QuadInst], c: ui.Color) -> bool {
+    for q in quads {
+        let f = std.simd.f16x4.to_array(q.fill)
+        if color_near(f, c) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn sample_actions(selected_ix: u32) -> [material.toolbar.ToolbarAction; 4] {
+    [
+        material.toolbar.ToolbarAction {
+            icon: .ArrowBack
+            label: "Back"
+            selected: selected_ix == 0u32
+            toggleable: true
+        },
+        material.toolbar.ToolbarAction {
+            icon: .Search
+            label: "Search"
+            selected: selected_ix == 1u32
+            toggleable: true
+        },
+        material.toolbar.ToolbarAction {
+            icon: .Favorite
+            selected_icon: .Some(.Star)
+            label: "Favorite"
+            selected: selected_ix == 2u32
+            toggleable: true
+        },
+        material.toolbar.ToolbarAction {
+            icon: .Tune
+            label: "Disabled tune"
+            disabled: true
+        },
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// 1. Copy Budgets & Pure Zero-Alloc Token Resolvers
+// ---------------------------------------------------------------------------
+
+test "Copy toolbar types fit within 64 bytes and pure resolvers match Compose 1.5.0-alpha15 tokens with 0 allocs" {
+    assert std.mem.size_of<material.toolbar.ToolbarEvent>() <= 64u64
+    assert std.mem.size_of<material.toolbar.DockedToolbarArrangement>() <= 64u64
+    assert std.mem.size_of<material.toolbar.DockedToolbarStyle>() <= 64u64
+    assert std.mem.size_of<material.toolbar.FloatingToolbarColorStyle>() <= 64u64
+    assert std.mem.size_of<material.toolbar.FloatingToolbarOrientation>() <= 64u64
+    assert std.mem.size_of<material.toolbar.FloatingToolbarFabPosition>() <= 64u64
+    assert std.mem.size_of<material.toolbar.FloatingToolbarStyle>() <= 64u64
+
+    assert material.toolbar.DOCKED_HEIGHT == 64.0
+    assert material.toolbar.DOCKED_LEADING_SPACE == 16.0
+    assert material.toolbar.DOCKED_TRAILING_SPACE == 16.0
+    assert material.toolbar.DOCKED_MIN_SPACING == 4.0
+    assert material.toolbar.DOCKED_MAX_SPACING == 32.0
+    assert material.toolbar.DOCKED_DEFAULT_SPACING == 8.0
+    assert material.toolbar.FLOATING_CONTAINER_SIZE == 64.0
+    assert material.toolbar.FLOATING_LEADING_SPACE == 8.0
+    assert material.toolbar.FLOATING_TRAILING_SPACE == 8.0
+    assert material.toolbar.FLOATING_BETWEEN_SPACE == 4.0
+    assert material.toolbar.SCREEN_OFFSET == 16.0
+    assert material.toolbar.TOOLBAR_TO_FAB_GAP == 8.0
+    assert material.toolbar.ACTION_TOUCH_TARGET == 48.0
+
+    assert material.toolbar.floating_items_extent(0u64, 8.0, 8.0, 4.0) == 64.0
+    assert material.toolbar.floating_items_extent(1u64, 8.0, 8.0, 4.0) == 64.0
+    assert material.toolbar.floating_items_extent(4u64, 8.0, 8.0, 4.0) == 220.0
+
+    let shapes = material.shape.Shapes.baseline()
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let before = std.perf.heap_allocs()
+
+        // DockedToolbar tokens & gap clamping
+        let dr = material.toolbar.DockedToolbarStyle {}.resolve(sc)
+        assert dr.container_bg == sc.surface_container
+        assert dr.content_color == sc.on_surface_variant
+        assert dr.selected_container_bg == sc.secondary_container
+        assert dr.selected_content_color == sc.on_secondary_container
+        assert dr.divider_color == sc.outline_variant
+        assert dr.shape.is_none()
+        assert dr.elevation == .Level0
+        assert dr.height == 64.0
+        assert dr.leading_space == 16.0
+        assert dr.trailing_space == 16.0
+        assert dr.item_gap == 8.0
+        assert !dr.top_divider
+
+        let clamped_lo = material.toolbar.DockedToolbarStyle { item_gap: 1.0 }.resolve(sc)
+        let clamped_hi = material.toolbar.DockedToolbarStyle { item_gap: 99.0 }.resolve(sc)
+        assert clamped_lo.item_gap == 4.0
+        assert clamped_hi.item_gap == 32.0
+
+        // FloatingToolbar Standard (standalone = Level3, with FAB = Level1)
+        let fs = material.toolbar.FloatingToolbarStyle { color_style: .Standard }.resolve(sc, shapes)
+        assert fs.container_bg == sc.surface_container
+        assert fs.content_color == sc.on_surface_variant
+        assert fs.selected_container_bg == sc.secondary_container
+        assert fs.selected_content_color == sc.on_secondary_container
+        assert fs.shape.is_full()
+        assert fs.shape.resolve(220.0, 64.0).tl == 32.0
+        assert fs.elevation == .Level3
+        assert fs.shadows == material.surface.Shadow.pair_for_level(.Level3, dark)
+        assert fs.container_size == 64.0
+        assert fs.leading_space == 8.0
+        assert fs.trailing_space == 8.0
+        assert fs.item_gap == 4.0
+
+        let fs_fab = material.toolbar.FloatingToolbarStyle { color_style: .Standard }.resolve_with_fab(sc, shapes)
+        assert fs_fab.elevation == .Level1
+        assert fs_fab.shadows == material.surface.Shadow.pair_for_level(.Level1, dark)
+
+        // FloatingToolbar Vibrant
+        let fv = material.toolbar.FloatingToolbarStyle { color_style: .Vibrant }.resolve(sc, shapes)
+        assert fv.container_bg == sc.primary_container
+        assert fv.content_color == sc.on_primary_container
+        assert fv.selected_container_bg == sc.surface_container
+        assert fv.selected_content_color == sc.on_surface
+        assert fv.shape.is_full()
+        assert fv.elevation == .Level3
+        assert fv.shadows == material.surface.Shadow.pair_for_level(.Level3, dark)
+
+        // Explicit elevation override
+        let custom_elev = material.toolbar.FloatingToolbarStyle { elevation: .Some(.Level2) }.resolve_with_fab(sc, shapes)
+        assert custom_elev.elevation == .Level2
+        assert custom_elev.shadows == material.surface.Shadow.pair_for_level(.Level2, dark)
+
+        // Companion FAB tone resolution
+        assert material.toolbar.resolve_companion_fab_tone(.Standard, .None) == .PrimaryContainer
+        assert material.toolbar.resolve_companion_fab_tone(.Vibrant, .None) == .TertiaryContainer
+        assert material.toolbar.resolve_companion_fab_tone(.Vibrant, .Some(.Primary)) == .Primary
+
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Docked Toolbar Harness (Stateless, Pressable, Composable, RTL, Divider)
+// ---------------------------------------------------------------------------
+
+struct DockedHarness {
+    dark: bool = true
+    rtl: bool = false
+    pressable: bool = true
+    slot_mode: bool = false
+    style: material.toolbar.DockedToolbarStyle = material.toolbar.DockedToolbarStyle {}
+    selected_ix: u32 = 1u32
+    clicks: u64 = 0u64
+    slot_clicks: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+priv fn draw_docked_themed(s: DockedHarness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style { bg: .Some(c.surface), direction: dir, pad: ui.Insets.zero() })
+    let items = sample_actions(s.selected_ix)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.spacer("body", .Fill, .Fill)
+        if s.slot_mode {
+            material.toolbar.docked_toolbar(mut v, "docked", s.style) { mut v, move fg =>
+                assert fg == c.on_surface_variant
+                material.standard_icon_button(mut v, "s0", .Home, "Home", .SlotAction { tag: 1u32 })
+                material.standard_icon_button(mut v, "s1", .Search, "Search", .SlotAction { tag: 2u32 })
+            }
+        } else if s.pressable {
+            material.toolbar.press_docked_toolbar(
+                mut v, "docked", items, s.style, s.press, wrap_interact,
+            )
+        } else {
+            material.toolbar.docked_toolbar_items(
+                mut v, "docked", items, s.style, wrap_direct,
+            )
+        }
+    }
+}
+
+priv fn draw_docked(s: DockedHarness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_docked_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_docked_themed(s, mut v) }
+    }
+}
+
+priv fn on_docked(mut s: DockedHarness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(ev) => match ev {
+            .Action { index } => {
+                s.selected_ix = index
+                s.clicks += 1u64
+            }
+            .Fab => {}
+        }
+        .Interact(act) => {
+            let .Some(ev) = s.press.route(move act) else { return move cmds }
+            match ev {
+                .Action { index } => {
+                    s.selected_ix = index
+                    s.clicks += 1u64
+                }
+                .Fab => {}
+            }
+        }
+        .SlotAction { tag: _ } => {
+            s.slot_clicks += 1u64
+        }
+        .ToggleExpanded => {}
+    }
+    move cmds
+}
+
+test "DockedToolbar renders 64pt full-width bar, 48x48 targets, divider, active pill, unclipped focus rings, RTL, lint 0, 0 warm allocs" {
+    for dark in [true, false] {
+        for pressable in [true, false] {
+            for rtl in [false, true] {
+                let s = DockedHarness {
+                    dark
+                    rtl
+                    pressable
+                    style: material.toolbar.DockedToolbarStyle {
+                        top_divider: true
+                        leading_space: 24.0
+                        trailing_space: 12.0
+                        arrangement: .Center
+                        item_gap: 16.0
+                    }
+                }
+                let w = ui.Scene.open<Msg>(512, 400.0, 200.0)
+                let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_docked)
+
+                let bar_id = ui.key("root").child("docked")
+                let div_id = bar_id.child("divider")
+                let row_id = bar_id.child("content")
+                let i0_id = row_id.index(0u64).child("item")
+                let i1_id = row_id.index(1u64).child("item")
+                let i2_id = row_id.index(2u64).child("item")
+                let i3_id = row_id.index(3u64).child("item")
+
+                let .Some(br) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+                let .Some(dr) = rect_of(w.slab.shown, div_id) else { assert false; return }
+                let .Some(r0) = rect_of(w.slab.shown, i0_id) else { assert false; return }
+                let .Some(r1) = rect_of(w.slab.shown, i1_id) else { assert false; return }
+                let .Some(r2) = rect_of(w.slab.shown, i2_id) else { assert false; return }
+                let .Some(r3) = rect_of(w.slab.shown, i3_id) else { assert false; return }
+
+                // Exact 64pt height, full width, 1pt top hairline divider
+                assert std.f32.abs(br.w - 400.0) < 0.5
+                assert std.f32.abs(br.h - 64.0) < 0.5
+                assert std.f32.abs(dr.h - 1.0) < 0.05
+                assert std.f32.abs(dr.y - br.y) < 0.5
+                assert std.f32.abs(dr.w - 400.0) < 0.5
+
+                // Every action meets >= 48x48 touch target & 16pt configured gap
+                assert r0.w >= 48.0 && r0.h >= 48.0
+                assert r1.w >= 48.0 && r1.h >= 48.0
+                assert r2.w >= 48.0 && r2.h >= 48.0
+                assert r3.w >= 48.0 && r3.h >= 48.0
+                if rtl {
+                    assert r0.x > r1.x && r1.x > r2.x && r2.x > r3.x
+                    assert std.f32.abs((r0.x - (r1.x + r1.w)) - 16.0) < 0.5
+                } else {
+                    assert r0.x < r1.x && r1.x < r2.x && r2.x < r3.x
+                    assert std.f32.abs((r1.x - (r0.x + r0.w)) - 16.0) < 0.5
+                }
+
+                // Active toggle pill renders secondary_container fill
+                let sc = if dark {
+                    material.color.ColorScheme.baseline_dark()
+                } else {
+                    material.color.ColorScheme.baseline_light()
+                }
+                assert has_quad_with_color(sh.core.fb.quads.view_of(), sc.surface_container)
+                assert has_quad_with_color(sh.core.fb.quads.view_of(), sc.secondary_container)
+
+                // Unselected action pill uses fringe-free transparent hover fill (`fg.with_alpha(0.0)` -> `0.08`)
+                let p0_id = i0_id.child("pill")
+                let .Some(p0_ix) = w.slab.shown.find(p0_id) else { assert false; return }
+                assert w.slab.shown.style[p0_ix].bg == .Some(sc.on_surface_variant.with_alpha(0.0))
+                assert w.slab.shown.style[p0_ix].hover_bg == .Some(sc.on_surface_variant.with_alpha(material.surface.HOVER_ALPHA))
+
+                // Focus ring on item 0 stays strictly inside its 48x48 box & bar & viewport
+                w.input_with(mut s, .Focus { id: i0_id }, draw_docked, on_docked)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_docked)
+                assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), r0, br, 400.0, 200.0)
+
+                // Click item 2 -> activates index 2; click disabled item 3 -> ignored
+                w.input_with(mut s, .Down { x: r2.x + 24.0, y: r2.y + 24.0 }, draw_docked, on_docked)
+                w.input_with(mut s, .Up { x: r2.x + 24.0, y: r2.y + 24.0 }, draw_docked, on_docked)
+                assert s.clicks == 1u64 && s.selected_ix == 2u32
+                w.input_with(mut s, .Down { x: r3.x + 24.0, y: r3.y + 24.0 }, draw_docked, on_docked)
+                w.input_with(mut s, .Up { x: r3.x + 24.0, y: r3.y + 24.0 }, draw_docked, on_docked)
+                assert s.clicks == 1u64 && s.selected_ix == 2u32
+
+                // Settle toggle/ripple springs, then verify strict layout lint 0 & warm-frame 0 allocs
+                for step in 1u64..=30u64 {
+                    w.input_with(mut s, .Tick { now_ns: step * 32_000_000u64 }, draw_docked, on_docked)
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_docked)
+                }
+                let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                    viewport: ui.Rect.new(0.0, 0.0, 400.0, 200.0)
+                    theme: if dark { .Dark } else { .Light }
+                    check_viewport_read: false
+                    ..ui.LayoutLintConfig.strict()
+                })
+                assert findings.len() == 0u64
+
+                let before = std.perf.heap_allocs()
+                for tick in 31u64..=35u64 {
+                    w.input_with(mut s, .Tick { now_ns: tick * 32_000_000u64 }, draw_docked, on_docked)
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_docked)
+                }
+                let after = std.perf.heap_allocs()
+                assert after == before
+            }
+        }
+    }
+}
+
+test "DockedToolbar composable slot and SpaceEvenly default arrangement work cleanly" {
+    let s = DockedHarness { dark: true, slot_mode: true }
+    let w = ui.Scene.open<Msg>(512, 360.0, 160.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_docked)
+
+    let s0_id = ui.key("root").child("docked").child("content").child("s0")
+    let s1_id = ui.key("root").child("docked").child("content").child("s1")
+    let .Some(r0) = rect_of(w.slab.shown, s0_id) else { assert false; return }
+    let .Some(r1) = rect_of(w.slab.shown, s1_id) else { assert false; return }
+    assert r0.x < r1.x
+    // SpaceEvenly distributes symmetrically inside 360 - 32 = 328 inner width
+    let left_margin = r0.x - 16.0
+    let right_margin = (360.0 - 16.0) - (r1.x + r1.w)
+    assert std.f32.abs(left_margin - right_margin) < 1.0
+
+    w.input_with(mut s, .Down { x: r0.x + 24.0, y: r0.y + 24.0 }, draw_docked, on_docked)
+    w.input_with(mut s, .Up { x: r0.x + 24.0, y: r0.y + 24.0 }, draw_docked, on_docked)
+    assert s.slot_clicks == 1u64
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 360.0, 160.0)
+        theme: .Dark
+        check_viewport_read: false
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+}
+
+test "Asymmetric leading/trailing padding maps cleanly to logical start/end in LTR and RTL without double-mirroring" {
+    for rtl in [false, true] {
+        // 1. DockedToolbar with arrangement=.Start, leading=24, trailing=12 -> first item sits 24pt from logical start
+        let ds = DockedHarness {
+            dark: true
+            rtl
+            pressable: false
+            style: material.toolbar.DockedToolbarStyle {
+                arrangement: .Start
+                leading_space: 24.0
+                trailing_space: 12.0
+                item_gap: 8.0
+            }
+        }
+        let dw = ui.Scene.open<Msg>(512, 400.0, 160.0)
+        let dsh = ui.Window.headless(.Dark)
+        let _ = dw.step_with(ds, mut dsh, ui.OutlineText {}, draw_docked)
+        let d_bar = ui.key("root").child("docked")
+        let d_i0 = d_bar.child("content").index(0u64).child("item")
+        let .Some(dbr) = rect_of(dw.slab.shown, d_bar) else { assert false; return }
+        let .Some(dr0) = rect_of(dw.slab.shown, d_i0) else { assert false; return }
+        if rtl {
+            assert std.f32.abs(((dbr.x + dbr.w) - (dr0.x + dr0.w)) - 24.0) < 0.5
+        } else {
+            assert std.f32.abs((dr0.x - dbr.x) - 24.0) < 0.5
+        }
+
+        // 2. FloatingToolbar Horizontal with leading=20, trailing=8 -> first item sits 20pt from logical start, last 8pt from logical end
+        let fs = FloatingHarness {
+            dark: true
+            rtl
+            pressable: true
+            style: material.toolbar.FloatingToolbarStyle {
+                color_style: .Standard
+                orientation: .Horizontal
+                leading_space: 20.0
+                trailing_space: 8.0
+                item_gap: 4.0
+            }
+        }
+        let fw = ui.Scene.open<Msg>(512, 420.0, 200.0)
+        let fsh = ui.Window.headless(.Dark)
+        let _ = fw.step_with(fs, mut fsh, ui.OutlineText {}, draw_floating)
+        let f_bar = ui.key("root").child("ft")
+        let f_i0 = f_bar.child("face").child("content").index(0u64).child("item")
+        let f_i3 = f_bar.child("face").child("content").index(3u64).child("item")
+        let .Some(fbr) = rect_of(fw.slab.shown, f_bar) else { assert false; return }
+        let .Some(fr0) = rect_of(fw.slab.shown, f_i0) else { assert false; return }
+        let .Some(fr3) = rect_of(fw.slab.shown, f_i3) else { assert false; return }
+        if rtl {
+            assert std.f32.abs(((fbr.x + fbr.w) - (fr0.x + fr0.w)) - 20.0) < 0.5
+            assert std.f32.abs((fr3.x - fbr.x) - 8.0) < 0.5
+        } else {
+            assert std.f32.abs((fr0.x - fbr.x) - 20.0) < 0.5
+            assert std.f32.abs(((fbr.x + fbr.w) - (fr3.x + fr3.w)) - 8.0) < 0.5
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Floating Toolbar Harness (Standard & Vibrant, Horizontal & Vertical,
+//    Two-Layer Shadows, Collapse/Expand, Companion FAB, RTL)
+// ---------------------------------------------------------------------------
+
+struct FloatingHarness {
+    dark: bool = true
+    rtl: bool = false
+    pressable: bool = true
+    with_fab: bool = false
+    slot_mode: bool = false
+    toggle_on_fab: bool = false
+    style: material.toolbar.FloatingToolbarStyle = material.toolbar.FloatingToolbarStyle {}
+    fab_position: material.toolbar.FloatingToolbarFabPosition = .End
+    selected_ix: u32 = 1u32
+    action_clicks: u64 = 0u64
+    fab_clicks: u64 = 0u64
+    press: material.surface.Press = material.surface.Press {}
+}
+
+priv fn draw_floating_themed(s: FloatingHarness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        direction: dir
+        pad: ui.Insets.all(24.0)
+    })
+    let items = sample_actions(s.selected_ix)
+    let fab_spec = material.toolbar.FloatingToolbarFabSpec {
+        icon: .Add
+        label: "Create"
+        position: s.fab_position
+    }
+    v.col("root", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: root_st }) { mut v =>
+        if s.slot_mode {
+            if s.with_fab {
+                material.toolbar.floating_toolbar_content_with_fab(
+                    mut v, "ft", s.style, fab_spec, .Direct(.Fab),
+                ) { mut v, move fg =>
+                    let expected = match s.style.color_style {
+                        .Standard => c.on_surface_variant
+                        .Vibrant => c.on_primary_container
+                    }
+                    assert fg == expected
+                    material.standard_icon_button(mut v, "s0", .Home, "Home", .SlotAction { tag: 1u32 })
+                    material.standard_icon_button(mut v, "s1", .Star, "Star", .SlotAction { tag: 2u32 })
+                }
+            } else {
+                material.toolbar.floating_toolbar(mut v, "ft", s.style) { mut v, move fg =>
+                    let expected = match s.style.color_style {
+                        .Standard => c.on_surface_variant
+                        .Vibrant => c.on_primary_container
+                    }
+                    assert fg == expected
+                    material.standard_icon_button(mut v, "s0", .Home, "Home", .SlotAction { tag: 1u32 })
+                    material.standard_icon_button(mut v, "s1", .Star, "Star", .SlotAction { tag: 2u32 })
+                }
+            }
+        } else if s.with_fab {
+            if s.pressable {
+                material.toolbar.press_floating_toolbar_with_fab(
+                    mut v, "ft", items, s.style, fab_spec, s.press, wrap_interact,
+                )
+            } else {
+                material.toolbar.floating_toolbar_with_fab(
+                    mut v, "ft", items, s.style, fab_spec, wrap_direct,
+                )
+            }
+        } else if s.pressable {
+            material.toolbar.press_floating_toolbar(
+                mut v, "ft", items, s.style, s.press, wrap_interact,
+            )
+        } else {
+            material.toolbar.floating_toolbar_items(
+                mut v, "ft", items, s.style, wrap_direct,
+            )
+        }
+    }
+}
+
+priv fn draw_floating(s: FloatingHarness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_floating_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_floating_themed(s, mut v) }
+    }
+}
+
+priv fn on_floating(mut s: FloatingHarness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Direct(ev) => match ev {
+            .Action { index } => {
+                s.selected_ix = index
+                s.action_clicks += 1u64
+            }
+            .Fab => {
+                s.fab_clicks += 1u64
+                if s.toggle_on_fab {
+                    s.style.expanded = !s.style.expanded
+                }
+            }
+        }
+        .Interact(act) => {
+            let .Some(ev) = s.press.route(move act) else { return move cmds }
+            match ev {
+                .Action { index } => {
+                    s.selected_ix = index
+                    s.action_clicks += 1u64
+                }
+                .Fab => {
+                    s.fab_clicks += 1u64
+                    if s.toggle_on_fab {
+                        s.style.expanded = !s.style.expanded
+                    }
+                }
+            }
+        }
+        .SlotAction { tag: _ } => {
+            s.action_clicks += 1u64
+        }
+        .ToggleExpanded => {
+            s.style.expanded = !s.style.expanded
+        }
+    }
+    move cmds
+}
+
+test "FloatingToolbar Standard & Vibrant across Horizontal & Vertical, Dark & Light, two-layer Level3 shadows, focus rings, RTL, lint 0, 0 warm allocs" {
+    let color_styles: [material.toolbar.FloatingToolbarColorStyle; 2] = [.Standard, .Vibrant]
+    let orientations: [material.toolbar.FloatingToolbarOrientation; 2] = [.Horizontal, .Vertical]
+    for dark in [true, false] {
+        for cs in color_styles {
+            for orient in orientations {
+                for rtl in [false, true] {
+                    let s = FloatingHarness {
+                        dark
+                        rtl
+                        pressable: true
+                        style: material.toolbar.FloatingToolbarStyle {
+                            color_style: cs
+                            orientation: orient
+                        }
+                    }
+                    let w = ui.Scene.open<Msg>(512, 420.0, 360.0)
+                    let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+
+                    let bar_id = ui.key("root").child("ft")
+                    let content_id = bar_id.child("face").child("content")
+                    let i0_id = content_id.index(0u64).child("item")
+                    let i1_id = content_id.index(1u64).child("item")
+                    let i2_id = content_id.index(2u64).child("item")
+
+                    let .Some(br) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+                    let .Some(r0) = rect_of(w.slab.shown, i0_id) else { assert false; return }
+                    let .Some(r1) = rect_of(w.slab.shown, i1_id) else { assert false; return }
+                    let .Some(r2) = rect_of(w.slab.shown, i2_id) else { assert false; return }
+
+                    // Exact 64pt cross-axis & 220pt main-axis hug (8 + 4*48 + 3*4 + 8)
+                    match orient {
+                        .Horizontal => {
+                            assert std.f32.abs(br.h - 64.0) < 0.5
+                            assert std.f32.abs(br.w - 220.0) < 0.5
+                            if rtl {
+                                assert r0.x > r1.x && r1.x > r2.x
+                                assert std.f32.abs((r0.x - (r1.x + r1.w)) - 4.0) < 0.5
+                            } else {
+                                assert r0.x < r1.x && r1.x < r2.x
+                                assert std.f32.abs((r1.x - (r0.x + r0.w)) - 4.0) < 0.5
+                            }
+                        }
+                        .Vertical => {
+                            assert std.f32.abs(br.w - 64.0) < 0.5
+                            assert std.f32.abs(br.h - 220.0) < 0.5
+                            assert r0.y < r1.y && r1.y < r2.y
+                            assert std.f32.abs((r1.y - (r0.y + r0.h)) - 4.0) < 0.5
+                        }
+                    }
+
+                    // 48x48 touch targets on every item
+                    assert r0.w >= 48.0 && r0.h >= 48.0
+                    assert r1.w >= 48.0 && r1.h >= 48.0
+                    assert r2.w >= 48.0 && r2.h >= 48.0
+
+                    // Exact two-layer Level3 Key + Ambient shadow quads
+                    let expected_sh = material.surface.Shadow.pair_for_level(.Level3, dark)
+                    let (n_sh, amb_blur, amb_alpha, key_blur, key_alpha) = count_shadow_quads(sh.core.fb.quads.view_of())
+                    assert n_sh == 2u64
+                    assert std.f32.abs(amb_blur - expected_sh.ambient.blur) < 0.2
+                    assert std.f32.abs(amb_alpha - expected_sh.ambient.alpha) < 0.02
+                    assert std.f32.abs(key_blur - expected_sh.key.blur) < 0.2
+                    assert std.f32.abs(key_alpha - expected_sh.key.alpha) < 0.02
+
+                    // Container & active toggle pill colors match Standard vs Vibrant tokens
+                    let sc = if dark {
+                        material.color.ColorScheme.baseline_dark()
+                    } else {
+                        material.color.ColorScheme.baseline_light()
+                    }
+                    match cs {
+                        .Standard => {
+                            assert has_quad_with_color(sh.core.fb.quads.view_of(), sc.surface_container)
+                            assert has_quad_with_color(sh.core.fb.quads.view_of(), sc.secondary_container)
+                        }
+                        .Vibrant => {
+                            assert has_quad_with_color(sh.core.fb.quads.view_of(), sc.primary_container)
+                            assert has_quad_with_color(sh.core.fb.quads.view_of(), sc.surface_container)
+                        }
+                    }
+
+                    // Focus ring stays unclipped inside its 48x48 item AND inside the 64pt capsule
+                    w.input_with(mut s, .Focus { id: i1_id }, draw_floating, on_floating)
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+                    assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), r1, br, 420.0, 360.0)
+
+                    // Strict layout lint 0 findings & 0 warm-frame heap allocs
+                    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                        viewport: ui.Rect.new(0.0, 0.0, 420.0, 360.0)
+                        theme: if dark { .Dark } else { .Light }
+                        check_viewport_read: false
+                        ..ui.LayoutLintConfig.strict()
+                    })
+                    assert findings.len() == 0u64
+
+                    let before = std.perf.heap_allocs()
+                    for tick in 1u64..=4u64 {
+                        w.input_with(mut s, .Tick { now_ns: tick * 16_000_000u64 }, draw_floating, on_floating)
+                        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+                    }
+                    let after = std.perf.heap_allocs()
+                    assert after == before
+                }
+            }
+        }
+    }
+}
+
+test "FloatingToolbar with companion FAB maintains 8pt gap (LTR/RTL Horizontal, bottom/top Vertical), Level1 toolbar shadows, click routing, and smooth collapse/expand" {
+    let orientations: [material.toolbar.FloatingToolbarOrientation; 2] = [.Horizontal, .Vertical]
+    let positions: [material.toolbar.FloatingToolbarFabPosition; 2] = [.End, .Start]
+    for dark in [true, false] {
+        for orient in orientations {
+            for pos in positions {
+                for rtl in [false, true] {
+                    let s = FloatingHarness {
+                        dark
+                        rtl
+                        pressable: true
+                        with_fab: true
+                        fab_position: pos
+                        style: material.toolbar.FloatingToolbarStyle {
+                            color_style: if dark { .Vibrant } else { .Standard }
+                            orientation: orient
+                            expanded: true
+                        }
+                    }
+                    let w = ui.Scene.open<Msg>(512, 460.0, 400.0)
+                    let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+
+                    let group_id = ui.key("root").child("ft")
+                    let bar_id = group_id.child("toolbar")
+                    let fab_id = group_id.child("fab")
+                    let i0_id = bar_id.child("face").child("content").index(0u64).child("item")
+
+                    let .Some(br) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+                    let .Some(fr) = rect_of(w.slab.shown, fab_id) else { assert false; return }
+                    let .Some(r0) = rect_of(w.slab.shown, i0_id) else { assert false; return }
+
+                    // Exact 8.0 pt TOOLBAR_TO_FAB_GAP with RTL mirroring in Horizontal & top/bottom in Vertical
+                    match orient {
+                        .Horizontal => {
+                            assert std.f32.abs(br.h - 64.0) < 0.5
+                            assert std.f32.abs(fr.w - 56.0) < 0.5 && std.f32.abs(fr.h - 56.0) < 0.5
+                            let fab_on_right = match pos {
+                                .End => !rtl
+                                .Start => rtl
+                            }
+                            if fab_on_right {
+                                assert std.f32.abs((fr.x - (br.x + br.w)) - 8.0) < 0.5
+                            } else {
+                                assert std.f32.abs((br.x - (fr.x + fr.w)) - 8.0) < 0.5
+                            }
+                        }
+                        .Vertical => {
+                            assert std.f32.abs(br.w - 64.0) < 0.5
+                            assert std.f32.abs(fr.w - 56.0) < 0.5 && std.f32.abs(fr.h - 56.0) < 0.5
+                            match pos {
+                                .End => assert std.f32.abs((fr.y - (br.y + br.h)) - 8.0) < 0.5
+                                .Start => assert std.f32.abs((br.y - (fr.y + fr.h)) - 8.0) < 0.5
+                            }
+                        }
+                    }
+
+                    // Companion-FAB pairing defaults toolbar to Level1 two-layer shadows (+ 1 FAB shadow = 3 shadow quads)
+                    let lvl1 = material.surface.Shadow.pair_for_level(.Level1, dark)
+                    let (n_sh, _, _, _, _) = count_shadow_quads(sh.core.fb.quads.view_of())
+                    assert n_sh == 3u64
+                    let found_amb = false
+                    let found_key = false
+                    for q in sh.core.fb.quads.view_of() {
+                        let sh4 = std.simd.f16x4.to_array(q.shadow)
+                        let blur = sh4[0u64].to_f32()
+                        let sa = sh4[3u64].to_f32()
+                        if std.f32.abs(blur - lvl1.ambient.blur) < 0.2 && std.f32.abs(sa - lvl1.ambient.alpha) < 0.02 {
+                            found_amb = true
+                        }
+                        if std.f32.abs(blur - lvl1.key.blur) < 0.2 && std.f32.abs(sa - lvl1.key.alpha) < 0.02 {
+                            found_key = true
+                        }
+                    }
+                    assert found_amb && found_key
+
+                    // Focus rings on both toolbar item and companion FAB stay unclipped
+                    w.input_with(mut s, .Focus { id: i0_id }, draw_floating, on_floating)
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+                    assert_focus_ring_inside_item(sh.core.fb.quads.view_of(), r0, br, 460.0, 400.0)
+
+                    w.input_with(mut s, .Focus { id: fab_id }, draw_floating, on_floating)
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+                    assert_focus_ring_in_viewport(sh.core.fb.quads.view_of(), 460.0, 400.0)
+
+                    // Click toolbar item 0 & companion FAB
+                    w.input_with(mut s, .Down { x: r0.x + 24.0, y: r0.y + 24.0 }, draw_floating, on_floating)
+                    w.input_with(mut s, .Up { x: r0.x + 24.0, y: r0.y + 24.0 }, draw_floating, on_floating)
+                    assert s.action_clicks == 1u64 && s.selected_ix == 0u32
+
+                    w.input_with(mut s, .Down { x: fr.x + 28.0, y: fr.y + 28.0 }, draw_floating, on_floating)
+                    w.input_with(mut s, .Up { x: fr.x + 28.0, y: fr.y + 28.0 }, draw_floating, on_floating)
+                    assert s.fab_clicks == 1u64
+
+                    // Layout lint 0 findings while expanded
+                    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                        viewport: ui.Rect.new(0.0, 0.0, 460.0, 400.0)
+                        theme: if dark { .Dark } else { .Light }
+                        check_viewport_read: false
+                        ..ui.LayoutLintConfig.strict()
+                    })
+                    assert findings.len() == 0u64
+                }
+            }
+        }
+    }
+}
+
+test "FloatingToolbar expanded=false smoothly collapses via DefaultSpatial spring, strips mid-collapse interactivity, and keeps companion FAB active with 0 warm allocs" {
+    for pressable in [true, false] {
+        let s = FloatingHarness {
+            dark: true
+            pressable
+            with_fab: true
+            toggle_on_fab: true
+            style: material.toolbar.FloatingToolbarStyle {
+                color_style: .Vibrant
+                orientation: .Horizontal
+                expanded: true
+                margin: material.toolbar.SCREEN_OFFSET
+            }
+        }
+        let w = ui.Scene.open<Msg>(512, 460.0, 240.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+
+        let group_id = ui.key("root").child("ft")
+        let bar_id = group_id.child("toolbar")
+        let fab_id = group_id.child("fab")
+        let i0_id = bar_id.child("face").child("content").index(0u64).child("item")
+        let .Some(br_open) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+        let .Some(fr_open) = rect_of(w.slab.shown, fab_id) else { assert false; return }
+        assert std.f32.abs(br_open.w - 220.0) < 0.5
+
+        // Click companion FAB -> toggles expanded=false, retargets DefaultSpatial spring
+        w.input_with(mut s, .Down { x: fr_open.x + 28.0, y: fr_open.y + 28.0 }, draw_floating, on_floating)
+        w.input_with(mut s, .Up { x: fr_open.x + 28.0, y: fr_open.y + 28.0 }, draw_floating, on_floating)
+        assert !s.style.expanded && s.fab_clicks == 1u64
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+
+        // Mid-animation at 64ms: toolbar width shrinks smoothly strictly inside (1, 219)
+        // AND collapsing items are non-interactive (decorative, unclickable, unfocusable).
+        w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_floating, on_floating)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+        let .Some(br_mid) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+        assert br_mid.w > 1.0 && br_mid.w < 219.0
+        if rect_of(w.slab.shown, i0_id) is .Some(r0_mid) {
+            w.input_with(mut s, .Down { x: r0_mid.x + 24.0, y: r0_mid.y + 24.0 }, draw_floating, on_floating)
+            w.input_with(mut s, .Up { x: r0_mid.x + 24.0, y: r0_mid.y + 24.0 }, draw_floating, on_floating)
+            w.input_with(mut s, .Activate { id: i0_id }, draw_floating, on_floating)
+            assert s.action_clicks == 0u64
+        }
+
+        // Advance until settled collapsed: toolbar & gap disappear, companion FAB remains active
+        w.input_with(mut s, .Tick { now_ns: 1_500_000_000u64 }, draw_floating, on_floating)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+        assert rect_of(w.slab.shown, bar_id) is .None
+        let .Some(fr_collapsed) = rect_of(w.slab.shown, fab_id) else { assert false; return }
+        assert std.f32.abs(fr_collapsed.w - 56.0) < 0.5
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 460.0, 240.0)
+            theme: .Dark
+            check_viewport_read: false
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let before = std.perf.heap_allocs()
+        for step in 1u64..=4u64 {
+            w.input_with(mut s, .Tick { now_ns: 1_500_000_000u64 + step * 16_000_000u64 }, draw_floating, on_floating)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+        }
+        let after = std.perf.heap_allocs()
+        assert after == before
+
+        // Click companion FAB again while collapsed -> re-expands smoothly to exact 220 pt width
+        w.input_with(mut s, .Down { x: fr_collapsed.x + 28.0, y: fr_collapsed.y + 28.0 }, draw_floating, on_floating)
+        w.input_with(mut s, .Up { x: fr_collapsed.x + 28.0, y: fr_collapsed.y + 28.0 }, draw_floating, on_floating)
+        assert s.style.expanded && s.fab_clicks == 2u64
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+        w.input_with(mut s, .Tick { now_ns: 3_200_000_000u64 }, draw_floating, on_floating)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+        let .Some(br_reopen) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+        assert std.f32.abs(br_reopen.w - 220.0) < 0.5
+    }
+}
+
+test "Composable floating_toolbar and floating_toolbar_content_with_fab provide ContentColor and pass strict lint" {
+    for with_fab in [false, true] {
+        let s = FloatingHarness {
+            dark: false
+            with_fab
+            slot_mode: true
+            style: material.toolbar.FloatingToolbarStyle {
+                color_style: .Vibrant
+                orientation: .Horizontal
+                margin: material.toolbar.SCREEN_OFFSET
+            }
+        }
+        let w = ui.Scene.open<Msg>(512, 420.0, 240.0)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+
+        let bar_id = ui.key("root").child("ft").child("toolbar")
+        let .Some(br) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+        assert std.f32.abs(br.h - 64.0) < 0.5
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 420.0, 240.0)
+            theme: .Light
+            check_viewport_read: false
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+    }
+}
+
+test "Composable floating_toolbar and floating_toolbar_content_with_fab strip mid-collapse interactivity (64ms click & Activate yield 0 activations, 0 lint, 0 warm allocs)" {
+    let orientations: [material.toolbar.FloatingToolbarOrientation; 2] = [.Horizontal, .Vertical]
+    for with_fab in [false, true] {
+        for orient in orientations {
+            let s = FloatingHarness {
+                dark: true
+                with_fab
+                slot_mode: true
+                toggle_on_fab: true
+                style: material.toolbar.FloatingToolbarStyle {
+                    color_style: .Vibrant
+                    orientation: orient
+                    expanded: true
+                    margin: material.toolbar.SCREEN_OFFSET
+                }
+            }
+            let w = ui.Scene.open<Msg>(512, 420.0, 320.0)
+            let sh = ui.Window.headless(.Dark)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+
+            let bar_id = ui.key("root").child("ft").child("toolbar")
+            let s0_id = bar_id.child("face").child("content").child("s0")
+            let .Some(br_open) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+            let .Some(s0_open) = rect_of(w.slab.shown, s0_id) else { assert false; return }
+
+            // Trigger collapse: via companion FAB when paired, or via ToggleExpanded when standalone.
+            if with_fab {
+                let fab_id = ui.key("root").child("ft").child("fab")
+                let .Some(fr_open) = rect_of(w.slab.shown, fab_id) else { assert false; return }
+                w.input_with(mut s, .Down { x: fr_open.x + 28.0, y: fr_open.y + 28.0 }, draw_floating, on_floating)
+                w.input_with(mut s, .Up { x: fr_open.x + 28.0, y: fr_open.y + 28.0 }, draw_floating, on_floating)
+                assert s.fab_clicks == 1u64
+            } else {
+                ui.dispatch_with(mut w, mut s, .ToggleExpanded, draw_floating, on_floating)
+            }
+            assert !s.style.expanded
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+
+            // Mid-collapse at 64ms: collapsing capsule still shrinking, slot buttons NOT mounted,
+            // pointer click at former slot button position AND .Activate yield 0 activations!
+            w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_floating, on_floating)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+            let .Some(br_mid) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+            match orient {
+                .Horizontal => assert br_mid.w > 0.5 && br_mid.w < br_open.w
+                .Vertical => assert br_mid.h > 0.5 && br_mid.h < br_open.h
+            }
+            assert rect_of(w.slab.shown, s0_id) is .None
+            w.input_with(mut s, .Down { x: s0_open.x + 24.0, y: s0_open.y + 24.0 }, draw_floating, on_floating)
+            w.input_with(mut s, .Up { x: s0_open.x + 24.0, y: s0_open.y + 24.0 }, draw_floating, on_floating)
+            w.input_with(mut s, .Activate { id: s0_id }, draw_floating, on_floating)
+            assert s.action_clicks == 0u64
+
+            // Settle collapsed: toolbar unmounts cleanly, 0 lint findings, 0 warm-frame heap allocs.
+            w.input_with(mut s, .Tick { now_ns: 1_500_000_000u64 }, draw_floating, on_floating)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+            assert rect_of(w.slab.shown, bar_id) is .None
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 420.0, 320.0)
+                theme: .Dark
+                check_viewport_read: false
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let before = std.perf.heap_allocs()
+            for step in 1u64..=4u64 {
+                w.input_with(mut s, .Tick { now_ns: 1_500_000_000u64 + step * 16_000_000u64 }, draw_floating, on_floating)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+            }
+            let after = std.perf.heap_allocs()
+            assert after == before
+
+            // Re-expand and confirm slot button s0 is mounted and clickable again.
+            ui.dispatch_with(mut w, mut s, .ToggleExpanded, draw_floating, on_floating)
+            assert s.style.expanded
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+            w.input_with(mut s, .Tick { now_ns: 3_200_000_000u64 }, draw_floating, on_floating)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_floating)
+            let .Some(s0_reopen) = rect_of(w.slab.shown, s0_id) else { assert false; return }
+            w.input_with(mut s, .Down { x: s0_reopen.x + 24.0, y: s0_reopen.y + 24.0 }, draw_floating, on_floating)
+            w.input_with(mut s, .Up { x: s0_reopen.x + 24.0, y: s0_reopen.y + 24.0 }, draw_floating, on_floating)
+            assert s.action_clicks == 1u64
+        }
+    }
+}

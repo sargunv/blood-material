@@ -35,16 +35,17 @@ pub enum Page {
     Selection
     Containment
     Overlays
+    Navigation
 }
 
 @budget(max_heap_allocs: 0)
-pub fn Page.all() -> [Page; 12] {
-    [.Home, .Color, .Typography, .MotionShapes, .Surfaces, .Icons, .Buttons, .Actions, .Progress, .Selection, .Containment, .Overlays]
+pub fn Page.all() -> [Page; 13] {
+    [.Home, .Color, .Typography, .MotionShapes, .Surfaces, .Icons, .Buttons, .Actions, .Progress, .Selection, .Containment, .Overlays, .Navigation]
 }
 
 /// Five primary destinations for the Compact bottom Navigation Bar per M3's 3–5 item rule
 /// (all remaining pages remain 1-tap reachable from Home's overview cards, Compact modal
-/// `More Sections`, global `'1'`..`'0'`/`'c'` shortcuts, and `?page=<slug>` deep links).
+/// `More Sections`, global `'1'`..`'0'`/`'c'`/`'o'`/`'n'` shortcuts, and `?page=<slug>` deep links).
 @budget(max_heap_allocs: 0)
 pub fn Page.bar_pages() -> [Page; 5] {
     [.Home, .Color, .Buttons, .Progress, .Selection]
@@ -54,7 +55,7 @@ pub fn Page.bar_pages() -> [Page; 5] {
 pub fn Page.in_bar(p: Page) -> bool {
     match p {
         .Home | .Color | .Buttons | .Progress | .Selection => true
-        .Typography | .MotionShapes | .Surfaces | .Icons | .Actions | .Containment | .Overlays => false
+        .Typography | .MotionShapes | .Surfaces | .Icons | .Actions | .Containment | .Overlays | .Navigation => false
     }
 }
 
@@ -73,6 +74,7 @@ pub fn Page.label(p: Page) -> str {
         .Selection => "Selection"
         .Containment => "Containment & Chips"
         .Overlays => "Overlays & Menus"
+        .Navigation => "Navigation & Chrome"
     }
 }
 
@@ -91,6 +93,7 @@ pub fn Page.short_label(p: Page) -> str {
         .Selection => "Select"
         .Containment => "Cards"
         .Overlays => "Overlays"
+        .Navigation => "Nav"
     }
 }
 
@@ -111,6 +114,7 @@ pub fn Page.compact_title(p: Page) -> str {
         .Selection => "Selection"
         .Containment => "Cards"
         .Overlays => "Overlays"
+        .Navigation => "Navigation"
     }
 }
 
@@ -129,6 +133,7 @@ pub fn Page.key(p: Page) -> str {
         .Selection => "nav_selection"
         .Containment => "nav_containment"
         .Overlays => "nav_overlays"
+        .Navigation => "nav_navigation"
     }
 }
 
@@ -147,6 +152,7 @@ pub fn Page.wrap_key(p: Page) -> str {
         .Selection => "nav_selection_wrap"
         .Containment => "nav_containment_wrap"
         .Overlays => "nav_overlays_wrap"
+        .Navigation => "nav_navigation_wrap"
     }
 }
 
@@ -165,6 +171,7 @@ pub fn Page.page_key(p: Page) -> str {
         .Selection => "page_selection"
         .Containment => "page_containment"
         .Overlays => "page_overlays"
+        .Navigation => "page_navigation"
     }
 }
 
@@ -185,6 +192,7 @@ pub fn Page.body_key(p: Page) -> str {
         .Selection => "body_selection"
         .Containment => "body_containment"
         .Overlays => "body_overlays"
+        .Navigation => "body_navigation"
     }
 }
 
@@ -203,6 +211,7 @@ pub fn Page.icon(p: Page) -> material.icon.Icon {
         .Selection => .Check
         .Containment => .Star
         .Overlays => .Menu
+        .Navigation => .Search
     }
 }
 
@@ -297,12 +306,34 @@ pub enum Action {
     OpenModalSideSheet
     DismissModalSideSheet
     ToggleStdSideSheet
+    SetDemoAppBarVariant { variant: material.app_bar.TopAppBarVariant }
+    ToggleDemoAppBarScrolled
+    DemoToolbarEv { ev: material.toolbar.ToolbarEvent }
+    ToggleDemoToolbarVibrant
+    ToggleDemoToolbarVertical
+    ToggleDemoToolbarExpanded
+    SelectDemoNav { index: u64 }
+    ToggleDemoRailExpanded
+    OpenDemoModalRail
+    SelectDemoModalRail { index: u64 }
+    CloseDemoModalRail
+    SelectDemoDrawer { index: u64 }
+    OpenDemoModalDrawer
+    SelectDemoModalDrawer { index: u64 }
+    CloseDemoModalDrawer
+    SelectDemoPrimaryTab { index: u64 }
+    SelectDemoSecondaryTab { index: u64 }
+    DemoSearchAct { act: material.search.SearchAction }
+    ToggleDockedSearch
+    OpenFullScreenSearch
+    PickSearchPage { page: Page }
+    RailScroll { ev: material.navigation.NavRailScrollEvent }
 }
 
-@derive(Copy, Eq)
 pub enum Msg {
     Interact(material.surface.PressAction<Action>)
     Direct(Action)
+    SearchChange(ui.FieldChange)
 }
 
 pub fn wrap_interact(move pa: material.surface.PressAction<Action>) -> Msg {
@@ -521,6 +552,26 @@ pub struct Model {
     pub std_bottom_detent: material.sheet.SheetDetent = .Peek
     pub modal_side_open: bool = false
     pub std_side_open: bool = true
+    pub demo_appbar_variant: material.app_bar.TopAppBarVariant = .Small
+    pub demo_appbar_scrolled: bool = false
+    pub demo_toolbar_toggles: [bool; 4] = [true, false, true, false]
+    pub demo_toolbar_vibrant: bool = false
+    pub demo_toolbar_vertical: bool = false
+    pub demo_toolbar_expanded: bool = true
+    pub demo_toolbar_taps: u64 = 0u64
+    pub demo_toolbar_last: str = "Ready"
+    pub demo_nav_index: u64 = 0u64
+    pub demo_rail_expanded: bool = false
+    pub demo_modal_rail_open: bool = false
+    pub demo_drawer_index: u64 = 0u64
+    pub demo_modal_drawer_open: bool = false
+    pub demo_primary_tab: u64 = 0u64
+    pub demo_secondary_tab: u64 = 0u64
+    pub search_field: ui.TextField = ui.TextField {}
+    pub search_docked_open: bool = false
+    pub search_fullscreen_open: bool = false
+    pub search_last_pick: str = "None"
+    pub rail_scroll: material.navigation.NavRailScrollState = material.navigation.NavRailScrollState {}
     pub press: material.surface.Press = material.surface.Press {}
     pub scheme: material.color.ColorScheme = material.color.ColorScheme.from_seed(
         material.color.BASELINE_SEED,
@@ -798,164 +849,11 @@ pub fn draw_pill_badge(
 }
 
 // ---------------------------------------------------------------------------
-// Adaptive Navigation Rail / Expanded Rail / Bottom Navigation Bar
+// Adaptive Navigation Rail / Expanded Rail / Bottom Navigation Bar (Dogfooded!)
 // ---------------------------------------------------------------------------
 
-priv fn draw_nav_item(
-    mut v: ui.View<Msg>,
-    page: Page,
-    active: bool,
-    nav_kind: material.layout.NavKind,
-    density: material.layout.Density,
-    press: material.surface.Press,
-) needs { material.Theme } {
-    let c = material.Theme.colors()
-    let mo = material.Theme.motion()
-    let sh = material.Theme.shapes()
-    let ty = material.Theme.typography()
-
-    let icon_fg = if active { c.on_secondary_container } else { c.on_surface_variant }
-    let text_fg = if active { c.on_surface } else { c.on_surface_variant }
-    let flags = if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
-    let indicator_st = v.style(ui.Style {
-        bg: .Some(c.secondary_container)
-        corners: .Capsule
-        transition: mo.transition(.FastSpatial)
-    })
-
-    match nav_kind {
-        .ExpandedRail => {
-            let item_h = density.adjust_height(48.0, 36.0)
-            let label_style = if active { ty.emphasized(.LabelLarge) } else { ty.get(.LabelLarge) }
-            let spec = material.surface.SurfaceSpec {
-                color: .Some(ui.Color.clear())
-                content_color: .Some(icon_fg)
-                state_layer_color: .Some(c.on_surface)
-                shape: sh.full
-            }
-            v.stack(page.wrap_key(), ui.Box { w: .Fill, h: .Fixed { pt: item_h } }) { mut v =>
-                if active {
-                    v.rect("indicator", ui.Box { w: .Fill, h: .Fill, style: indicator_st })
-                    v.decorative()
-                    v.shared("nav_indicator")
-                }
-                material.surface.interactive_surface(
-                    mut v,
-                    page.key(),
-                    ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(12.0, 0.0) },
-                    spec,
-                    press,
-                    wrap_interact,
-                    .SetPage { page },
-                ) { mut v, move fg =>
-                    let txt_st = v.style(label_style.apply(ui.Style { color: .Some(fg) }))
-                    v.row("row", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
-                        v.decorative()
-                        material.icon.draw(mut v, "ic", page.icon(), 20.0, fg)
-                        v.text_box("lbl", page.label(), .Fill, .Hug, txt_st)
-                        v.decorative()
-                    }
-                }
-                v.describe_label(page.label())
-                v.describe(flags, "")
-            }
-        }
-        .Rail => {
-            let item_h = density.adjust_height(58.0, 48.0)
-            let label_style = if active { ty.emphasized(.LabelMedium) } else { ty.get(.LabelMedium) }
-            let spec = material.surface.SurfaceSpec {
-                color: .Some(ui.Color.clear())
-                content_color: .Some(text_fg)
-                state_layer_color: .Some(c.on_surface)
-                shape: sh.large
-            }
-            let txt_st = v.style(label_style.apply_aligned(ui.Style { color: .Some(text_fg) }, .Center))
-            v.stack(page.wrap_key(), ui.Box { w: .Fill, h: .Fixed { pt: item_h } }) { mut v =>
-                if active {
-                    v.col("ind_col", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
-                        v.decorative()
-                        v.rect("indicator", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 32.0 }, style: indicator_st })
-                        v.decorative()
-                        v.shared("nav_indicator")
-                        v.spacer("ind_sp", .Fixed { pt: 0.0 }, .Fixed { pt: 16.0 })
-                    }
-                }
-                material.surface.interactive_surface(
-                    mut v,
-                    page.key(),
-                    ui.Box { w: .Fill, h: .Fill },
-                    spec,
-                    press,
-                    wrap_interact,
-                    .SetPage { page },
-                ) { mut v, move _fg =>
-                    v.col("col", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
-                        v.decorative()
-                        v.row("pill", ui.Box {
-                            w: .Fixed { pt: 56.0 }
-                            h: .Fixed { pt: 32.0 }
-                            align: .Center
-                            justify: .Center
-                        }) { mut v =>
-                            v.decorative()
-                            material.icon.draw(mut v, "ic", page.icon(), 20.0, icon_fg)
-                        }
-                        v.text_box("lbl", page.short_label(), .Fill, .Hug, txt_st)
-                        v.decorative()
-                    }
-                }
-                v.describe_label(page.label())
-                v.describe(flags, "")
-            }
-        }
-        .Bar => {
-            let label_style = if active { ty.emphasized(.LabelMedium) } else { ty.get(.LabelMedium) }
-            let spec = material.surface.SurfaceSpec {
-                color: .Some(ui.Color.clear())
-                content_color: .Some(text_fg)
-                state_layer_color: .Some(c.on_surface)
-                shape: sh.medium
-            }
-            let txt_st = v.style(label_style.apply_aligned(ui.Style { color: .Some(text_fg) }, .Center))
-            v.stack(page.wrap_key(), ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                if active {
-                    v.col("ind_col", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
-                        v.decorative()
-                        v.rect("indicator", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 32.0 }, style: indicator_st })
-                        v.decorative()
-                        v.shared("nav_indicator")
-                        v.spacer("ind_sp", .Fixed { pt: 0.0 }, .Fixed { pt: 16.0 })
-                    }
-                }
-                material.surface.interactive_surface(
-                    mut v,
-                    page.key(),
-                    ui.Box { w: .Fill, h: .Fill },
-                    spec,
-                    press,
-                    wrap_interact,
-                    .SetPage { page },
-                ) { mut v, move _fg =>
-                    v.col("col", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
-                        v.decorative()
-                        v.row("pill", ui.Box {
-                            w: .Fixed { pt: 64.0 }
-                            h: .Fixed { pt: 32.0 }
-                            align: .Center
-                            justify: .Center
-                        }) { mut v =>
-                            v.decorative()
-                            material.icon.draw(mut v, "ic", page.icon(), material.icon.SIZE_DEFAULT, icon_fg)
-                        }
-                        v.text_box("lbl", page.short_label(), .Fill, .Hug, txt_st)
-                        v.decorative()
-                    }
-                }
-                v.describe_label(page.label())
-                v.describe(flags, "")
-            }
-        }
-    }
+priv fn wrap_rail_scroll(ev: material.navigation.NavRailScrollEvent) -> Action {
+    .RailScroll { ev }
 }
 
 priv fn draw_navigation(
@@ -970,121 +868,138 @@ priv fn draw_navigation(
     match nav_kind {
         .Bar => {
             let bar_pages = Page.bar_pages()
-            // 5 pt top/bottom inset keeps the 2 pt outset + 1.5 pt focus ring strictly inside
-            // the 80 pt bottom bar and viewport without clipping beneath the footer.
-            v.row("bar_items", ui.Box {
-                w: .Fill
-                h: .Fill
-                pad: ui.Insets.xy(8.0, 5.0)
-                gap: 4.0
-                align: .Center
-            }) { mut v =>
-                for p in bar_pages {
-                    let active = s.page == p || (p is .Home && !s.page.in_bar())
-                    draw_nav_item(mut v, p, active, .Bar, s.density, s.press)
-                }
-            }
+            let bar_dests: [material.navigation.NavDestination; 5] = [
+                material.navigation.NavDestination { id: bar_pages[0].key(), label: bar_pages[0].short_label(), icon: bar_pages[0].icon() },
+                material.navigation.NavDestination { id: bar_pages[1].key(), label: bar_pages[1].short_label(), icon: bar_pages[1].icon() },
+                material.navigation.NavDestination { id: bar_pages[2].key(), label: bar_pages[2].short_label(), icon: bar_pages[2].icon() },
+                material.navigation.NavDestination { id: bar_pages[3].key(), label: bar_pages[3].short_label(), icon: bar_pages[3].icon() },
+                material.navigation.NavDestination { id: bar_pages[4].key(), label: bar_pages[4].short_label(), icon: bar_pages[4].icon() },
+            ]
+            let active_id = if s.page.in_bar() { s.page.key() } else { Page.Home.key() }
+            material.navigation.press_navigation_bar(
+                mut v, "bar_items", bar_dests, active_id,
+                material.navigation.NavBarStyle {
+                    height: material.layout.NAV_BAR_HEIGHT
+                    elevation: .Level0
+                    top_divider: false
+                    shared_tag: "app_nav_bar"
+                },
+                s.press, wrap_interact,
+                { i => .SetPage { page: bar_pages[i] } },
+            )
         }
         .Rail | .ExpandedRail => {
             let expanded = nav_kind is .ExpandedRail
-            let pad = if expanded { ui.Insets.xy(12.0, 16.0) } else { ui.Insets.xy(8.0, 14.0) }
             let brand_bg = v.style(ui.Style { bg: .Some(c.primary_container), corners: .Capsule })
             let brand_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(c.on_surface) }))
             let sub_st = v.style(ty.get(.LabelSmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
-
-            v.col("rail_col", ui.Box { w: .Fill, h: .Fill, pad, gap: 6.0, align: if expanded { .Start } else { .Center } }) { mut v =>
-                // Brand emblem header
-                v.row("brand", ui.Box {
-                    w: if expanded { .Fill } else { .Hug }
-                    h: .Fixed { pt: 44.0 }
-                    pad: if expanded { ui.Insets.xy(8.0, 0.0) } else { ui.Insets.zero() }
-                    gap: 10.0
-                    align: .Center
-                }) { mut v =>
-                    v.row("mark", ui.Box {
-                        w: .Fixed { pt: 40.0 }
-                        h: .Fixed { pt: 40.0 }
+            let rail_dests: [material.navigation.NavDestination; 13] = [
+                material.navigation.NavDestination { id: pages[0].key(), label: if expanded { pages[0].label() } else { pages[0].short_label() }, icon: pages[0].icon() },
+                material.navigation.NavDestination { id: pages[1].key(), label: if expanded { pages[1].label() } else { pages[1].short_label() }, icon: pages[1].icon() },
+                material.navigation.NavDestination { id: pages[2].key(), label: if expanded { pages[2].label() } else { pages[2].short_label() }, icon: pages[2].icon() },
+                material.navigation.NavDestination { id: pages[3].key(), label: if expanded { pages[3].label() } else { pages[3].short_label() }, icon: pages[3].icon() },
+                material.navigation.NavDestination { id: pages[4].key(), label: if expanded { pages[4].label() } else { pages[4].short_label() }, icon: pages[4].icon() },
+                material.navigation.NavDestination { id: pages[5].key(), label: if expanded { pages[5].label() } else { pages[5].short_label() }, icon: pages[5].icon() },
+                material.navigation.NavDestination { id: pages[6].key(), label: if expanded { pages[6].label() } else { pages[6].short_label() }, icon: pages[6].icon() },
+                material.navigation.NavDestination { id: pages[7].key(), label: if expanded { pages[7].label() } else { pages[7].short_label() }, icon: pages[7].icon() },
+                material.navigation.NavDestination { id: pages[8].key(), label: if expanded { pages[8].label() } else { pages[8].short_label() }, icon: pages[8].icon() },
+                material.navigation.NavDestination { id: pages[9].key(), label: if expanded { pages[9].label() } else { pages[9].short_label() }, icon: pages[9].icon() },
+                material.navigation.NavDestination { id: pages[10].key(), label: if expanded { pages[10].label() } else { pages[10].short_label() }, icon: pages[10].icon() },
+                material.navigation.NavDestination { id: pages[11].key(), label: if expanded { pages[11].label() } else { pages[11].short_label() }, icon: pages[11].icon() },
+                material.navigation.NavDestination { id: pages[12].key(), label: if expanded { pages[12].label() } else { pages[12].short_label() }, icon: pages[12].icon() },
+            ]
+            let is_dark = s.brightness is .Dark
+            material.navigation.press_navigation_rail_scrollable_with(
+                mut v, "rail_col", rail_dests, s.page.key(),
+                material.navigation.NavRailStyle {
+                    mode: if expanded { .Expanded } else { .Collapsed }
+                    width: if expanded { 264.0 } else { 80.0 }
+                    narrow: !expanded
+                    end_divider: false
+                    top_space: 14.0
+                    item_height: if expanded { s.density.adjust_height(48.0, 36.0) } else { s.density.adjust_height(58.0, 48.0) }
+                    chrome_height: if expanded { 92.0 } else { 108.0 }
+                    shared_tag: "app_nav_rail"
+                },
+                s.rail_scroll,
+                s.press, wrap_interact,
+                { i => .SetPage { page: pages[i] } },
+                wrap_rail_scroll,
+                { mut v =>
+                    v.row("brand", ui.Box {
+                        w: if expanded { .Fill } else { .Hug }
+                        h: .Fixed { pt: 44.0 }
+                        pad: if expanded { ui.Insets.xy(8.0, 0.0) } else { ui.Insets.zero() }
+                        gap: 10.0
                         align: .Center
-                        justify: .Center
-                        style: brand_bg
                     }) { mut v =>
-                        v.decorative()
-                        material.icon.draw(mut v, "logo_ic", .Shapes, 22.0, c.on_primary_container)
-                    }
-                    if expanded {
-                        v.col("brand_txt", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                            v.text_box("b_title", "blood-material", .Fill, .Hug, brand_st)
-                            v.text_box("b_sub", "Material 3 Expressive", .Fill, .Hug, sub_st)
+                        v.row("mark", ui.Box {
+                            w: .Fixed { pt: 40.0 }
+                            h: .Fixed { pt: 40.0 }
+                            align: .Center
+                            justify: .Center
+                            style: brand_bg
+                        }) { mut v =>
+                            v.decorative()
+                            material.icon.draw(mut v, "logo_ic", .Shapes, 22.0, c.on_primary_container)
+                        }
+                        if expanded {
+                            v.col("brand_txt", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                                v.text_box("b_title", "blood-material", .Fill, .Hug, brand_st)
+                                v.text_box("b_sub", "Material 3 Expressive", .Fill, .Hug, sub_st)
+                            }
                         }
                     }
-                }
-
-                v.spacer("brand_sp", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
-
-                // Primary page links in a scrollable container so short windows (e.g. 680x320)
-                // can reach all destinations cleanly; 4 pt inner inset keeps 1.5 pt + 2 pt outset
-                // focus rings completely unclipped by the scroll viewport.
-                v.scroll("rail_items", ui.Box {
-                    w: .Fill
-                    h: .Fill
-                    pad: ui.Insets.all(4.0)
-                    gap: 6.0
-                    align: if expanded { .Start } else { .Center }
-                }) { mut v =>
-                    for p in pages {
-                        draw_nav_item(mut v, p, s.page == p, nav_kind, s.density, s.press)
-                    }
-                }
-
-                // Footer rail shortcuts: brightness + theme settings
-                let is_dark = s.brightness is .Dark
-                if expanded {
-                    v.grid("rail_actions", ui.Box { w: .Fill, gap: 8.0 }, FR_TRACKS[0u64..2u64]) { mut v =>
+                },
+                { mut v =>
+                    if expanded {
+                        v.grid("rail_actions", ui.Box { w: .Fill, gap: 8.0 }, FR_TRACKS[0u64..2u64]) { mut v =>
+                            material.press_button(
+                                mut v, "rail_theme_mode",
+                                if is_dark { "Light" } else { "Dark" },
+                                material.ButtonStyle {
+                                    variant: .Tonal
+                                    size: .ExtraSmall
+                                    icon: .Some(if is_dark { .LightMode } else { .DarkMode })
+                                    fill: true
+                                    min_touch_target: false
+                                },
+                                s.press, wrap_interact, .ToggleBrightness,
+                            )
+                            material.press_toggle_button(
+                                mut v, "rail_settings", "Theme",
+                                s.settings_open,
+                                material.ToggleButtonStyle {
+                                    variant: .Outlined
+                                    size: .ExtraSmall
+                                    icon: .Some(.Tune)
+                                    fill: true
+                                    min_touch_target: false
+                                },
+                                s.press, wrap_interact, .ToggleSettings,
+                            )
+                        }
+                    } else {
                         material.press_button(
                             mut v, "rail_theme_mode",
-                            if is_dark { "Light" } else { "Dark" },
+                            if is_dark { "Switch to light mode" } else { "Switch to dark mode" },
                             material.ButtonStyle {
                                 variant: .Tonal
-                                size: .ExtraSmall
+                                size: .Small
                                 icon: .Some(if is_dark { .LightMode } else { .DarkMode })
-                                fill: true
-                                min_touch_target: false
+                                icon_only: true
                             },
                             s.press, wrap_interact, .ToggleBrightness,
                         )
-                        material.press_toggle_button(
-                            mut v, "rail_settings", "Theme",
-                            s.settings_open,
-                            material.ToggleButtonStyle {
-                                variant: .Outlined
-                                size: .ExtraSmall
-                                icon: .Some(.Tune)
-                                fill: true
-                                min_touch_target: false
-                            },
-                            s.press, wrap_interact, .ToggleSettings,
-                        )
                     }
-                } else {
-                    material.press_button(
-                        mut v, "rail_theme_mode",
-                        if is_dark { "Switch to light mode" } else { "Switch to dark mode" },
-                        material.ButtonStyle {
-                            variant: .Tonal
-                            size: .Small
-                            icon: .Some(if is_dark { .LightMode } else { .DarkMode })
-                            icon_only: true
-                        },
-                        s.press, wrap_interact, .ToggleBrightness,
-                    )
-                }
-            }
+                },
+            )
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Top App Bar
+// Top App Bar (Dogfooded onto `material.app_bar.top_app_bar_slots`!)
 // ---------------------------------------------------------------------------
 
 priv fn draw_top_bar(
@@ -1102,8 +1017,8 @@ priv fn draw_top_bar(
     let bar_h = s.density.adjust_height(if is_compact { 56.0 } else { 64.0 }, 48.0)
     let pad_x = material.layout.pane_margin(wc)
 
-    // Register global '1'..'9', '0', 'c', and 'o' page shortcuts (always mounted in the top bar so they work
-    // across all viewport sizes, including short 680x320 rails and Compact 320/390x728).
+    // Register global '1'..'9', '0', 'c', 'o', and 'n' page shortcuts (always mounted in the top bar
+    // so they work across all viewport sizes, including short 680x320 rails and Compact 320/390x728).
     v.key(.Char { ch: '1' }, ui.Mods {}, .Direct(.SetPage { page: .Home }))
     v.key(.Char { ch: '2' }, ui.Mods {}, .Direct(.SetPage { page: .Color }))
     v.key(.Char { ch: '3' }, ui.Mods {}, .Direct(.SetPage { page: .Typography }))
@@ -1116,12 +1031,10 @@ priv fn draw_top_bar(
     v.key(.Char { ch: '0' }, ui.Mods {}, .Direct(.SetPage { page: .Selection }))
     v.key(.Char { ch: 'c' }, ui.Mods {}, .Direct(.SetPage { page: .Containment }))
     v.key(.Char { ch: 'o' }, ui.Mods {}, .Direct(.SetPage { page: .Overlays }))
+    v.key(.Char { ch: 'n' }, ui.Mods {}, .Direct(.SetPage { page: .Navigation }))
 
-    let bar_st = v.style(ui.Style { bg: .Some(c.surface) })
-    let div_st = v.style(ui.Style { bg: .Some(c.outline_variant) })
     let title_role: material.typography.TypeRole = if narrow_bar { .TitleMedium } else { .TitleLarge }
     let title_font = ty.emphasized(title_role).font()
-    let title_st = v.style(ty.emphasized(title_role).apply(ui.Style { color: .Some(c.on_surface) }))
     let display_title = if main_w < 350.0 {
         s.page.compact_title()
     } else if is_compact {
@@ -1129,6 +1042,7 @@ priv fn draw_top_bar(
             .Containment => "Containment"
             .Surfaces => "Surfaces"
             .Overlays => "Overlays"
+            .Navigation => "Navigation"
             _ => s.page.label()
         }
     } else {
@@ -1136,8 +1050,8 @@ priv fn draw_top_bar(
     }
 
     // Measure exact title, summary pill, and action-button widths so `theme_pill` is shown
-    // only when `main_w` has comfortable headroom and long titles ("Elevation & Surfaces")
-    // never clip at any viewport (320x728, 717x730, 840x700, 1280x800).
+    // only when `main_w` has comfortable headroom and long titles ("Elevation & Surfaces",
+    // "Navigation & Chrome") never clip at any viewport (320x728, 717x730, 840x700, 1280x800).
     let back_w: f32 = if show_back { material.MIN_TOUCH_TARGET + 10.0 } else { 0.0 }
     let title_w = std.f32.ceil(v.measure_text(display_title, title_font) * 1.24) + back_w
     let mode_s = if is_dark { "Dark" } else { "Light" }
@@ -1155,69 +1069,67 @@ priv fn draw_top_bar(
     let actions_w = material.MIN_TOUCH_TARGET + 8.0 + theme_btn_w
     let show_pill = !narrow_bar && main_w >= title_w + pill_w + actions_w + 2.0 * pad_x + 60.0
 
-    v.col("top_wrap", ui.Box { w: .Fill, h: .Hug, style: bar_st }) { mut v =>
-        v.row("bar_row", ui.Box {
-            w: .Fill
-            h: .Fixed { pt: bar_h }
-            pad: ui.Insets.xy(pad_x, 0.0)
-            gap: 10.0
-            align: .Center
-            justify: .SpaceBetween
-        }) { mut v =>
-            // Keep variable-width `theme_pill` inside the `.Fill` leading group so
-            // `page_title` never clips and right-aligned `top_actions` stay pinned across swaps.
-            v.row("title_group", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-                if show_back {
-                    material.press_button(
-                        mut v, "top_back", "Back from ${s.page.label()}",
-                        material.ButtonStyle {
-                            variant: .Text
-                            size: .Small
-                            icon: .Some(.ArrowBack)
-                            icon_only: true
-                        },
-                        s.press, wrap_interact, .SetPage { page: .Home },
-                    )
-                }
-                v.text_box("page_title", display_title, .Fill, .Hug, title_st)
-                v.describe_heading()
-                if show_pill {
-                    draw_pill_badge(mut v, "theme_pill", summary, c.surface_container_high, c.on_surface_variant)
-                }
-            }
-
-            v.row("top_actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+    material.app_bar.top_app_bar_slots(
+        mut v,
+        "top_wrap",
+        display_title,
+        material.app_bar.TopAppBarStyle {
+            variant: .Small
+            density: s.density
+            show_divider: true
+            title_emphasis: .Emphasized
+            title_role: .Some(title_role)
+            height: bar_h
+            horizontal_pad: if show_back { 4.0 } else { pad_x }
+            title_gap: 8.0
+            actions_gap: 8.0
+        },
+        |mut v| {
+            if show_back {
                 material.press_button(
-                    mut v, "top_brightness",
-                    if is_dark { "Switch to light mode" } else { "Switch to dark mode" },
+                    mut v, "top_back", "Back from ${s.page.label()}",
                     material.ButtonStyle {
-                        variant: .Outlined
+                        variant: .Text
                         size: .Small
-                        icon: .Some(if is_dark { .LightMode } else { .DarkMode })
+                        icon: .Some(.ArrowBack)
                         icon_only: true
                     },
-                    s.press, wrap_interact, .ToggleBrightness,
-                )
-                // Always attach the active page name as `aria-description` on the pinned top-bar
-                // control so URL sync stays exact even when nav items are scrolled offscreen.
-                v.describe(0u8, s.page.label())
-                material.press_toggle_button(
-                    mut v, "top_settings",
-                    theme_lbl,
-                    s.settings_open,
-                    material.ToggleButtonStyle {
-                        variant: .Filled
-                        size: .Small
-                        icon: .Some(.Tune)
-                        icon_only: narrow_bar
-                    },
-                    s.press, wrap_interact, .ToggleSettings,
+                    s.press, wrap_interact, .SetPage { page: .Home },
                 )
             }
-        }
-        v.rect("top_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
-        v.decorative()
-    }
+        },
+        |mut v| {
+            if show_pill {
+                draw_pill_badge(mut v, "theme_pill", summary, c.surface_container_high, c.on_surface_variant)
+            }
+            material.press_button(
+                mut v, "top_brightness",
+                if is_dark { "Switch to light mode" } else { "Switch to dark mode" },
+                material.ButtonStyle {
+                    variant: .Outlined
+                    size: .Small
+                    icon: .Some(if is_dark { .LightMode } else { .DarkMode })
+                    icon_only: true
+                },
+                s.press, wrap_interact, .ToggleBrightness,
+            )
+            // Always attach the active page name as `aria-description` on the pinned top-bar
+            // control so URL sync stays exact even when nav items are scrolled offscreen.
+            v.describe(0u8, s.page.label())
+            material.press_toggle_button(
+                mut v, "top_settings",
+                theme_lbl,
+                s.settings_open,
+                material.ToggleButtonStyle {
+                    variant: .Filled
+                    size: .Small
+                    icon: .Some(.Tune)
+                    icon_only: narrow_bar
+                },
+                s.press, wrap_interact, .ToggleSettings,
+            )
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1272,9 +1184,10 @@ priv fn draw_seed_swatch(
     v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
-priv fn draw_settings_pane(
+pub fn draw_settings_pane(
     s: Model,
     wc: material.layout.WidthClass,
+    in_modal_sheet: bool,
     mut v: ui.View<Msg>,
 ) needs { material.Theme } {
     let c = material.Theme.colors()
@@ -1290,21 +1203,24 @@ priv fn draw_settings_pane(
     let two_cols = [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]
     let three_cols = [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]
     let touch_seed_cols = [ui.GridTrack.fixed(sw_sz), ui.GridTrack.fixed(sw_sz), ui.GridTrack.fixed(sw_sz)]
+    let inner_pad = if in_modal_sheet { ui.Insets.xy(0.0, 4.0) } else { ui.Insets.all(16.0) }
 
-    v.col("settings_inner", ui.Box { w: .Fill, pad: ui.Insets.all(16.0), gap: 16.0 }) { mut v =>
-        // Pane header
-        v.row("set_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
-            v.row("set_hdr_l", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                material.icon.draw(mut v, "set_ic", .Tune, 20.0, c.primary)
-                v.text_box("set_title", "Theme Settings", .Fill, .Hug, hdr_st)
-                v.describe_heading()
+    v.col("settings_inner", ui.Box { w: .Fill, pad: inner_pad, gap: 16.0 }) { mut v =>
+        // Pane header (omitted when hosted inside `press_modal_side_sheet`, which renders its own header + Close)
+        if !in_modal_sheet {
+            v.row("set_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                v.row("set_hdr_l", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    material.icon.draw(mut v, "set_ic", .Tune, 20.0, c.primary)
+                    v.text_box("set_title", "Theme Settings", .Fill, .Hug, hdr_st)
+                    v.describe_heading()
+                }
+                material.press_button(
+                    mut v, "close_settings", "Close theme settings",
+                    material.ButtonStyle { variant: .Text, size: .ExtraSmall, icon: .Some(.Close), icon_only: true, min_touch_target: is_touch },
+                    s.press, wrap_interact, .CloseSettings,
+                )
+                v.describe(0u8, theme_desc)
             }
-            material.press_button(
-                mut v, "close_settings", "Close theme settings",
-                material.ButtonStyle { variant: .Text, size: .ExtraSmall, icon: .Some(.Close), icon_only: true, min_touch_target: is_touch },
-                s.press, wrap_interact, .CloseSettings,
-            )
-            v.describe(0u8, theme_desc)
         }
 
         // On Compact (5-tab bottom bar), expose all remaining sections cleanly from any screen.
@@ -1346,6 +1262,11 @@ priv fn draw_settings_pane(
                         mut v, "mp_overlays", "Overlays", s.page is .Overlays,
                         material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Menu), fill: true, min_touch_target: true },
                         s.press, wrap_interact, .OpenPageFromDrawer { page: .Overlays },
+                    )
+                    material.press_toggle_button(
+                        mut v, "mp_navigation", "Nav", s.page is .Navigation,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Search), fill: true, min_touch_target: true },
+                        s.press, wrap_interact, .OpenPageFromDrawer { page: .Navigation },
                     )
                 }
             }
@@ -1525,6 +1446,7 @@ priv fn draw_active_page(
         .Selection => draw_page_selection(s, content_wc, mut v)
         .Containment => draw_page_containment(s, content_wc, mut v)
         .Overlays => draw_page_overlays(s, content_wc, mut v)
+        .Navigation => draw_page_navigation(s, content_wc, mut v)
     }
 }
 
@@ -1543,7 +1465,9 @@ priv fn draw_themed(s: Model, mut v: ui.View<Msg>) needs { material.Theme } {
         expanded_rail_width: 264.0
         nav_bar_height: material.layout.NAV_BAR_HEIGHT
         supporting_width: sup_w
-        show_supporting: s.settings_open
+        // Docked supporting pane on Large/ExtraLarge; Compact/Medium/Expanded dogfoods
+        // `material.sheet.press_modal_side_sheet` inside `draw_root_overlays`.
+        show_supporting: s.settings_open && wc.supports_two_panes()
         supporting_motion: mo.token(.DefaultSpatial)
         direction: if s.rtl { .RightToLeft } else { .LeftToRight }
         bg: .Some(c.surface)
@@ -1585,7 +1509,7 @@ priv fn draw_themed(s: Model, mut v: ui.View<Msg>) needs { material.Theme } {
                     draw_active_page(s, wc, content_wc, mut v)
                 }
             },
-            |mut v| draw_settings_pane(s, wc, mut v),
+            |mut v| draw_settings_pane(s, wc, false, mut v),
         )
 
         draw_root_overlays(s, wc, tip_safe, mut v)
@@ -2059,16 +1983,126 @@ priv fn apply_action(mut s: Model, action: Action, mut cmds: ui.Cmds<Msg>) {
         .ToggleStdSideSheet => {
             s.std_side_open = !s.std_side_open
         }
+        .SetDemoAppBarVariant { variant } => {
+            s.demo_appbar_variant = variant
+        }
+        .ToggleDemoAppBarScrolled => {
+            s.demo_appbar_scrolled = !s.demo_appbar_scrolled
+        }
+        .DemoToolbarEv { ev } => {
+            s.demo_toolbar_taps += 1u64
+            match ev {
+                .Action { index } => {
+                    let ix = index.to_u64() % 4u64
+                    s.demo_toolbar_toggles[ix] = !s.demo_toolbar_toggles[ix]
+                    s.demo_toolbar_last = match ix {
+                        0u64 => "Overview"
+                        1u64 => "Theme"
+                        2u64 => "Favorite"
+                        _ => "Effects"
+                    }
+                }
+                .Fab => {
+                    s.demo_toolbar_last = "Create FAB"
+                }
+            }
+        }
+        .ToggleDemoToolbarVibrant => {
+            s.demo_toolbar_vibrant = !s.demo_toolbar_vibrant
+        }
+        .ToggleDemoToolbarVertical => {
+            s.demo_toolbar_vertical = !s.demo_toolbar_vertical
+        }
+        .ToggleDemoToolbarExpanded => {
+            s.demo_toolbar_expanded = !s.demo_toolbar_expanded
+        }
+        .SelectDemoNav { index } => {
+            s.demo_nav_index = index % 4u64
+        }
+        .ToggleDemoRailExpanded => {
+            s.demo_rail_expanded = !s.demo_rail_expanded
+        }
+        .OpenDemoModalRail => {
+            s.demo_modal_rail_open = true
+        }
+        .SelectDemoModalRail { index } => {
+            s.demo_nav_index = index % 4u64
+            s.demo_modal_rail_open = false
+        }
+        .CloseDemoModalRail => {
+            s.demo_modal_rail_open = false
+        }
+        .SelectDemoDrawer { index } => {
+            s.demo_drawer_index = index % 3u64
+        }
+        .OpenDemoModalDrawer => {
+            s.demo_modal_drawer_open = true
+        }
+        .SelectDemoModalDrawer { index } => {
+            s.demo_drawer_index = index % 3u64
+            s.demo_modal_drawer_open = false
+        }
+        .CloseDemoModalDrawer => {
+            s.demo_modal_drawer_open = false
+        }
+        .SelectDemoPrimaryTab { index } => {
+            s.demo_primary_tab = index % 3u64
+        }
+        .SelectDemoSecondaryTab { index } => {
+            s.demo_secondary_tab = index % 3u64
+        }
+        .DemoSearchAct { act } => {
+            match act {
+                .Clear => {
+                    s.search_field.set("")
+                }
+                .Close => {
+                    s.search_fullscreen_open = false
+                    s.search_docked_open = false
+                }
+                .LeadingClick => {
+                    s.search_fullscreen_open = true
+                }
+                .Submit => {
+                    let pages = Page.all()
+                    for p in pages {
+                        if contains_ci(p.label(), s.search_field.value) {
+                            s.search_last_pick = p.label()
+                            break
+                        }
+                    }
+                }
+                .FocusChanged(_) => {}
+            }
+        }
+        .ToggleDockedSearch => {
+            s.search_docked_open = !s.search_docked_open
+        }
+        .OpenFullScreenSearch => {
+            s.search_fullscreen_open = true
+        }
+        .PickSearchPage { page } => {
+            s.search_last_pick = page.label()
+            s.search_fullscreen_open = false
+            s.search_docked_open = false
+            s.page = page
+        }
+        .RailScroll { ev } => {
+            s.rail_scroll.apply_cmds(ev, mut cmds)
+        }
     }
 }
 
 pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg {
+    match move msg {
         .Direct(action) => apply_action(mut s, action, mut cmds)
         .Interact(pa) => {
             if s.press.route(move pa) is .Some(action) {
                 apply_action(mut s, action, mut cmds)
             }
+        }
+        .SearchChange(ch) => {
+            let _ = s.search_field.apply_change(ch)
         }
     }
     move cmds

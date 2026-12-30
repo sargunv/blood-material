@@ -1,0 +1,930 @@
+namespace material.app_bar_tests
+
+@derive(Copy, Eq)
+enum Action {
+    Back
+    Menu
+    Search
+    More
+    Disabled
+}
+
+@derive(Copy, Eq)
+enum Msg {
+    Direct(Action)
+    Interact(material.surface.PressAction<Action>)
+}
+
+fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
+    .Interact(move act)
+}
+
+struct Harness {
+    dark: bool = true
+    rtl: bool = false
+    scrolled: bool = false
+    show_divider: bool = false
+    with_subtitle: bool = false
+    with_leading: bool = true
+    density: material.layout.Density = .Default
+    variant: material.app_bar.TopAppBarVariant = .Small
+    press: material.surface.Press = material.surface.Press {}
+    nav_hits: u64 = 0u64
+    action_hits: u64 = 0u64
+    disabled_hits: u64 = 0u64
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, f32, f32, f32, f32) {
+    let n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if n == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if n == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            n += 1u64
+        }
+    }
+    (n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+priv fn assert_focus_ring_emitted(quads: [ui.engine.QuadInst], target_r: ui.Rect, vw: f32, vh: f32) {
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            assert r[0u64] <= target_r.x + 1.0 && r[1u64] <= target_r.y + 1.0
+            assert r[0u64] + r[2u64] >= target_r.x + target_r.w - 1.0
+            assert r[1u64] + r[3u64] >= target_r.y + target_r.h - 1.0
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let act: Option<Action> = match msg {
+        .Direct(a) => .Some(a)
+        .Interact(ev) => s.press.route(move ev)
+    }
+    if act is .Some(a) {
+        match a {
+            .Back | .Menu => s.nav_hits += 1u64
+            .Search => s.action_hits += 1u64
+            .More => {
+                s.action_hits += 1u64
+                s.scrolled = !s.scrolled
+            }
+            .Disabled => s.disabled_hits += 1u64
+        }
+    }
+    move cmds
+}
+
+priv fn draw_single_bar_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style { bg: .Some(c.background), direction: dir })
+    let sub = if s.with_subtitle { "Updated 2m ago" } else { "" }
+    let spec = material.app_bar.TopAppBarStyle {
+        variant: s.variant
+        scrolled: s.scrolled
+        density: s.density
+        show_divider: s.show_divider
+    }
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        material.app_bar.top_app_bar_slots(
+            mut v, "bar", "Messages", spec,
+            |mut v| {
+                if s.with_leading {
+                    material.app_bar.press_navigation_icon_button(
+                        mut v, "nav", .ArrowBack, "Navigate back",
+                        s.press, wrap_interact, .Back,
+                    )
+                }
+            },
+            |mut v| {
+                material.app_bar.press_action_icon_button(
+                    mut v, "search", .Search, "Search messages",
+                    s.press, wrap_interact, .Search,
+                )
+                material.app_bar.action_icon_button(
+                    mut v, "more", .Tune, "More options",
+                    .Direct(.More),
+                )
+            },
+            sub,
+        )
+    }
+}
+
+priv fn draw_single_bar(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_single_bar_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_single_bar_themed(s, mut v) }
+    }
+}
+
+priv fn draw_all_variants_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style { bg: .Some(c.background), direction: dir })
+    let sub = if s.with_subtitle { "Subtitle line" } else { "" }
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        material.app_bar.top_app_bar(
+            mut v, "small_plain", "Plain Small",
+            material.app_bar.TopAppBarStyle {
+                variant: .Small
+                scrolled: s.scrolled
+                density: s.density
+                show_divider: s.show_divider
+            },
+            sub,
+        )
+        material.app_bar.top_app_bar_slots(
+            mut v, "center", "Centered",
+            material.app_bar.TopAppBarStyle {
+                variant: .CenterAligned
+                scrolled: s.scrolled
+                density: s.density
+                show_divider: s.show_divider
+            },
+            |mut v| {
+                material.app_bar.navigation_icon_button(mut v, "nav", .Menu, "Menu", .Direct(.Menu))
+            },
+            |mut v| {
+                material.app_bar.action_icon_button(mut v, "a1", .Search, "Search", .Direct(.Search))
+                material.app_bar.action_icon_button(mut v, "a2", .Tune, "More", .Direct(.More))
+            },
+            sub,
+        )
+        material.app_bar.top_app_bar_slots(
+            mut v, "medium", "Medium Title",
+            material.app_bar.TopAppBarStyle {
+                variant: .Medium
+                scrolled: s.scrolled
+                density: s.density
+                show_divider: s.show_divider
+            },
+            |mut v| {
+                material.app_bar.navigation_icon_button(mut v, "nav", .ArrowBack, "Back", .Direct(.Back))
+            },
+            |mut v| {
+                material.app_bar.action_icon_button(mut v, "a1", .Search, "Search", .Direct(.Search))
+            },
+            sub,
+        )
+        material.app_bar.top_app_bar_slots(
+            mut v, "large", "Large Title",
+            material.app_bar.TopAppBarStyle {
+                variant: .Large
+                scrolled: s.scrolled
+                density: s.density
+                show_divider: s.show_divider
+            },
+            |mut v| {
+                material.app_bar.navigation_icon_button(mut v, "nav", .ArrowBack, "Back", .Direct(.Back))
+            },
+            |mut v| {
+                material.app_bar.action_icon_button(mut v, "a1", .Search, "Search", .Direct(.Search))
+                material.app_bar.action_icon_button(mut v, "a2", .Tune, "More", .Direct(.More), true)
+            },
+            sub,
+        )
+    }
+}
+
+priv fn draw_all_variants(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_all_variants_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_all_variants_themed(s, mut v) }
+    }
+}
+
+test "TopAppBarStyle.resolve and top_app_bar_height match Compose 1.5.0-alpha15 tokens with zero heap allocs" {
+    let ty = material.typography.Typography.baseline()
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let before = std.perf.heap_allocs()
+
+        // Variant resting heights & densities
+        assert material.app_bar.top_app_bar_height(.Small, .Default) == 64.0
+        assert material.app_bar.top_app_bar_height(.Small, .Comfortable) == 60.0
+        assert material.app_bar.top_app_bar_height(.Small, .Compact) == 56.0
+        assert material.app_bar.top_app_bar_height(.CenterAligned, .Default) == 64.0
+        assert material.app_bar.top_app_bar_height(.Medium, .Default) == 112.0
+        assert material.app_bar.top_app_bar_height(.Medium, .Comfortable) == 108.0
+        assert material.app_bar.top_app_bar_height(.Medium, .Compact) == 104.0
+        assert material.app_bar.top_app_bar_height(.Large, .Default) == 152.0
+        assert material.app_bar.top_app_bar_height(.Large, .Comfortable) == 148.0
+        assert material.app_bar.top_app_bar_height(.Large, .Compact) == 144.0
+
+        // Small resting tokens
+        let r_sm = material.app_bar.TopAppBarStyle { variant: .Small }.resolve(sc, ty)
+        assert r_sm.height == 64.0
+        assert r_sm.leading_space == 4.0 && r_sm.trailing_space == 4.0
+        assert r_sm.title_inset == 16.0
+        assert r_sm.title_bottom_pad == 0.0
+        assert r_sm.icon_size == 24.0
+        assert r_sm.active_container == sc.surface
+        assert r_sm.scrolled_container == sc.surface_container
+        assert r_sm.navigation_icon == sc.on_surface
+        assert r_sm.title == sc.on_surface
+        assert r_sm.subtitle == sc.on_surface_variant
+        assert r_sm.action_icon == sc.on_surface_variant
+        assert r_sm.divider == sc.outline_variant
+        assert r_sm.title_role == .TitleLarge
+        assert r_sm.subtitle_role == .LabelMedium
+        assert r_sm.title_style == ty.get(.TitleLarge)
+        assert r_sm.subtitle_style == ty.get(.LabelMedium)
+        assert r_sm.elevation == .Level0
+        assert r_sm.shadows == material.surface.ShadowPair.none()
+
+        // CenterAligned resting tokens
+        let r_ca = material.app_bar.TopAppBarStyle { variant: .CenterAligned }.resolve(sc, ty)
+        assert r_ca.height == 64.0 && r_ca.title_role == .TitleLarge && r_ca.title_bottom_pad == 0.0
+
+        // Medium & Large tokens (including explicit subtitle_bottom_pad reconciliation)
+        let r_md = material.app_bar.TopAppBarStyle { variant: .Medium }.resolve(sc, ty)
+        assert r_md.height == 112.0 && r_md.title_role == .HeadlineSmall
+        assert r_md.title_bottom_pad == 24.0 && r_md.subtitle_bottom_pad == 8.0
+        assert material.app_bar.TopAppBarVariant.Medium.bottom_pad_for(false) == 24.0
+        assert material.app_bar.TopAppBarVariant.Medium.bottom_pad_for(true) == 8.0
+        let r_lg = material.app_bar.TopAppBarStyle { variant: .Large }.resolve(sc, ty)
+        assert r_lg.height == 152.0 && r_lg.title_role == .HeadlineMedium
+        assert r_lg.title_bottom_pad == 28.0 && r_lg.subtitle_bottom_pad == 28.0
+        assert material.app_bar.TopAppBarVariant.Large.bottom_pad_for(true) == 28.0
+
+        // Scrolled full & intermediate interpolation
+        let p2 = material.surface.Shadow.pair_for_level(.Level2, dark)
+        let r_sc = material.app_bar.TopAppBarStyle { variant: .Small, scrolled: true }.resolve(sc, ty)
+        assert r_sc.active_container == sc.surface_container
+        assert r_sc.elevation == .Level2
+        assert r_sc.shadows == p2
+
+        // Threshold <= 0.001 snaps cleanly to zero shadows & resting surface
+        let r_tiny = material.app_bar.TopAppBarStyle { variant: .Small }.resolve_at(sc, ty, 0.001)
+        assert r_tiny.active_container == sc.surface
+        assert r_tiny.elevation == .Level0
+        assert r_tiny.shadows == material.surface.ShadowPair.none()
+
+        // Midpoint scroll_t = 0.5 mixes sRGB and scales shadow opacity by 0.5
+        let r_mid = material.app_bar.TopAppBarStyle { variant: .Small }.resolve_at(sc, ty, 0.5)
+        assert r_mid.active_container == ui.Color.mix_srgb(sc.surface, sc.surface_container, 0.5)
+        assert std.f32.abs(r_mid.shadows.key.alpha - p2.key.alpha * 0.5) < 0.001
+        assert std.f32.abs(r_mid.shadows.ambient.alpha - p2.ambient.alpha * 0.5) < 0.001
+        assert r_mid.shadows.key.blur == p2.key.blur && r_mid.shadows.ambient.blur == p2.ambient.blur
+
+        let after = std.perf.heap_allocs()
+        assert after == before
+    }
+}
+
+test "All 4 TopAppBar variants pass strict layout lint in Dark & Light (resting, scrolled, subtitle, divider, RTL)" {
+    for dark in [true, false] {
+        for rtl in [false, true] {
+            for scrolled in [false, true] {
+                for with_subtitle in [false, true] {
+                    let s = Harness {
+                        dark
+                        rtl
+                        scrolled
+                        with_subtitle
+                        show_divider: scrolled
+                    }
+                    let w = ui.Scene.open<Msg>(512, 640.0, 520.0)
+                    let sh = ui.FakeShell {}
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_all_variants)
+
+                    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                        viewport: ui.Rect.new(0.0, 0.0, 640.0, 520.0)
+                        theme: if dark { .Dark } else { .Light }
+                        ..ui.LayoutLintConfig.strict()
+                    })
+                    assert findings.len() == 0u64
+
+                    // Verify exact heights (plus optional 1 pt hairline divider)
+                    let root = ui.key("root")
+                    let div_extra: f32 = if scrolled { 1.0 } else { 0.0 }
+                    let .Some(sm_r) = rect_of(w.slab.shown, root.child("small_plain")) else { assert false; return }
+                    let .Some(ca_r) = rect_of(w.slab.shown, root.child("center")) else { assert false; return }
+                    let .Some(md_r) = rect_of(w.slab.shown, root.child("medium")) else { assert false; return }
+                    let .Some(lg_r) = rect_of(w.slab.shown, root.child("large")) else { assert false; return }
+                    assert std.f32.abs(sm_r.h - (64.0 + div_extra)) < 0.05
+                    assert std.f32.abs(ca_r.h - (64.0 + div_extra)) < 0.05
+                    assert std.f32.abs(md_r.h - (112.0 + div_extra)) < 0.05
+                    assert std.f32.abs(lg_r.h - (152.0 + div_extra)) < 0.05
+
+                    // Every variant exposes Role.Heading on its primary title!
+                    let sm_tid = root.child("small_plain").child("face").child("bar_row").child("title_col").child("title")
+                    let ca_tid = root.child("center").child("face").child("bar_row").child("center_region").child("title_col").child("title")
+                    let md_tid = root.child("medium").child("face").child("bar_col").child("expanded_title").child("title_col").child("title")
+                    let lg_tid = root.child("large").child("face").child("bar_col").child("expanded_title").child("title_col").child("title")
+                    for tid in [sm_tid, ca_tid, md_tid, lg_tid] {
+                        let .Some(sem) = w.a11y.node(tid) else { assert false; return }
+                        assert sem.role is .Heading
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "Small, Medium, and Large horizontal insets, bottom title padding, and RTL mirroring are exact" {
+    let vw: f32 = 480.0
+    // 1. Small without leading icon: 16 pt inset from start edge (LTR & RTL)
+    for rtl in [false, true] {
+        let s = Harness { variant: .Small, with_leading: false, rtl }
+        let w = ui.Scene.open<Msg>(256, vw, 200.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+
+        let bar = ui.key("root").child("bar")
+        let row = bar.child("face").child("bar_row")
+        let tid = row.child("title_col").child("title")
+        let .Some(bar_r) = rect_of(w.slab.shown, bar) else { assert false; return }
+        let .Some(title_r) = rect_of(w.slab.shown, tid) else { assert false; return }
+        let .Some(t_ix) = w.slab.shown.find(tid) else { assert false; return }
+        if rtl {
+            assert std.f32.abs((bar_r.x + bar_r.w) - (title_r.x + title_r.w) - 16.0) < 0.5
+            assert w.slab.shown.style[t_ix].text_align == .Some(.Right)
+        } else {
+            assert std.f32.abs((title_r.x - bar_r.x) - 16.0) < 0.5
+            assert w.slab.shown.style[t_ix].text_align == .Some(.Left)
+        }
+    }
+
+    // 2. Small WITH 48 pt leading icon + 2 trailing actions: 4 pt pad + 48 pt slot + 4 pt gap = 56 pt inset
+    for rtl in [false, true] {
+        let s = Harness { variant: .Small, with_leading: true, rtl }
+        let w = ui.Scene.open<Msg>(256, vw, 200.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+
+        let bar = ui.key("root").child("bar")
+        let row = bar.child("face").child("bar_row")
+        let .Some(bar_r) = rect_of(w.slab.shown, bar) else { assert false; return }
+        let .Some(lead_r) = rect_of(w.slab.shown, row.child("leading")) else { assert false; return }
+        let .Some(title_r) = rect_of(w.slab.shown, row.child("title_col").child("title")) else { assert false; return }
+        let .Some(act_r) = rect_of(w.slab.shown, row.child("actions")) else { assert false; return }
+
+        assert std.f32.abs(lead_r.w - 48.0) < 0.5
+        assert std.f32.abs(act_r.w - 96.0) < 0.5
+        if rtl {
+            assert std.f32.abs((bar_r.x + bar_r.w) - (lead_r.x + lead_r.w) - 4.0) < 0.5
+            assert std.f32.abs((bar_r.x + bar_r.w) - (title_r.x + title_r.w) - 56.0) < 0.5
+            assert std.f32.abs((act_r.x - bar_r.x) - 4.0) < 0.5
+        } else {
+            assert std.f32.abs((lead_r.x - bar_r.x) - 4.0) < 0.5
+            assert std.f32.abs((title_r.x - bar_r.x) - 56.0) < 0.5
+            assert std.f32.abs((bar_r.x + bar_r.w) - (act_r.x + act_r.w) - 4.0) < 0.5
+        }
+    }
+
+    // 3. Medium (24 pt bottom pad) and Large (28 pt bottom pad) with 16 pt horizontal inset
+    let two_row_cases: [(material.app_bar.TopAppBarVariant, f32, f32); 2] = [
+        (.Medium, 112.0, 24.0),
+        (.Large, 152.0, 28.0),
+    ]
+    for (variant, expected_h, expected_pad) in two_row_cases {
+        for rtl in [false, true] {
+            let s = Harness { variant, with_leading: true, rtl }
+            let w = ui.Scene.open<Msg>(256, vw, 240.0)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+
+            let bar = ui.key("root").child("bar")
+            let col = bar.child("face").child("bar_col")
+            let tid = col.child("expanded_title").child("title_col").child("title")
+            let .Some(bar_r) = rect_of(w.slab.shown, bar) else { assert false; return }
+            let .Some(title_r) = rect_of(w.slab.shown, tid) else { assert false; return }
+            let .Some(lead_r) = rect_of(w.slab.shown, col.child("top_row").child("leading")) else { assert false; return }
+            let .Some(act_r) = rect_of(w.slab.shown, col.child("top_row").child("actions")) else { assert false; return }
+
+            assert std.f32.abs(bar_r.h - expected_h) < 0.05
+            let bottom_gap = (bar_r.y + bar_r.h) - (title_r.y + title_r.h)
+            assert std.f32.abs(bottom_gap - expected_pad) < 0.5
+            assert std.f32.abs((title_r.x - bar_r.x) - 16.0) < 0.5
+            assert std.f32.abs((bar_r.x + bar_r.w) - (title_r.x + title_r.w) - 16.0) < 0.5
+            if rtl {
+                assert lead_r.x > act_r.x + act_r.w
+            } else {
+                assert lead_r.x + lead_r.w < act_r.x
+            }
+        }
+    }
+}
+
+test "CenterAligned genuinely centers title and subtitle horizontally under asymmetric leading vs trailing slots in LTR and RTL" {
+    let vw: f32 = 480.0
+    for with_leading in [false, true] {
+        for rtl in [false, true] {
+            for with_subtitle in [false, true] {
+                // Leading is 0 pt or 48 pt; trailing actions is 96 pt (two 48 pt buttons).
+                let s = Harness {
+                    variant: .CenterAligned
+                    with_leading
+                    with_subtitle
+                    rtl
+                }
+                let w = ui.Scene.open<Msg>(256, vw, 180.0)
+                let sh = ui.FakeShell {}
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+
+                let bar = ui.key("root").child("bar")
+                let row = bar.child("face").child("bar_row")
+                let tcol = row.child("center_region").child("title_col")
+                let .Some(bar_r) = rect_of(w.slab.shown, bar) else { assert false; return }
+                let .Some(tc_r) = rect_of(w.slab.shown, tcol) else { assert false; return }
+                let .Some(t_r) = rect_of(w.slab.shown, tcol.child("title")) else { assert false; return }
+                let bar_cx = bar_r.x + bar_r.w * 0.5
+                assert std.f32.abs((tc_r.x + tc_r.w * 0.5) - bar_cx) < 0.5
+                assert std.f32.abs((t_r.x + t_r.w * 0.5) - bar_cx) < 0.5
+                if with_subtitle {
+                    let .Some(sub_r) = rect_of(w.slab.shown, tcol.child("subtitle")) else { assert false; return }
+                    assert std.f32.abs((sub_r.x + sub_r.w * 0.5) - bar_cx) < 0.5
+                }
+
+                // Trailing action buttons stay strictly on the trailing side (right in LTR, left in RTL).
+                let .Some(search_r) = rect_of(w.slab.shown, row.child("actions").child("search")) else { assert false; return }
+                if rtl {
+                    assert search_r.x + search_r.w < tc_r.x
+                } else {
+                    assert search_r.x > tc_r.x + tc_r.w
+                }
+                if with_leading {
+                    let .Some(nav_r) = rect_of(w.slab.shown, row.child("leading").child("nav")) else { assert false; return }
+                    if rtl {
+                        assert nav_r.x > tc_r.x + tc_r.w
+                    } else {
+                        assert nav_r.x + nav_r.w < tc_r.x
+                    }
+                }
+
+                let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                    viewport: ui.Rect.new(0.0, 0.0, vw, 180.0)
+                    theme: .Dark
+                    ..ui.LayoutLintConfig.strict()
+                })
+                assert findings.len() == 0u64
+            }
+        }
+    }
+}
+
+test "Scrolled transition smoothly interpolates surface -> surface_container and emits 0 resting / 2 Level2 shadow quads with Inherit transitions" {
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let p2 = material.surface.Shadow.pair_for_level(.Level2, dark)
+
+        let s = Harness { dark, variant: .Small, scrolled: false }
+        let w = ui.Scene.open<Msg>(256, 480.0, 200.0)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+
+        // Resting: surface fill, 0 shadow quads, Inherit transitions.
+        let bar = ui.key("root").child("bar")
+        let face = bar.child("face")
+        let .Some(bar_ix0) = w.slab.shown.find(bar) else { assert false; return }
+        let .Some(face_ix0) = w.slab.shown.find(face) else { assert false; return }
+        assert w.slab.shown.style[bar_ix0].transition is .Inherit
+        assert w.slab.shown.style[face_ix0].transition is .Inherit
+        assert w.slab.shown.style[face_ix0].bg == .Some(sc.surface)
+        let (n0, _, _, _, _) = count_shadow_quads(sh.core.fb.quads.view_of())
+        assert n0 == 0u64
+
+        // Trigger scrolled = true via Activate (marks scene dirty & aims spring at now_ns = 0),
+        // then advance 24 ms -> mid-spring emits 2 scaled shadow quads and intermediate color.
+        let more_id = face.child("bar_row").child("actions").child("more")
+        w.input_with(mut s, .Activate { id: more_id }, draw_single_bar, on_harness)
+        assert s.scrolled
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+        w.input_with(mut s, .Tick { now_ns: 24_000_000u64 }, draw_single_bar, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+        let (n_mid, ab_mid, aa_mid, kb_mid, ka_mid) = count_shadow_quads(sh.core.fb.quads.view_of())
+        assert n_mid == 2u64
+        assert std.f32.abs(ab_mid - p2.ambient.blur) < 0.05
+        assert std.f32.abs(kb_mid - p2.key.blur) < 0.05
+        assert aa_mid > 0.0 && aa_mid < p2.ambient.alpha
+        assert ka_mid > 0.0 && ka_mid < p2.key.alpha
+        let .Some(face_mid_ix) = w.slab.shown.find(face) else { assert false; return }
+        assert w.slab.shown.style[face_mid_ix].bg != .Some(sc.surface)
+        assert w.slab.shown.style[face_mid_ix].bg != .Some(sc.surface_container)
+
+        // Settled scrolled (500 ms) -> exact surface_container and exact Level2 Key + Ambient shadows.
+        w.input_with(mut s, .Tick { now_ns: 500_000_000u64 }, draw_single_bar, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+        let (n1, ab1, aa1, kb1, ka1) = count_shadow_quads(sh.core.fb.quads.view_of())
+        assert n1 == 2u64
+        assert std.f32.abs(ab1 - p2.ambient.blur) < 0.05
+        assert std.f32.abs(aa1 - p2.ambient.alpha) < 0.01
+        assert std.f32.abs(kb1 - p2.key.blur) < 0.05
+        assert std.f32.abs(ka1 - p2.key.alpha) < 0.01
+        let .Some(face_ix1) = w.slab.shown.find(face) else { assert false; return }
+        assert w.slab.shown.style[face_ix1].bg == .Some(sc.surface_container)
+
+        // Return to resting (scrolled = false via Activate, settled at 1.2 s) -> back to surface and 0 shadow quads.
+        w.input_with(mut s, .Activate { id: more_id }, draw_single_bar, on_harness)
+        assert !s.scrolled
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+        w.input_with(mut s, .Tick { now_ns: 1_200_000_000u64 }, draw_single_bar, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+        let (n2, _, _, _, _) = count_shadow_quads(sh.core.fb.quads.view_of())
+        assert n2 == 0u64
+        let .Some(face_ix2) = w.slab.shown.find(face) else { assert false; return }
+        assert w.slab.shown.style[face_ix2].bg == .Some(sc.surface)
+    }
+}
+
+test "Navigation and action icon buttons have 48x48 targets, on_surface vs on_surface_variant colors, unclipped focus rings, press ripples, and click activation" {
+    let sc = material.color.ColorScheme.baseline_dark()
+    let s = Harness { dark: true, variant: .Small, with_leading: true }
+    let w = ui.Scene.open<Msg>(256, 480.0, 200.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+
+    let row = ui.key("root").child("bar").child("face").child("bar_row")
+    let nav_id = row.child("leading").child("nav")
+    let search_id = row.child("actions").child("search")
+    let more_id = row.child("actions").child("more")
+
+    let .Some(nav_r) = rect_of(w.slab.shown, nav_id) else { assert false; return }
+    let .Some(search_r) = rect_of(w.slab.shown, search_id) else { assert false; return }
+    assert std.f32.abs(nav_r.w - 48.0) < 0.05 && std.f32.abs(nav_r.h - 48.0) < 0.05
+    assert std.f32.abs(search_r.w - 48.0) < 0.05 && std.f32.abs(search_r.h - 48.0) < 0.05
+
+    // Verify canonical leading (on_surface) vs trailing (on_surface_variant) icon colors.
+    let .Some(nav_pill_ix) = w.slab.shown.find(nav_id.child("pill")) else { assert false; return }
+    let .Some(search_pill_ix) = w.slab.shown.find(search_id.child("pill")) else { assert false; return }
+    assert w.slab.shown.style[nav_pill_ix].color == .Some(sc.on_surface)
+    assert w.slab.shown.style[search_pill_ix].color == .Some(sc.on_surface_variant)
+
+    // Unclipped focus rings for both leading and trailing buttons at y = 0 viewport top!
+    for target in [nav_id, search_id, more_id] {
+        w.input_with(mut s, .Focus { id: target }, draw_single_bar, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+        let .Some(pill_r) = rect_of(w.slab.shown, target.child("pill")) else { assert false; return }
+        assert_focus_ring_emitted(sh.core.fb.quads.view_of(), pill_r, 480.0, 200.0)
+    }
+
+    // Pointer press + release inside leading nav button activates and auto-releases via Press.route.
+    let nx = nav_r.x + nav_r.w * 0.5
+    let ny = nav_r.y + nav_r.h * 0.5
+    w.input_with(mut s, .Down { x: nx, y: ny }, draw_single_bar, on_harness)
+    assert s.press.is_pressed(nav_id)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_single_bar, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+    assert w.slab.shown.find(nav_id.child("pill").child("ripple_wrap").child("ripple")) is .Some(_)
+
+    w.input_with(mut s, .Up { x: nx, y: ny }, draw_single_bar, on_harness)
+    assert !s.press.is_pressed(nav_id)
+    assert s.nav_hits == 1u64
+
+    // Keyboard Activate on trailing actions.
+    w.input_with(mut s, .Activate { id: search_id }, draw_single_bar, on_harness)
+    w.input_with(mut s, .Activate { id: more_id }, draw_single_bar, on_harness)
+    assert s.action_hits == 2u64
+}
+
+test "Density adjustments (Comfortable, Compact) keep exact heights and pass strict layout lint across all 4 variants" {
+    for density in [material.layout.Density.Comfortable, material.layout.Density.Compact] {
+        for with_subtitle in [false, true] {
+            let s = Harness { density, with_subtitle }
+            let w = ui.Scene.open<Msg>(512, 640.0, 520.0)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_all_variants)
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 640.0, 520.0)
+                theme: .Dark
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let root = ui.key("root")
+            let .Some(sm_r) = rect_of(w.slab.shown, root.child("small_plain")) else { assert false; return }
+            let .Some(md_r) = rect_of(w.slab.shown, root.child("medium")) else { assert false; return }
+            let .Some(lg_r) = rect_of(w.slab.shown, root.child("large")) else { assert false; return }
+            assert std.f32.abs(sm_r.h - material.app_bar.top_app_bar_height(.Small, density)) < 0.05
+            assert std.f32.abs(md_r.h - material.app_bar.top_app_bar_height(.Medium, density)) < 0.05
+            assert std.f32.abs(lg_r.h - material.app_bar.top_app_bar_height(.Large, density)) < 0.05
+        }
+    }
+}
+
+test "warm-frame TopAppBars allocate zero heap memory across resting, scroll-spring transition, and active press ripple frames" {
+    let s = Harness { variant: .Small, with_leading: true, with_subtitle: true, show_divider: true }
+    let w = ui.Scene.open<Msg>(256, 480.0, 200.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+
+    // Warm up ripple & scroll_t spring tracks once.
+    let bar_row = ui.key("root").child("bar").child("face").child("bar_row")
+    let nav_id = bar_row.child("leading").child("nav")
+    let more_id = bar_row.child("actions").child("more")
+    let .Some(nav_r) = rect_of(w.slab.shown, nav_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: nav_r.x + 24.0, y: nav_r.y + 24.0 }, draw_single_bar, on_harness)
+    w.input_with(mut s, .Activate { id: more_id }, draw_single_bar, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=12u64 {
+        if i == 6u64 { w.input_with(mut s, .Activate { id: more_id }, draw_single_bar, on_harness) }
+        w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_single_bar, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_single_bar)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}
+
+priv fn draw_custom_and_disabled_bar(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let custom_colors = material.app_bar.TopAppBarColors {
+            container: c.surface_container_low
+            scrolled_container: c.surface_container_high
+            navigation_icon: c.primary
+            title: c.on_surface
+            subtitle: c.secondary
+            action_icon: c.tertiary
+            divider: c.outline
+        }
+        let spec = material.app_bar.TopAppBarStyle {
+            variant: .Small
+            scrolled: s.scrolled
+            show_divider: true
+            title_emphasis: .Emphasized
+            title_role: .Some(.TitleMedium)
+            height: 56.0
+            horizontal_pad: 16.0
+            actions_gap: 8.0
+        }
+        let root_st = v.style(ui.Style { bg: .Some(c.background) })
+        v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            material.app_bar.top_app_bar_with_colors(
+                mut v, "custom_bar", "Home", spec, custom_colors,
+                |mut v| {
+                    material.app_bar.press_navigation_icon_button(
+                        mut v, "dis_nav", .ArrowBack, "Disabled back",
+                        s.press, wrap_interact, .Disabled, true, .Some(custom_colors.navigation_icon),
+                    )
+                },
+                |mut v| {
+                    material.app_bar.action_icon_button(
+                        mut v, "dis_act", .Search, "Disabled search",
+                        .Direct(.Disabled), true, .Some(custom_colors.action_icon),
+                    )
+                },
+            )
+        }
+    }
+}
+
+test "top_app_bar_with_colors, custom overrides, disabled bar buttons, and narrow 320px viewport pass strict lint" {
+    let sc = material.color.ColorScheme.baseline_dark()
+    let s = Harness { scrolled: false }
+    let w = ui.Scene.open<Msg>(256, 320.0, 200.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_custom_and_disabled_bar)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 320.0, 200.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    let bar = ui.key("root").child("custom_bar")
+    let face = bar.child("face")
+    let row = face.child("bar_row")
+    let .Some(bar_r) = rect_of(w.slab.shown, bar) else { assert false; return }
+    // Custom 56.0 pt height + 1.0 pt hairline divider = 57.0 pt.
+    assert std.f32.abs(bar_r.h - 57.0) < 0.05
+
+    let .Some(face_ix) = w.slab.shown.find(face) else { assert false; return }
+    let .Some(div_ix) = w.slab.shown.find(face.child("divider")) else { assert false; return }
+    assert w.slab.shown.style[face_ix].bg == .Some(sc.surface_container_low)
+    assert w.slab.shown.style[div_ix].bg == .Some(sc.outline)
+
+    // Disabled leading & trailing bar icon buttons expose Role.Button + ui.DISABLED and drop clicks/Activate.
+    let dis_nav = row.child("leading").child("dis_nav")
+    let dis_act = row.child("actions").child("dis_act")
+    for target in [dis_nav, dis_act] {
+        let .Some(sem) = w.a11y.node(target) else { assert false; return }
+        assert sem.role is .Button && (sem.flags & ui.DISABLED) != 0u8
+        let .Some(r) = rect_of(w.slab.shown, target) else { assert false; return }
+        w.input_with(mut s, .Down { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw_custom_and_disabled_bar, on_harness)
+        w.input_with(mut s, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw_custom_and_disabled_bar, on_harness)
+        w.input_with(mut s, .Activate { id: target }, draw_custom_and_disabled_bar, on_harness)
+    }
+    assert s.disabled_hits == 0u64
+}
+
+struct CenterNarrowModel {
+    dark: bool = true
+    rtl: bool = false
+    with_leading: bool = true
+    extra_leading: bool = false
+    with_actions: bool = true
+    scrolled: bool = false
+    press: material.surface.Press = material.surface.Press {}
+}
+
+priv fn draw_center_narrow_themed(s: CenterNarrowModel, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style { bg: .Some(c.background), direction: dir })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        material.app_bar.top_app_bar_slots(
+            mut v, "bar", "Navigation Bar",
+            material.app_bar.TopAppBarStyle {
+                variant: .CenterAligned
+                scrolled: s.scrolled
+            },
+            |mut v| {
+                if s.with_leading {
+                    material.app_bar.press_navigation_icon_button(
+                        mut v, "nav", .ArrowBack, "Navigate back",
+                        s.press, wrap_interact, .Back,
+                    )
+                }
+                if s.extra_leading {
+                    material.app_bar.navigation_icon_button(
+                        mut v, "nav2", .Menu, "Menu", .Direct(.Menu),
+                    )
+                }
+            },
+            |mut v| {
+                if s.with_actions {
+                    material.app_bar.press_action_icon_button(
+                        mut v, "search", .Search, "Search",
+                        s.press, wrap_interact, .Search,
+                    )
+                    material.app_bar.action_icon_button(
+                        mut v, "more", .Tune, "More options", .Direct(.More),
+                    )
+                }
+            },
+        )
+    }
+}
+
+priv fn draw_center_narrow(s: CenterNarrowModel, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_center_narrow_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_center_narrow_themed(s, mut v) }
+    }
+}
+
+priv fn on_center_narrow(mut s: CenterNarrowModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let act: Option<Action> = match msg {
+        .Direct(a) => .Some(a)
+        .Interact(ev) => s.press.route(move ev)
+    }
+    if act is .Some(.More) {
+        s.scrolled = !s.scrolled
+    }
+    move cmds
+}
+
+test "CenterAligned at 320pt with Navigation Bar and 2 trailing actions has zero overlap in LTR and RTL while centering at 480pt with zero warm-frame allocs" {
+    // 1. Narrow 320 pt viewport: "Navigation Bar" + 0/1 leading + 2 trailing actions -> 0.0 pt overlap, 0 lint findings.
+    for dark in [true, false] {
+        for rtl in [false, true] {
+            for with_leading in [false, true] {
+                let s = CenterNarrowModel { dark, rtl, with_leading }
+                let w = ui.Scene.open<Msg>(256, 320.0, 160.0)
+                let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_center_narrow)
+
+                let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                    viewport: ui.Rect.new(0.0, 0.0, 320.0, 160.0)
+                    theme: if dark { .Dark } else { .Light }
+                    ..ui.LayoutLintConfig.strict()
+                })
+                assert findings.len() == 0u64
+
+                let bar = ui.key("root").child("bar")
+                let row = bar.child("face").child("bar_row")
+                let tcol = row.child("center_region").child("title_col")
+                let .Some(bar_r) = rect_of(w.slab.shown, bar) else { assert false; return }
+                let .Some(t_r) = rect_of(w.slab.shown, tcol.child("title")) else { assert false; return }
+                let .Some(act_r) = rect_of(w.slab.shown, row.child("actions")) else { assert false; return }
+                let .Some(search_r) = rect_of(w.slab.shown, row.child("actions").child("search")) else { assert false; return }
+                let .Some(more_r) = rect_of(w.slab.shown, row.child("actions").child("more")) else { assert false; return }
+
+                // Both trailing action buttons remain full 48 pt targets inside [0, 320].
+                assert std.f32.abs(act_r.w - 96.0) < 0.5
+                assert search_r.x >= bar_r.x - 0.1 && search_r.x + search_r.w <= bar_r.x + bar_r.w + 0.1
+                assert more_r.x >= bar_r.x - 0.1 && more_r.x + more_r.w <= bar_r.x + bar_r.w + 0.1
+                assert t_r.x >= bar_r.x - 0.1 && t_r.x + t_r.w <= bar_r.x + bar_r.w + 0.1
+
+                // Zero horizontal overlap between title and trailing actions (at least 4 pt gap!).
+                if rtl {
+                    assert act_r.x + act_r.w <= t_r.x - 3.5
+                    assert search_r.x + search_r.w <= t_r.x - 3.5
+                    assert more_r.x + more_r.w <= t_r.x - 3.5
+                } else {
+                    assert t_r.x + t_r.w <= act_r.x - 3.5
+                    assert t_r.x + t_r.w <= search_r.x - 3.5
+                    assert t_r.x + t_r.w <= more_r.x - 3.5
+                }
+                if with_leading {
+                    let .Some(lead_r) = rect_of(w.slab.shown, row.child("leading")) else { assert false; return }
+                    assert std.f32.abs(lead_r.w - 48.0) < 0.5
+                    if rtl {
+                        assert t_r.x + t_r.w <= lead_r.x - 3.5
+                    } else {
+                        assert lead_r.x + lead_r.w <= t_r.x - 3.5
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Wide 480 pt viewport: "Navigation Bar" centers at exact bar_w / 2 under both L < A and L > A in LTR & RTL!
+    for rtl in [false, true] {
+        // L (0 or 48) < A (96)
+        for with_leading in [false, true] {
+            let s = CenterNarrowModel { rtl, with_leading, extra_leading: false, with_actions: true }
+            let w = ui.Scene.open<Msg>(256, 480.0, 160.0)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_center_narrow)
+            let bar = ui.key("root").child("bar")
+            let t_id = bar.child("face").child("bar_row").child("center_region").child("title_col").child("title")
+            let .Some(bar_r) = rect_of(w.slab.shown, bar) else { assert false; return }
+            let .Some(t_r) = rect_of(w.slab.shown, t_id) else { assert false; return }
+            assert std.f32.abs((t_r.x + t_r.w * 0.5) - (bar_r.x + bar_r.w * 0.5)) < 0.5
+        }
+        // Reversed asymmetry: L (96) > A (0)
+        let s_rev = CenterNarrowModel { rtl, with_leading: true, extra_leading: true, with_actions: false }
+        let w_rev = ui.Scene.open<Msg>(256, 480.0, 160.0)
+        let sh_rev = ui.FakeShell {}
+        let _ = w_rev.step_with(s_rev, mut sh_rev, ui.OutlineText {}, draw_center_narrow)
+        let bar_rev = ui.key("root").child("bar")
+        let t_rev_id = bar_rev.child("face").child("bar_row").child("center_region").child("title_col").child("title")
+        let .Some(bar_rev_r) = rect_of(w_rev.slab.shown, bar_rev) else { assert false; return }
+        let .Some(t_rev_r) = rect_of(w_rev.slab.shown, t_rev_id) else { assert false; return }
+        assert std.f32.abs((t_rev_r.x + t_rev_r.w * 0.5) - (bar_rev_r.x + bar_rev_r.w * 0.5)) < 0.5
+    }
+
+    // 3. Zero warm-frame heap allocations on narrow 320 pt CenterAligned across scroll spring frames.
+    let s_warm = CenterNarrowModel { rtl: false, with_leading: true }
+    let w_warm = ui.Scene.open<Msg>(256, 320.0, 160.0)
+    let sh_warm = ui.Window.headless(.Dark)
+    let _ = w_warm.step_with(s_warm, mut sh_warm, ui.OutlineText {}, draw_center_narrow)
+    let _ = w_warm.step_with(s_warm, mut sh_warm, ui.OutlineText {}, draw_center_narrow)
+    let more_id = ui.key("root").child("bar").child("face").child("bar_row").child("actions").child("more")
+    w_warm.input_with(mut s_warm, .Activate { id: more_id }, draw_center_narrow, on_center_narrow)
+    let _ = w_warm.step_with(s_warm, mut sh_warm, ui.OutlineText {}, draw_center_narrow)
+
+    let before = std.perf.heap_allocs()
+    for i in 1u64..=10u64 {
+        w_warm.input_with(mut s_warm, .Tick { now_ns: i * 16_000_000u64 }, draw_center_narrow, on_center_narrow)
+        let _ = w_warm.step_with(s_warm, mut sh_warm, ui.OutlineText {}, draw_center_narrow)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+}

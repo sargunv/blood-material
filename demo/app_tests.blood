@@ -16,7 +16,7 @@ priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
     }
 }
 
-test "all 12 showcase pages pass strict layout lint and 320px bounding-box containment" {
+test "all 13 showcase pages pass strict layout lint and 320px bounding-box containment" {
     let pages = Page.all()
     let s = Model.new()
     let sh = ui.FakeShell {}
@@ -89,8 +89,8 @@ test "navigation, real-time theme settings (docked and modal), and animations wo
 
     let sc = ui.key("app").child("scaffold")
     let shell = sc.child("shell")
-    let nav_items = shell.child("nav").child("rail_col").child("rail_items")
-    let top_actions = shell.child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions")
+    let nav_items = shell.child("nav").child("rail_col").child("panel").child("body").child("items")
+    let top_actions = shell.child("main").child("top_bar").child("top_wrap").child("face").child("bar_row").child("actions")
     let btn_bright = top_actions.child("top_brightness")
     let btn_settings = top_actions.child("top_settings")
 
@@ -148,7 +148,7 @@ test "navigation, real-time theme settings (docked and modal), and animations wo
     assert light_findings.len() == 0
 
     // Navigate via rail to Motion & Shapes (shared nav indicator glides & keyed page fades in).
-    w.input_with(mut s, .Activate { id: nav_items.child("nav_shapes_wrap").child("nav_shapes") }, draw, on)
+    w.input_with(mut s, .Activate { id: nav_items.child("nav_shapes") }, draw, on)
     assert s.page is .MotionShapes
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert w.slab.v.decl.tris.len() > 0u64 && w.slab.v.decl.strokes.len() > 0u64
@@ -161,7 +161,7 @@ test "navigation, real-time theme settings (docked and modal), and animations wo
     assert s.morph_forward
 
     // Navigate to Buttons and exercise standard + toggle buttons.
-    w.input_with(mut s, .Activate { id: nav_items.child("nav_buttons_wrap").child("nav_buttons") }, draw, on)
+    w.input_with(mut s, .Activate { id: nav_items.child("nav_buttons") }, draw, on)
     assert s.page is .Buttons
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     w.input_with(mut s, .Tick { now_ns: 1_800_000_000u64 }, draw, on)
@@ -174,7 +174,7 @@ test "navigation, real-time theme settings (docked and modal), and animations wo
     assert s.toggles[0] == !tg0_before
 
     // Navigate to Surfaces and tap interactive surface.
-    w.input_with(mut s, .Activate { id: nav_items.child("nav_surfaces_wrap").child("nav_surfaces") }, draw, on)
+    w.input_with(mut s, .Activate { id: nav_items.child("nav_surfaces") }, draw, on)
     assert s.page is .Surfaces
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     w.input_with(mut s, .Tick { now_ns: 2_100_000_000u64 }, draw, on)
@@ -182,7 +182,7 @@ test "navigation, real-time theme settings (docked and modal), and animations wo
     w.input_with(mut s, .Activate { id: shell.child("main").child("body_surfaces").child("page_surfaces").child("int_grid").child("is_tonal") }, draw, on)
     assert s.surface_taps == 1u64
 
-    // Compact viewport modal Theme Settings overlay passes strict lint and closes cleanly.
+    // Compact viewport dogfooded modal Theme Settings side sheet passes strict lint and closes cleanly.
     let w_mob = ui.Scene.open<Msg>(2048, 390.0, 844.0)
     let _ = w_mob.step_with(s, mut sh, ui.OutlineText {}, draw)
     w_mob.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw, on)
@@ -191,14 +191,15 @@ test "navigation, real-time theme settings (docked and modal), and animations wo
     assert modal_findings.len() == 0
     w_mob.input_with(
         mut s,
-        .Activate { id: sc.child("supporting_overlay").child("anchor").child("supporting").child("settings_inner").child("set_hdr").child("close_settings") },
+        .Activate { id: ui.key("app").child("overlays_root").child("modal_settings_sheet").child("anchor").child("sheet").child("face").child("header").child("close") },
         draw, on,
     )
     assert !s.settings_open
 }
 
 test "compact bottom bar obeys M3 5-item 80pt spec, color swatches pass WCAG AA across all themes, and RTL Home + MotionShapes lint cleanly" {
-    // 1. Compact bottom navigation bar: 5 primary destinations, 80pt height, 64x32 active indicator pill.
+    // 1. Compact bottom navigation bar (dogfooded onto material.navigation.press_navigation_bar):
+    //    5 primary destinations, 80pt height, 56x32 active indicator pill.
     let s = Model.new()
     let sh = ui.FakeShell {}
     let w_mob = ui.Scene.open<Msg>(2048, 390.0, 844.0)
@@ -207,24 +208,24 @@ test "compact bottom bar obeys M3 5-item 80pt spec, color swatches pass WCAG AA 
     let nav = ui.key("app").child("scaffold").child("shell").child("nav")
     let .Some(nav_r) = rect_of(w_mob.slab.shown, nav) else { assert false; return }
     assert nav_r.h == material.layout.NAV_BAR_HEIGHT
-    let bar_items = nav.child("bar_items")
-    assert w_mob.slab.shown.find(bar_items.child("nav_home_wrap")) is .Some(_)
-    assert w_mob.slab.shown.find(bar_items.child("nav_color_wrap")) is .Some(_)
-    assert w_mob.slab.shown.find(bar_items.child("nav_buttons_wrap")) is .Some(_)
-    assert w_mob.slab.shown.find(bar_items.child("nav_progress_wrap")) is .Some(_)
-    assert w_mob.slab.shown.find(bar_items.child("nav_selection_wrap")) is .Some(_)
-    assert w_mob.slab.shown.find(bar_items.child("nav_shapes_wrap")) is .None
-    assert w_mob.slab.shown.find(bar_items.child("nav_icons_wrap")) is .None
-    assert w_mob.slab.shown.find(bar_items.child("nav_actions_wrap")) is .None
+    let bar_items = nav.child("bar_items").child("items")
+    assert w_mob.slab.shown.find(bar_items.child("nav_home")) is .Some(_)
+    assert w_mob.slab.shown.find(bar_items.child("nav_color")) is .Some(_)
+    assert w_mob.slab.shown.find(bar_items.child("nav_buttons")) is .Some(_)
+    assert w_mob.slab.shown.find(bar_items.child("nav_progress")) is .Some(_)
+    assert w_mob.slab.shown.find(bar_items.child("nav_selection")) is .Some(_)
+    assert w_mob.slab.shown.find(bar_items.child("nav_shapes")) is .None
+    assert w_mob.slab.shown.find(bar_items.child("nav_icons")) is .None
+    assert w_mob.slab.shown.find(bar_items.child("nav_actions")) is .None
 
-    let .Some(ind_r) = rect_of(w_mob.slab.shown, bar_items.child("nav_home_wrap").child("ind_col").child("indicator")) else { assert false; return }
-    assert ind_r.w == 64.0 && ind_r.h == 32.0
+    let .Some(ind_r) = rect_of(w_mob.slab.shown, bar_items.child("nav_home").child("ind_col").child("indicator")) else { assert false; return }
+    assert ind_r.w == material.navigation.NAV_BAR_VERTICAL_INDICATOR_W && ind_r.h == material.navigation.NAV_BAR_VERTICAL_INDICATOR_H
 
     // Secondary page (Icons) highlights Home pill cleanly on Compact.
     s.page = .Icons
     let w_mob_icons = ui.Scene.open<Msg>(2048, 390.0, 844.0)
     let _ = w_mob_icons.step_with(s, mut sh, ui.OutlineText {}, draw)
-    assert w_mob_icons.slab.shown.find(bar_items.child("nav_home_wrap").child("ind_col").child("indicator")) is .Some(_)
+    assert w_mob_icons.slab.shown.find(bar_items.child("nav_home").child("ind_col").child("indicator")) is .Some(_)
 
     // 2. Color page non-paired swatch ink achieves WCAG AA (>= 4.5:1) across all 5 seeds x 5 variants x 2 polarities x 3 contrasts.
     let polarities: [material.color.Brightness; 2] = [.Dark, .Light]
@@ -256,8 +257,8 @@ test "compact bottom bar obeys M3 5-item 80pt spec, color swatches pass WCAG AA 
     assert rtl_nav.x > rtl_main.x
 
     // Navigate via rail to Motion & Shapes and trigger springs via real UI activation.
-    let rtl_nav_items = ui.key("app").child("scaffold").child("shell").child("nav").child("rail_col").child("rail_items")
-    w_rtl.input_with(mut s, .Activate { id: rtl_nav_items.child("nav_shapes_wrap").child("nav_shapes") }, draw, on)
+    let rtl_nav_items = ui.key("app").child("scaffold").child("shell").child("nav").child("rail_col").child("panel").child("body").child("items")
+    w_rtl.input_with(mut s, .Activate { id: rtl_nav_items.child("nav_shapes") }, draw, on)
     assert s.page is .MotionShapes
     let _ = w_rtl.step_with(s, mut sh, ui.OutlineText {}, draw)
     w_rtl.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw, on)
@@ -296,8 +297,8 @@ test "page switch resets scroll offset, 840x700 docked hides theme_pill, 680x320
     w1.input_with(mut s1, ui.Input.Wheel { x: bh_r.x + 120.0, y: bh_r.y + 120.0, dy: 300.0 }, draw, on)
     let _ = w1.step_with(s1, mut sh, ui.OutlineText {}, draw)
     assert w1.eph.scroll_at(body_home, w1.now_ns).x > 50.0
-    let nav_items = sc.child("shell").child("nav").child("rail_col").child("rail_items")
-    w1.input_with(mut s1, .Activate { id: nav_items.child("nav_icons_wrap").child("nav_icons") }, draw, on)
+    let nav_items = sc.child("shell").child("nav").child("rail_col").child("panel").child("body").child("items")
+    w1.input_with(mut s1, .Activate { id: nav_items.child("nav_icons") }, draw, on)
     assert s1.page is .Icons
     let _ = w1.step_with(s1, mut sh, ui.OutlineText {}, draw)
     assert w1.eph.scroll_at(main.child("body_icons"), w1.now_ns).x == 0.0
@@ -316,9 +317,11 @@ test "page switch resets scroll offset, 840x700 docked hides theme_pill, 680x320
     let _ = w2.step_with(s2, mut sh, ui.OutlineText {}, draw)
     w2.input_with(mut s2, .Tick { now_ns: 800_000_000u64 }, draw, on)
     let _ = w2.step_with(s2, mut sh, ui.OutlineText {}, draw)
-    let tg = main.child("top_bar").child("top_wrap").child("bar_row").child("title_group")
-    assert w2.slab.shown.find(tg.child("theme_pill")) is .None
-    let .Some(title_r) = rect_of(w2.slab.shown, tg.child("page_title")) else { assert false; return }
+    let bar_row = main.child("top_bar").child("top_wrap").child("face").child("bar_row")
+    let top_acts = bar_row.child("actions")
+    let page_title = bar_row.child("title_col").child("title")
+    assert w2.slab.shown.find(top_acts.child("theme_pill")) is .None
+    let .Some(title_r) = rect_of(w2.slab.shown, page_title) else { assert false; return }
     assert title_r.w >= 220.0
     assert lint_viewport(w2, 840.0, 700.0, true).len() == 0
 
@@ -326,8 +329,8 @@ test "page switch resets scroll offset, 840x700 docked hides theme_pill, 680x320
     let s_717 = Model.new()
     s_717.page = .Surfaces
     let _ = w_717.step_with(s_717, mut sh, ui.OutlineText {}, draw)
-    assert w_717.slab.shown.find(tg.child("theme_pill")) is .None
-    let .Some(t717) = rect_of(w_717.slab.shown, tg.child("page_title")) else { assert false; return }
+    assert w_717.slab.shown.find(top_acts.child("theme_pill")) is .None
+    let .Some(t717) = rect_of(w_717.slab.shown, page_title) else { assert false; return }
     assert t717.w >= 300.0
     assert lint_viewport(w_717, 717.0, 730.0, true).len() == 0
 
@@ -338,30 +341,34 @@ test "page switch resets scroll offset, 840x700 docked hides theme_pill, 680x320
     let _ = w_1280.step_with(s_1280, mut sh, ui.OutlineText {}, draw)
     w_1280.input_with(mut s_1280, .Tick { now_ns: 800_000_000u64 }, draw, on)
     let _ = w_1280.step_with(s_1280, mut sh, ui.OutlineText {}, draw)
-    assert w_1280.slab.shown.find(tg.child("theme_pill")) is .None
-    let .Some(t1280) = rect_of(w_1280.slab.shown, tg.child("page_title")) else { assert false; return }
+    assert w_1280.slab.shown.find(top_acts.child("theme_pill")) is .None
+    let .Some(t1280) = rect_of(w_1280.slab.shown, page_title) else { assert false; return }
     assert t1280.w >= 360.0
     assert lint_viewport(w_1280, 1280.0, 800.0, true).len() == 0
 
-    // 3. Short-height 680x320 viewport keeps all 12 rail destinations scrollable AND responds to '1'..'0'/'c'/'o' shortcuts!
+    // 3. Short-height 680x320 viewport keeps all 13 rail destinations scrollable AND responds to '1'..'0'/'c'/'o'/'n' shortcuts!
     let s3 = Model.new()
     let w3 = ui.Scene.open<Msg>(2048, 680.0, 320.0)
     let _ = w3.step_with(s3, mut sh, ui.OutlineText {}, draw)
-    assert w3.slab.v.decl.find(nav_items.child("nav_buttons_wrap").child("nav_buttons")) is .Some(_)
+    assert w3.slab.v.decl.find(nav_items.child("nav_buttons")) is .Some(_)
+    assert w3.slab.v.decl.find(nav_items.child("nav_navigation")) is .Some(_)
     w3.input_with(mut s3, .Key { key: .Char { ch: '6' } }, draw, on)
     assert s3.page is .Icons
+    w3.input_with(mut s3, .Key { key: .Char { ch: 'n' } }, draw, on)
+    assert s3.page is .Navigation
     w3.input_with(mut s3, .Key { key: .Char { ch: '2' } }, draw, on)
     assert s3.page is .Color
 
-    // 4. Narrow 320x728 modal Settings lays out 5 48x48 seed swatches in 2 rows (3+2) without clipping Amber,
-    //    exposes ARIA SELECTABLE/SELECTED, and opens Icons cleanly from More Sections.
+    // 4. Narrow 320x728 dogfooded modal Settings side sheet lays out 5 48x48 seed swatches in 2 rows (3+2)
+    //    without clipping Amber, exposes ARIA SELECTABLE/SELECTED, and opens Icons cleanly from More Sections.
     let s4 = Model.new()
     s4.settings_open = true
     let w4 = ui.Scene.open<Msg>(2048, 320.0, 728.0)
     let _ = w4.step_with(s4, mut sh, ui.OutlineText {}, draw)
     w4.input_with(mut s4, .Tick { now_ns: 600_000_000u64 }, draw, on)
     let _ = w4.step_with(s4, mut sh, ui.OutlineText {}, draw)
-    let set_in = sc.child("supporting_overlay").child("anchor").child("supporting").child("settings_inner")
+    let set_face = ui.key("app").child("overlays_root").child("modal_settings_sheet").child("anchor").child("sheet").child("face")
+    let set_in = set_face.child("body").child("settings_inner")
     let seed0 = set_in.child("sec_seed").child("seed_dots").child("seed_dot_0")
     let seed4 = set_in.child("sec_seed").child("seed_dots").child("seed_dot_4")
     let .Some(seed0_r) = rect_of(w4.slab.shown, seed0) else { assert false; return }
@@ -371,14 +378,14 @@ test "page switch resets scroll offset, 840x700 docked hides theme_pill, 680x320
     assert seed4_r.y > seed0_r.y + 40.0
     let .Some(seed0_sem) = w4.a11y.node(seed0) else { assert false; return }
     assert (seed0_sem.flags & ui.SELECTABLE) != 0u8 && (seed0_sem.flags & ui.SELECTED) != 0u8
-    let .Some(close_r) = rect_of(w4.slab.shown, set_in.child("set_hdr").child("close_settings")) else { assert false; return }
+    let .Some(close_r) = rect_of(w4.slab.shown, set_face.child("header").child("close")) else { assert false; return }
     assert close_r.w >= 48.0 && close_r.h >= 48.0
 
     // Open Icons from Compact drawer -> navigates to Icons, closes modal, shows top_back button!
     w4.input_with(mut s4, .Activate { id: set_in.child("sec_more_pages").child("more_pages_grid").child("mp_icons") }, draw, on)
     assert s4.page is .Icons && !s4.settings_open
     let _ = w4.step_with(s4, mut sh, ui.OutlineText {}, draw)
-    assert w4.slab.shown.find(tg.child("top_back")) is .Some(_)
+    assert w4.slab.shown.find(bar_row.child("leading").child("top_back")) is .Some(_)
 }
 
 test "Batch 3 showcase pages (Actions & FABs, Progress, Selection) interact cleanly via shortcuts and controls" {
@@ -1178,7 +1185,7 @@ test "Wasm surface syncs Light/Dark focus ring polarity immediately and binds fo
     assert dark_r > 0.4
 
     // Activate top_brightness via A11Y press to flip Dark -> Light on this exact frame!
-    let top_bright_id = ui.key("app").child("scaffold").child("shell").child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions").child("top_brightness")
+    let top_bright_id = ui.key("app").child("scaffold").child("shell").child("main").child("top_bar").child("top_wrap").child("face").child("bar_row").child("actions").child("top_brightness")
     let lo = (top_bright_id.bits & 0xffffffffu64).to_i32()
     let hi = ((top_bright_id.bits >> 32u64) & 0xffffffffu64).to_i32()
     assert step_surface(handle, 48_000_000u64, ui.engine.EV_A11Y_ACTION, 1u32, lo, hi, mut hdr) == 1u32
@@ -1203,8 +1210,10 @@ test "Wasm surface syncs Light/Dark focus ring polarity immediately and binds fo
 
     let sc = ui.key("app").child("scaffold")
     let shell = sc.child("shell")
-    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("nav").child("rail_col").child("rail_items").child("nav_home_wrap").child("nav_home"))
-    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions").child("top_settings"))
+    let rail_body = shell.child("nav").child("rail_col").child("panel").child("body")
+    let top_acts = shell.child("main").child("top_bar").child("top_wrap").child("face").child("bar_row").child("actions")
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, rail_body.child("items").child("nav_home"))
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, top_acts.child("top_settings"))
     assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("supporting").child("content").child("settings_inner").child("sec_seed").child("seed_dots").child("seed_dot_0"))
     assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("main").child("body_home").child("page_home").child("home_cards").child("card_color"))
 
@@ -1213,8 +1222,8 @@ test "Wasm surface syncs Light/Dark focus ring polarity immediately and binds fo
     let wm = ui.Scene.open<Msg>(2048, 390.0, 730.0)
     wm.prefer(.Instant)
     let _ = wm.step_with(sm, mut sh, ui.OutlineText {}, draw)
-    assert_focus_ring_unclipped(mut wm, mut sm, mut sh, 390.0, 730.0, sc.child("shell").child("nav").child("bar_items").child("nav_progress_wrap").child("nav_progress"))
-    assert_focus_ring_unclipped(mut wm, mut sm, mut sh, 390.0, 730.0, sc.child("shell").child("nav").child("bar_items").child("nav_selection_wrap").child("nav_selection"))
+    assert_focus_ring_unclipped(mut wm, mut sm, mut sh, 390.0, 730.0, sc.child("shell").child("nav").child("bar_items").child("items").child("nav_progress"))
+    assert_focus_ring_unclipped(mut wm, mut sm, mut sh, 390.0, 730.0, sc.child("shell").child("nav").child("bar_items").child("items").child("nav_selection"))
 
     // Short 680x250 actual web drawing surface (680x320 viewport minus footer):
     // EVERY fully-visible control keeps its emitted focus ring strictly inside clip & viewport!
@@ -1222,10 +1231,10 @@ test "Wasm surface syncs Light/Dark focus ring polarity immediately and binds fo
     let w680 = ui.Scene.open<Msg>(2048, 680.0, 250.0)
     w680.prefer(.Instant)
     let _ = w680.step_with(s680, mut sh, ui.OutlineText {}, draw)
-    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, shell.child("nav").child("rail_col").child("rail_items").child("nav_home_wrap").child("nav_home"))
-    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, shell.child("nav").child("rail_col").child("rail_theme_mode"))
-    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, shell.child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions").child("top_brightness"))
-    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, shell.child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions").child("top_settings"))
+    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, rail_body.child("items").child("nav_home"))
+    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, rail_body.child("rail_theme_mode"))
+    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, top_acts.child("top_brightness"))
+    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, top_acts.child("top_settings"))
 
     // Icons tile, Surfaces tile, MotionShapes preset, and Selection switch focus rings.
     s.settings_open = false
@@ -1279,4 +1288,260 @@ test "Wasm surface syncs Light/Dark focus ring polarity immediately and binds fo
     let _ = w680c.step_with(s680c, mut sh, ui.OutlineText {}, draw)
     assert_focus_ring_unclipped(mut w680c, mut s680c, mut sh, 680.0, 250.0, c_rows.child("li_1"))
     assert_focus_ring_unclipped(mut w680c, mut s680c, mut sh, 680.0, 250.0, c_rows.child("li_2"))
+}
+
+test "Batch 6 Navigation & Chrome showcase, dogfooded shell, Search TextField, unique shared_tags, and zero warm-frame allocs" {
+    let s = Model.new()
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 2200.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 1. Navigate to Navigation & Chrome via global 'n' shortcut!
+    w.input_with(mut s, .Key { key: .Char { ch: 'n' } }, draw, on)
+    assert s.page is .Navigation
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    let sc = ui.key("app").child("scaffold")
+    let main = sc.child("shell").child("main")
+    let np = main.child("body_navigation").child("page_navigation")
+    let ov_root = ui.key("app").child("overlays_root")
+
+    // 2. Top App Bars: switch Small -> CenterAligned -> Medium -> Large and toggle Scrolled!
+    let ab_ctrls = np.child("appbar_sec").child("abc").child("ab_ctrls")
+    w.input_with(mut s, .Activate { id: ab_ctrls.child("ab_center") }, draw, on)
+    assert s.demo_appbar_variant is .CenterAligned
+    w.input_with(mut s, .Activate { id: ab_ctrls.child("ab_med") }, draw, on)
+    assert s.demo_appbar_variant is .Medium
+    w.input_with(mut s, .Activate { id: ab_ctrls.child("ab_large") }, draw, on)
+    assert s.demo_appbar_variant is .Large
+    w.input_with(mut s, .Activate { id: ab_ctrls.child("ab_scroll") }, draw, on)
+    assert s.demo_appbar_scrolled
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 3. Toolbars: toggle Vibrant, Vertical, Expanded/Collapsed, and tap companion FAB!
+    let fl_ctrls = np.child("tb_sec").child("tbc").child("fl_ctrls")
+    w.input_with(mut s, .Activate { id: fl_ctrls.child("tb_vibrant") }, draw, on)
+    assert s.demo_toolbar_vibrant
+    w.input_with(mut s, .Activate { id: fl_ctrls.child("tb_vert") }, draw, on)
+    assert s.demo_toolbar_vertical
+    w.input_with(mut s, .Activate { id: fl_ctrls.child("tb_exp") }, draw, on)
+    assert !s.demo_toolbar_expanded
+    w.input_with(mut s, .Activate { id: fl_ctrls.child("tb_exp") }, draw, on)
+    assert s.demo_toolbar_expanded
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 4. Navigation Chrome: Nav Bar item switch, Rail expand toggle, Modal Rail & Modal Drawer open + Escape!
+    let demo_bar_items = np.child("nav_sec").child("nc").child("demo_bar_wrap").child("demo_nav_bar").child("items")
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2200.0, demo_bar_items.child("d_home"))
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2200.0, demo_bar_items.child("d_inbox"))
+    w.input_with(mut s, .Activate { id: demo_bar_items.child("d_inbox") }, draw, on)
+    assert s.demo_nav_index == 1u64
+    let nv_ctrls = np.child("nav_sec").child("nc").child("nv_ctrls")
+    w.input_with(mut s, .Activate { id: nv_ctrls.child("btn_rail_mode") }, draw, on)
+    assert s.demo_rail_expanded
+
+    w.input_with(mut s, .Activate { id: nv_ctrls.child("btn_modal_rail") }, draw, on)
+    assert s.demo_modal_rail_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.shown.find(ov_root.child("modal_nav_rail")) is .Some(_)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert !s.demo_modal_rail_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    w.input_with(mut s, .Activate { id: nv_ctrls.child("btn_modal_drawer") }, draw, on)
+    assert s.demo_modal_drawer_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.shown.find(ov_root.child("modal_nav_drawer")) is .Some(_)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert !s.demo_modal_drawer_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 5. Tabs (Primary & Secondary): switching + unclipped focus rings & zero sibling occlusion!
+    let prim_row = np.child("tabs_sec").child("tc").child("prim_tabs_wrap").child("demo_tabs_primary")
+    let sec_row = np.child("tabs_sec").child("tc").child("sec_tabs_wrap").child("demo_tabs_secondary")
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2200.0, material.tabs.tab_item_id(prim_row, 0u64))
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2200.0, material.tabs.tab_item_id(prim_row, 1u64))
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2200.0, material.tabs.tab_item_id(sec_row, 0u64))
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 2200.0, material.tabs.tab_item_id(sec_row, 1u64))
+    w.input_with(mut s, .Activate { id: material.tabs.tab_item_id(prim_row, 2u64) }, draw, on)
+    assert s.demo_primary_tab == 2u64
+    w.input_with(mut s, .Activate { id: material.tabs.tab_item_id(sec_row, 1u64) }, draw, on)
+    assert s.demo_secondary_tab == 1u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 6. Verify unique shared_tag isolation: every `v.shared(tag)` in the frame is unique (0 collisions)!
+    let shares = w.slab.v.decl.shares.view_of()
+    assert shares.len() >= 6u64
+    for i in 0u64..shares.len() {
+        for j in (i + 1u64)..shares.len() {
+            assert shares[i].tag != shares[j].tag
+        }
+    }
+
+    // 7. Search: live SearchBar typing, filtering, Clear, Docked SearchView, and Full-Screen SearchView + Escape!
+    let sb_id = np.child("search_sec").child("sc").child("demo_search_bar")
+    let sb_input = material.search.search_bar_input_id(sb_id)
+    w.input_with(mut s, .Focus { id: sb_input }, draw, on)
+    w.input_with(mut s, .Commit { text: "but" }, draw, on)
+    assert s.search_field.value == "but"
+    assert contains_ci("Buttons", s.search_field.value) && !contains_ci("Color", s.search_field.value)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // Toggle Docked SearchView -> filtered result "Buttons" present, "Color" filtered out!
+    let sr_ctrls = np.child("search_sec").child("sc").child("sr_ctrls")
+    w.input_with(mut s, .Activate { id: sr_ctrls.child("btn_docked_search") }, draw, on)
+    assert s.search_docked_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let docked_list = np.child("search_sec").child("sc").child("demo_docked_search").child("face").child("body").child("docked_list")
+    assert w.slab.shown.find(docked_list.child("docked_nav_buttons")) is .Some(_)
+    assert w.slab.shown.find(docked_list.child("docked_nav_color")) is .None
+
+    // Open Full-Screen SearchView -> Escape dismisses cleanly!
+    w.input_with(mut s, .Activate { id: sr_ctrls.child("btn_full_search") }, draw, on)
+    assert s.search_fullscreen_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.shown.find(ov_root.child("fullscreen_search_view")) is .Some(_)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert !s.search_fullscreen_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // Clear query via SearchAction.Clear!
+    let _ = on(mut s, .Direct(.DemoSearchAct { act: .Clear }), ui.Cmds.new<Msg>())
+    assert s.search_field.value == ""
+
+    // 8. Dogfooded shell across all 6 viewports in Dark & Light: zero layout-lint errors!
+    for dark in [true, false] {
+        for pair in [(1280.0f32, 800.0f32), (840.0f32, 700.0f32), (717.0f32, 730.0f32), (680.0f32, 250.0f32), (390.0f32, 728.0f32), (320.0f32, 728.0f32)] {
+            let sm = Model.new()
+            sm.page = .Navigation
+            sm.brightness = if dark { .Dark } else { .Light }
+            let wm = ui.Scene.open<Msg>(4096, pair.0, pair.1)
+            wm.prefer(.Instant)
+            let sh_m = ui.FakeShell {}
+            let _ = wm.step_with(sm, mut sh_m, ui.OutlineText {}, draw)
+            let fs = ui.lint_layout(wm, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, pair.0, pair.1)
+                theme: if dark { .Dark } else { .Light }
+                check_viewport_read: false
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert fs.len() == 0u64
+        }
+    }
+
+    // 9. Zero warm-frame heap allocations on Page.Navigation!
+    let sz = Model.new()
+    sz.page = .Navigation
+    let wz = ui.Scene.open<Msg>(4096, 1280.0, 860.0)
+    let sh_z = ui.FakeShell {}
+    let _ = wz.step_with(sz, mut sh_z, ui.OutlineText {}, draw)
+    let _ = wz.step_with(sz, mut sh_z, ui.OutlineText {}, draw)
+    let allocs_before = std.perf.heap_allocs()
+    for tick in 1u64..=6u64 {
+        wz.input_with(mut sz, .Tick { now_ns: tick * 16_000_000u64 }, draw, on)
+        let _ = wz.step_with(sz, mut sh_z, ui.OutlineText {}, draw)
+    }
+    let allocs_after = std.perf.heap_allocs()
+    assert allocs_after == allocs_before
+
+    // 10. Astra Batch 6 Round 1 Regressions:
+    //     (a) 680x250 dogfooded shell rail: wheel to bottom -> click Navigation -> Shift+Tab ->
+    //         Overlays (nav_overlays) receives focus, is 100% visible (58/58 pt), and its emitted
+    //         GPU focus ring is 100% unclipped in BOTH Dark & Light!
+    let rail_items_id = sc.child("shell").child("nav").child("rail_col").child("panel").child("body").child("items")
+    for dark in [true, false] {
+        let sr = Model.new()
+        sr.brightness = if dark { .Dark } else { .Light }
+        let sh_r = ui.Window.headless(if dark { .Dark } else { .Light })
+        let wr = ui.Scene.open<Msg>(4096, 680.0, 250.0)
+        wr.prefer(.Instant)
+        let _ = wr.step_with(sr, mut sh_r, ui.OutlineText {}, draw)
+        let .Some(items_r) = rect_of(wr.slab.shown, rail_items_id) else { assert false; return }
+        wr.input_with(mut sr, ui.Input.Wheel { x: items_r.x + items_r.w * 0.5, y: items_r.y + items_r.h * 0.5, dy: 900.0 }, draw, on)
+        assert sr.rail_scroll.scroll_y > 0.0
+        let _ = wr.step_with(sr, mut sh_r, ui.OutlineText {}, draw)
+        let nav_nav = rail_items_id.child("nav_navigation")
+        let nav_ov = rail_items_id.child("nav_overlays")
+        let .Some(nav_r) = rect_of(wr.slab.shown, nav_nav) else { assert false; return }
+        wr.input_with(mut sr, .Down { x: nav_r.x + nav_r.w * 0.5, y: nav_r.y + nav_r.h * 0.5 }, draw, on)
+        wr.input_with(mut sr, .Up { x: nav_r.x + nav_r.w * 0.5, y: nav_r.y + nav_r.h * 0.5 }, draw, on)
+        assert sr.page is .Navigation
+        let _ = wr.step_with(sr, mut sh_r, ui.OutlineText {}, draw)
+        // Shift+Tab from Navigation (last item) -> focuses Overlays and snaps scroll_y so 58/58 pt is visible!
+        wr.input_with(mut sr, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw, on)
+        let _ = wr.step_with(sr, mut sh_r, ui.OutlineText {}, draw)
+        assert wr.eph.focus == nav_ov
+        let .Some(ov_r) = rect_of(wr.slab.shown, nav_ov) else { assert false; return }
+        assert std.f32.abs(ov_r.h - 58.0) < 0.5
+        assert ov_r.y >= items_r.y - 0.5 && ov_r.y + ov_r.h <= items_r.y + items_r.h + 0.5
+        assert_focus_ring_unclipped(mut wr, mut sr, mut sh_r, 680.0, 250.0, nav_ov)
+    }
+
+    //     (b) Concentric 15.5 pt outer focus rings on Primary (Explore) & Secondary (Tokens) tabs
+    //         inside 16 pt rounded preview cards in BOTH Dark & Light!
+    for dark in [true, false] {
+        let st = Model.new()
+        st.page = .Navigation
+        st.brightness = if dark { .Dark } else { .Light }
+        let sh_t = ui.Window.headless(if dark { .Dark } else { .Light })
+        let wt = ui.Scene.open<Msg>(4096, 1280.0, 2200.0)
+        wt.prefer(.Instant)
+        let _ = wt.step_with(st, mut sh_t, ui.OutlineText {}, draw)
+
+        let exp_id = material.tabs.tab_item_id(prim_row, 0u64)
+        assert_focus_ring_unclipped(mut wt, mut st, mut sh_t, 1280.0, 2200.0, exp_id)
+        let found_exp = false
+        for q in sh_t.core.fb.quads.view_of() {
+            let b = std.simd.f16x4.to_array(q.border)
+            let f = std.simd.f16x4.to_array(q.fill)
+            let ink = std.simd.f16x4.to_array(q.second_ink)
+            if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+                let qr = std.simd.f16x4.to_array(q.radii)
+                assert std.f32.abs(qr[0u64].to_f32() - 15.5) < 0.2
+                assert std.f32.abs(qr[3u64].to_f32() - 15.5) < 0.2
+                found_exp = true
+                break
+            }
+        }
+        assert found_exp
+
+        let tok_id = material.tabs.tab_item_id(sec_row, 2u64)
+        assert_focus_ring_unclipped(mut wt, mut st, mut sh_t, 1280.0, 2200.0, tok_id)
+        let found_tok = false
+        for q in sh_t.core.fb.quads.view_of() {
+            let b = std.simd.f16x4.to_array(q.border)
+            let f = std.simd.f16x4.to_array(q.fill)
+            let ink = std.simd.f16x4.to_array(q.second_ink)
+            if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+                let qr = std.simd.f16x4.to_array(q.radii)
+                assert std.f32.abs(qr[1u64].to_f32() - 15.5) < 0.2
+                assert std.f32.abs(qr[2u64].to_f32() - 15.5) < 0.2
+                found_tok = true
+                break
+            }
+        }
+        assert found_tok
+    }
+
+    //     (c) Compact 320x728 hides non-functional btn_rail_mode while keeping Modal Rail & Modal Drawer clickable!
+    let scmp = Model.new()
+    scmp.page = .Navigation
+    let wcmp = ui.Scene.open<Msg>(4096, 320.0, 728.0)
+    wcmp.prefer(.Instant)
+    let sh_cmp = ui.FakeShell {}
+    let _ = wcmp.step_with(scmp, mut sh_cmp, ui.OutlineText {}, draw)
+    assert wcmp.slab.v.decl.find(nv_ctrls.child("btn_rail_mode")) is .None
+    assert wcmp.slab.v.decl.find(nv_ctrls.child("btn_modal_rail")) is .Some(_)
+    assert wcmp.slab.v.decl.find(nv_ctrls.child("btn_modal_drawer")) is .Some(_)
+    wcmp.input_with(mut scmp, ui.Input.Wheel { x: 160.0, y: 320.0, dy: 960.0 }, draw, on)
+    let _ = wcmp.step_with(scmp, mut sh_cmp, ui.OutlineText {}, draw)
+    wcmp.input_with(mut scmp, .Activate { id: nv_ctrls.child("btn_modal_rail") }, draw, on)
+    assert scmp.demo_modal_rail_open
+    let _ = wcmp.step_with(scmp, mut sh_cmp, ui.OutlineText {}, draw)
+    wcmp.input_with(mut scmp, .Key { key: .Escape }, draw, on)
+    assert !scmp.demo_modal_rail_open
+    let _ = wcmp.step_with(scmp, mut sh_cmp, ui.OutlineText {}, draw)
+    wcmp.input_with(mut scmp, .Activate { id: nv_ctrls.child("btn_modal_drawer") }, draw, on)
+    assert scmp.demo_modal_drawer_open
 }

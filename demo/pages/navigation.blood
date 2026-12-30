@@ -1,0 +1,626 @@
+/// Navigation & Chrome page: Material 3 Expressive Top App Bars, Docked & Floating Toolbars,
+/// Navigation Bar / Rail / Drawer (Standard & Modal), Primary & Secondary Tabs, and Search Bar /
+/// Docked & Full-Screen Search View.
+namespace material.demo
+
+pub fn demo_toolbar_items(selected: [bool; 4]) -> [material.toolbar.ToolbarAction; 4] {
+    [
+        material.toolbar.ToolbarAction {
+            icon: .Home
+            label: "Overview"
+            selected: selected[0]
+            toggleable: true
+        },
+        material.toolbar.ToolbarAction {
+            icon: .Palette
+            label: "Theme"
+            selected: selected[1]
+            toggleable: true
+        },
+        material.toolbar.ToolbarAction {
+            icon: .Favorite
+            label: "Favorite"
+            selected: selected[2]
+            toggleable: true
+        },
+        material.toolbar.ToolbarAction {
+            icon: .Sparkles
+            label: "Effects"
+            selected: selected[3]
+            toggleable: true
+        },
+    ]
+}
+
+pub fn demo_nav_destinations() -> [material.navigation.NavDestination; 4] {
+    [
+        material.navigation.NavDestination { id: "d_home", label: "Home", icon: .Home },
+        material.navigation.NavDestination {
+            id: "d_inbox"
+            label: "Inbox"
+            icon: .Info
+            badge: .Some(.Count(7u64))
+        },
+        material.navigation.NavDestination {
+            id: "d_alerts"
+            label: "Alerts"
+            icon: .Sparkles
+            badge: .Some(.Dot)
+        },
+        material.navigation.NavDestination { id: "d_saved", label: "Saved", icon: .Star },
+    ]
+}
+
+pub fn demo_nav_dest_id(index: u64) -> str {
+    match index % 4u64 {
+        0u64 => "d_home"
+        1u64 => "d_inbox"
+        2u64 => "d_alerts"
+        _ => "d_saved"
+    }
+}
+
+pub fn demo_nav_dest_label(index: u64) -> str {
+    match index % 4u64 {
+        0u64 => "Home"
+        1u64 => "Inbox"
+        2u64 => "Alerts"
+        _ => "Saved"
+    }
+}
+
+pub fn demo_drawer_items() -> [material.navigation.NavDrawerItem; 6] {
+    [
+        .Section("Workspace"),
+        .Destination(material.navigation.NavDestination { id: "dr_home", label: "Home", icon: .Home }),
+        .Destination(material.navigation.NavDestination {
+            id: "dr_inbox"
+            label: "Inbox"
+            icon: .Info
+            badge: .Some(.Count(12u64))
+        }),
+        .Divider,
+        .Section("Library"),
+        .Destination(material.navigation.NavDestination { id: "dr_saved", label: "Saved", icon: .Star }),
+    ]
+}
+
+pub fn demo_drawer_dest_id(index: u64) -> str {
+    match index {
+        0u64 => "dr_home"
+        1u64 => "dr_inbox"
+        _ => "dr_saved"
+    }
+}
+
+pub fn demo_drawer_dest_label(index: u64) -> str {
+    match index {
+        0u64 => "Home"
+        1u64 => "Inbox"
+        _ => "Saved"
+    }
+}
+
+pub fn wrap_toolbar_interact(move pa: material.surface.PressAction<material.toolbar.ToolbarEvent>) -> Msg {
+    match move pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(ev) => .Interact(.Activate(.DemoToolbarEv { ev }))
+    }
+}
+
+pub fn wrap_primary_tab_interact(move pa: material.surface.PressAction<u64>) -> Msg {
+    match move pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(index) => .Interact(.Activate(.SelectDemoPrimaryTab { index }))
+    }
+}
+
+pub fn wrap_secondary_tab_interact(move pa: material.surface.PressAction<u64>) -> Msg {
+    match move pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(index) => .Interact(.Activate(.SelectDemoSecondaryTab { index }))
+    }
+}
+
+pub fn wrap_search_change(move ch: ui.FieldChange) -> Msg {
+    .SearchChange(move ch)
+}
+
+pub fn wrap_search_action(move pa: material.surface.PressAction<material.search.SearchAction>) -> Msg {
+    match move pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(act) => .Interact(.Activate(.DemoSearchAct { act }))
+    }
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+/// Case-insensitive ASCII substring match with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn contains_ci(haystack: str, needle: str) -> bool {
+    let nl = needle.len()
+    if nl == 0u64 { return true }
+    let hl = haystack.len()
+    if nl > hl { return false }
+    let limit = hl - nl + 1u64
+    for i in 0u64..limit {
+        let ok = for j in 0u64..nl {
+            if ascii_lower_byte(haystack.byte(i + j)) != ascii_lower_byte(needle.byte(j)) {
+                break false
+            }
+        } else {
+            true
+        }
+        if ok { return true }
+    }
+    false
+}
+
+pub fn draw_search_results(
+    s: Model,
+    key_prefix: str,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let sh = material.Theme.shapes()
+    let q = s.search_field.value
+    let pages = Page.all()
+    let matched: u64 = 0u64
+    let empty_st = v.style(ty.get(.BodyMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+
+    v.col("${key_prefix}_list", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
+        for p in pages {
+            if contains_ci(p.label(), q) || contains_ci(p.short_label(), q) {
+                matched += 1u64
+                let row_spec = material.surface.SurfaceSpec {
+                    color: .Some(c.on_surface.with_alpha(0.0))
+                    content_color: .Some(c.on_surface)
+                    state_layer_color: .Some(c.on_surface)
+                    shape: sh.medium
+                }
+                material.surface.interactive_surface(
+                    mut v,
+                    "${key_prefix}_${p.key()}",
+                    ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, pad: ui.Insets.xy(12.0, 0.0) },
+                    row_spec,
+                    s.press,
+                    wrap_interact,
+                    .PickSearchPage { page: p },
+                ) { mut v, move fg =>
+                    let t_st = v.style(ty.get(.BodyLarge).apply(ui.Style { color: .Some(fg) }))
+                    v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                        v.decorative()
+                        material.icon.draw(mut v, "ic", p.icon(), 20.0, c.on_surface_variant)
+                        v.text_box("lbl", p.label(), .Fill, .Hug, t_st)
+                        v.decorative()
+                    }
+                }
+                v.describe_label("Jump to ${p.label()}")
+            }
+        }
+        if matched == 0u64 {
+            v.text_box("no_match", "No matching pages.", .Fill, .Hug, empty_st)
+        }
+    }
+}
+
+pub fn draw_page_navigation(
+    s: Model,
+    wc: material.layout.WidthClass,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let is_compact = wc is .Compact
+    let is_narrow = wc is .Compact | .Medium
+
+    let card_spec = material.surface.SurfaceSpec {
+        tonal: .Level0
+        shape: sh.extra_large
+        border_w: 1.0
+        border: .Some(c.outline_variant)
+    }
+    let preview_spec = material.surface.SurfaceSpec {
+        tonal: .Level1
+        shape: sh.large
+        border_w: 1.0
+        border: .Some(c.outline_variant)
+        clip: true
+    }
+    let card_pad = s.density.adjust_pad(ui.Insets.all(18.0))
+    let card_title_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(c.on_surface) }))
+    let card_sub_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+    let lbl_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+
+    let hdr_sub = if is_compact {
+        "App Bars, Toolbars, Nav, Tabs & Search."
+    } else if is_narrow {
+        "Top App Bars, Toolbars, Nav Chrome, Tabs & Search."
+    } else {
+        "Material 3 Expressive Top App Bars, Docked & Floating Toolbars, Navigation Chrome, Tabs, and Search."
+    }
+    draw_section_heading(mut v, "nav_hdr", "Navigation & Chrome", hdr_sub)
+
+    // 1. Top App Bars (Small / CenterAligned / Medium / Large + Scrolled Elevation)
+    material.surface.surface(mut v, "appbar_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("abc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Top App Bars" } else { "Top App Bars (4 Variants & Scroll Lift)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_compact {
+                    "64/112/152 pt & Level 2 lift."
+                } else if is_narrow {
+                    "64/112/152 pt, FastEffects scroll & Level 2."
+                } else {
+                    "Small (64), Center (64), Medium (112), Large (152) with FastEffects scroll tint & Level 2 shadows."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            let ab_cols: u64 = if is_compact { 2u64 } else { 5u64 }
+            v.grid("ab_ctrls", ui.Box { w: .Fill, gap: 8.0 }, FR_TRACKS[0u64..ab_cols]) { mut v =>
+                material.press_toggle_button(
+                    mut v, "ab_small", "Small", s.demo_appbar_variant is .Small,
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetDemoAppBarVariant { variant: .Small },
+                )
+                material.press_toggle_button(
+                    mut v, "ab_center", "Center", s.demo_appbar_variant is .CenterAligned,
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetDemoAppBarVariant { variant: .CenterAligned },
+                )
+                material.press_toggle_button(
+                    mut v, "ab_med", "Medium", s.demo_appbar_variant is .Medium,
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetDemoAppBarVariant { variant: .Medium },
+                )
+                material.press_toggle_button(
+                    mut v, "ab_large", "Large", s.demo_appbar_variant is .Large,
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetDemoAppBarVariant { variant: .Large },
+                )
+                material.press_toggle_button(
+                    mut v, "ab_scroll", "Scrolled", s.demo_appbar_scrolled,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .ToggleDemoAppBarScrolled,
+                )
+            }
+
+            material.surface.surface(mut v, "ab_preview", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 } }, preview_spec) { mut v, move _pfg =>
+                material.app_bar.top_app_bar_slots(
+                    mut v, "demo_appbar",
+                    if is_compact { "M3E Bar" } else { "Material 3 Bar" },
+                    material.app_bar.TopAppBarStyle {
+                        variant: s.demo_appbar_variant
+                        scrolled: s.demo_appbar_scrolled
+                        density: s.density
+                        show_divider: !s.demo_appbar_scrolled
+                    },
+                    |mut v| {
+                        material.app_bar.press_navigation_icon_button(
+                            mut v, "ab_menu_btn", .Menu, "Open demo drawer",
+                            s.press, wrap_interact, .OpenDemoModalDrawer,
+                        )
+                    },
+                    |mut v| {
+                        material.app_bar.press_action_icon_button(
+                            mut v, "ab_search_btn", .Search, "Open search view",
+                            s.press, wrap_interact, .OpenFullScreenSearch,
+                        )
+                    },
+                    if is_compact { "" } else { "Expressive header" },
+                )
+            }
+        }
+    }
+
+    // 2. Docked & Floating Toolbars (+ Companion FAB)
+    material.surface.surface(mut v, "tb_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("tbc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Toolbars" } else { "Docked & Floating Toolbars" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "64 pt Docked + Floating capsule & FAB."
+                } else {
+                    "64 pt Docked Toolbar & Floating capsule (Standard/Vibrant, Horizontal/Vertical, 8 pt FAB gap)."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            let tb_items = demo_toolbar_items(s.demo_toolbar_toggles)
+            material.surface.surface(mut v, "docked_tb_wrap", ui.Box { w: .Fill, h: .Hug }, preview_spec) { mut v, move _pfg =>
+                material.toolbar.press_docked_toolbar(
+                    mut v, "demo_docked_tb", tb_items,
+                    material.toolbar.DockedToolbarStyle { top_divider: true },
+                    s.press, wrap_toolbar_interact,
+                )
+            }
+
+            let fl_cols: u64 = if is_compact { 2u64 } else { 3u64 }
+            v.grid("fl_ctrls", ui.Box { w: .Fill, gap: 8.0 }, FR_TRACKS[0u64..fl_cols]) { mut v =>
+                material.press_toggle_button(
+                    mut v, "tb_vibrant",
+                    if s.demo_toolbar_vibrant { "Vibrant" } else { "Standard" },
+                    s.demo_toolbar_vibrant,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .ToggleDemoToolbarVibrant,
+                )
+                material.press_toggle_button(
+                    mut v, "tb_vert",
+                    if s.demo_toolbar_vertical { "Vertical" } else { "Horizontal" },
+                    s.demo_toolbar_vertical,
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .ToggleDemoToolbarVertical,
+                )
+                material.press_toggle_button(
+                    mut v, "tb_exp",
+                    if s.demo_toolbar_expanded { "Expanded" } else { "Collapsed" },
+                    s.demo_toolbar_expanded,
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .ToggleDemoToolbarExpanded,
+                )
+            }
+
+            v.row("fl_stage", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets.xy(0.0, 12.0)
+                justify: .Center
+                align: .Center
+            }) { mut v =>
+                let fl_orient: material.toolbar.FloatingToolbarOrientation = if s.demo_toolbar_vertical { .Vertical } else { .Horizontal }
+                let fl_color: material.toolbar.FloatingToolbarColorStyle = if s.demo_toolbar_vibrant { .Vibrant } else { .Standard }
+                let fl_count: u64 = if is_compact && !s.demo_toolbar_vertical { 3u64 } else { 4u64 }
+                material.toolbar.press_floating_toolbar_with_fab(
+                    mut v, "demo_floating_tb", tb_items[0u64..fl_count],
+                    material.toolbar.FloatingToolbarStyle {
+                        color_style: fl_color
+                        orientation: fl_orient
+                        expanded: s.demo_toolbar_expanded
+                    },
+                    material.toolbar.FloatingToolbarFabSpec {
+                        icon: .Add
+                        label: "Create item"
+                    },
+                    s.press, wrap_toolbar_interact,
+                )
+            }
+            v.text_box("tb_note", "Toolbar taps: ${s.demo_toolbar_taps} · Last: ${s.demo_toolbar_last}", .Fill, .Hug, lbl_st)
+        }
+    }
+
+    // 3. Navigation Bar, Rail & Drawer (with unique shared_tags!)
+    material.surface.surface(mut v, "nav_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("nc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_compact { "Navigation Chrome" } else { "Navigation Bar, Rail & Drawer" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "Nav Bar, Rail & Standard/Modal Drawer."
+                } else {
+                    "Badged Navigation Bar, Collapsed/Expanded/Modal Rail, and Standard & Modal Navigation Drawer."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            let dests = demo_nav_destinations()
+            let active_dest = demo_nav_dest_id(s.demo_nav_index)
+            material.surface.surface(mut v, "demo_bar_wrap", ui.Box { w: .Fill, h: .Hug }, preview_spec) { mut v, move _pfg =>
+                material.navigation.press_navigation_bar(
+                    mut v, "demo_nav_bar", dests, active_dest,
+                    material.navigation.NavBarStyle {
+                        height: material.navigation.NAV_BAR_HEIGHT
+                        elevation: .Level0
+                        top_divider: true
+                        shared_tag: "demo_nav_bar"
+                    },
+                    s.press, wrap_interact,
+                    { i => .SelectDemoNav { index: i } },
+                )
+            }
+
+            let nv_cols: u64 = if is_compact { 1u64 } else { 3u64 }
+            v.grid("nv_ctrls", ui.Box { w: .Fill, gap: 8.0 }, FR_TRACKS[0u64..nv_cols]) { mut v =>
+                if !is_compact {
+                    material.press_toggle_button(
+                        mut v, "btn_rail_mode",
+                        if s.demo_rail_expanded { "Rail: Expanded" } else { "Rail: Collapsed" },
+                        s.demo_rail_expanded,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                        s.press, wrap_interact, .ToggleDemoRailExpanded,
+                    )
+                }
+                material.press_button(
+                    mut v, "btn_modal_rail", "Modal Rail",
+                    material.ButtonStyle { variant: .Outlined, size: .ExtraSmall, icon: .Some(.Menu), fill: true },
+                    s.press, wrap_interact, .OpenDemoModalRail,
+                )
+                material.press_button(
+                    mut v, "btn_modal_drawer", "Modal Drawer",
+                    material.ButtonStyle { variant: .Filled, size: .ExtraSmall, icon: .Some(.Layers), fill: true },
+                    s.press, wrap_interact, .OpenDemoModalDrawer,
+                )
+            }
+
+            // Inline Rail + Standard Drawer preview stage
+            let rail_w: f32 = if s.demo_rail_expanded && !is_compact { 220.0 } else { 80.0 }
+            let rail_mode: material.navigation.NavRailMode = if s.demo_rail_expanded && !is_compact { .Expanded } else { .Collapsed }
+            material.surface.surface(mut v, "demo_rail_stage", ui.Box { w: .Fill, h: .Fixed { pt: 268.0 } }, preview_spec) { mut v, move _pfg =>
+                v.row("rail_split", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    material.navigation.press_navigation_rail(
+                        mut v, "demo_nav_rail", dests, active_dest,
+                        material.navigation.NavRailStyle {
+                            mode: rail_mode
+                            width: rail_w
+                            narrow: !(rail_mode is .Expanded)
+                            end_divider: true
+                            top_space: 10.0
+                            shared_tag: "demo_nav_rail"
+                        },
+                        s.press, wrap_interact,
+                        { i => .SelectDemoNav { index: i } },
+                    )
+                    if !is_narrow {
+                        material.navigation.press_navigation_drawer(
+                            mut v, "demo_std_drawer",
+                            demo_drawer_items(),
+                            demo_drawer_dest_id(s.demo_drawer_index),
+                            material.navigation.NavDrawerStyle {
+                                variant: .Standard
+                                width: 256.0
+                                end_divider: true
+                                shared_tag: "demo_nav_drawer"
+                            },
+                            s.press, wrap_interact,
+                            { i => .SelectDemoDrawer { index: i } },
+                        )
+                    }
+                    v.col("rail_info", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0), gap: 6.0, justify: .Center }) { mut v =>
+                        v.text_box("ri_t", "Active: ${demo_nav_dest_label(s.demo_nav_index)}", .Fill, .Hug, card_title_st)
+                        v.text_box("ri_d", "Drawer: ${demo_drawer_dest_label(s.demo_drawer_index)}", .Fill, .Hug, card_sub_st)
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Tabs (Primary icon+label & Secondary full-width indicator)
+    material.surface.surface(mut v, "tabs_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("tc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", "Tabs (Primary & Secondary)", .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "Primary (3 pt) & Secondary (2 pt) tabs."
+                } else {
+                    "Primary Tabs (icon+label, 3 pt rounded indicator) & Secondary Tabs (2 pt full-width) with isolated shared tags."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            let primary_tabs: [material.tabs.TabItem; 3] = [
+                material.tabs.TabItem { label: "Explore", icon: .Some(.Sparkles) },
+                material.tabs.TabItem {
+                    label: "Saved"
+                    icon: .Some(.Star)
+                    badge: .Some(.Count(3u64))
+                },
+                material.tabs.TabItem {
+                    label: "Updates"
+                    icon: .Some(.Info)
+                    badge: .Some(.Dot)
+                },
+            ]
+            material.surface.surface(mut v, "prim_tabs_wrap", ui.Box { w: .Fill, h: .Hug }, preview_spec) { mut v, move _pfg =>
+                material.tabs.press_tab_row(
+                    mut v, "demo_tabs_primary", primary_tabs, s.demo_primary_tab,
+                    material.tabs.TabRowStyle { variant: .Primary, show_divider: true, corner_radius: 16.0 },
+                    s.press, wrap_primary_tab_interact,
+                    "demo_tabs_primary",
+                )
+            }
+
+            let secondary_tabs: [material.tabs.TabItem; 3] = [
+                material.tabs.TabItem { label: if is_compact { "Info" } else { "Overview" } },
+                material.tabs.TabItem { label: "Specs" },
+                material.tabs.TabItem { label: "Tokens" },
+            ]
+            material.surface.surface(mut v, "sec_tabs_wrap", ui.Box { w: .Fill, h: .Hug }, preview_spec) { mut v, move _pfg =>
+                material.tabs.press_tab_row(
+                    mut v, "demo_tabs_secondary", secondary_tabs, s.demo_secondary_tab,
+                    material.tabs.TabRowStyle { variant: .Secondary, show_divider: true, corner_radius: 16.0 },
+                    s.press, wrap_secondary_tab_interact,
+                    "demo_tabs_secondary",
+                )
+            }
+
+            let p_lbl = match s.demo_primary_tab {
+                0u64 => "Explore"
+                1u64 => "Saved"
+                _ => "Updates"
+            }
+            let s_lbl = match s.demo_secondary_tab {
+                0u64 => if is_compact { "Info" } else { "Overview" }
+                1u64 => "Specs"
+                _ => "Tokens"
+            }
+            v.text_box(
+                "tabs_note",
+                if is_compact { "Tabs: $p_lbl · $s_lbl" } else { "Primary: $p_lbl · Secondary: $s_lbl" },
+                .Fill, .Hug, lbl_st,
+            )
+        }
+    }
+
+    // 5. Search (Search Bar + Docked & Full-Screen Search View)
+    material.surface.surface(mut v, "search_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("sc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", "Search Bar & Search View", .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_compact {
+                    "SearchBar + Docked & Full view."
+                } else if is_narrow {
+                    "Live SearchBar + Docked & Full-Screen view."
+                } else {
+                    "56 pt pill SearchBar with live TextField filtering + Docked (28 pt) & Full-Screen SearchView."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            material.search.press_search_bar(
+                mut v, "demo_search_bar",
+                if is_compact { "Search pages" } else { "Search M3E components" },
+                s.search_field,
+                material.search.SearchBarStyle {
+                    elevation: .Level3
+                    leading_icon: .Some(.Search)
+                    leading_interactive: true
+                    show_clear: true
+                },
+                s.press, wrap_search_change, wrap_search_action,
+            )
+
+            let sr_cols: u64 = if is_compact { 1u64 } else { 2u64 }
+            v.grid("sr_ctrls", ui.Box { w: .Fill, gap: 8.0 }, FR_TRACKS[0u64..sr_cols]) { mut v =>
+                material.press_toggle_button(
+                    mut v, "btn_docked_search",
+                    if s.search_docked_open { "Hide Docked View" } else { "Docked Search View" },
+                    s.search_docked_open,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .Small, icon: .Some(.Search), fill: true },
+                    s.press, wrap_interact, .ToggleDockedSearch,
+                )
+                material.press_button(
+                    mut v, "btn_full_search", "Full-Screen Search",
+                    material.ButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Search), fill: true },
+                    s.press, wrap_interact, .OpenFullScreenSearch,
+                )
+            }
+
+            if s.search_docked_open {
+                material.search.press_search_view(
+                    mut v, "demo_docked_search", true,
+                    "Filter pages",
+                    s.search_field,
+                    material.search.SearchViewStyle {
+                        variant: .Docked
+                        elevation: .Level3
+                        show_clear: true
+                        min_height: 240.0
+                    },
+                    s.press, wrap_search_change, wrap_search_action,
+                    "Docked search",
+                ) { mut v, move _bfg =>
+                    draw_search_results(s, "docked", mut v)
+                }
+            }
+
+            v.text_box("sr_note", "Query: \"${s.search_field.value}\" · Last pick: ${s.search_last_pick}", .Fill, .Hug, lbl_st)
+        }
+    }
+}

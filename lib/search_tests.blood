@@ -1,0 +1,807 @@
+namespace material.search_tests
+
+enum Msg {
+    BarEvent(material.search.SearchEvent)
+    ViewEvent(material.search.SearchEvent)
+    PressFieldChange(ui.FieldChange)
+    PressBarAction(material.surface.PressAction<material.search.SearchAction>)
+    PressViewAction(material.surface.PressAction<material.search.SearchAction>)
+    PickResult(u64)
+    BgTap
+    TrailingTap
+}
+
+fn wrap_bar_event(move ev: material.search.SearchEvent) -> Msg {
+    .BarEvent(move ev)
+}
+
+fn wrap_view_event(move ev: material.search.SearchEvent) -> Msg {
+    .ViewEvent(move ev)
+}
+
+fn wrap_field_change(move ch: ui.FieldChange) -> Msg {
+    .PressFieldChange(move ch)
+}
+
+fn wrap_press_bar(move act: material.surface.PressAction<material.search.SearchAction>) -> Msg {
+    .PressBarAction(move act)
+}
+
+fn wrap_press_view(move act: material.surface.PressAction<material.search.SearchAction>) -> Msg {
+    .PressViewAction(move act)
+}
+
+@derive(Copy, Eq)
+enum Mode {
+    BarOnly
+    BarWithTrailing
+    BarFlat
+    PressBar
+    DockedView
+    FullScreenView
+    PressFullScreenView
+    ClosedViews
+}
+
+struct Harness {
+    mode: Mode = .BarOnly
+    dark: bool = true
+    rtl: bool = false
+    leading_interactive: bool = true
+    track_focus: bool = true
+    field: ui.TextField = ui.TextField {}
+    press: material.surface.Press = material.surface.Press {}
+    focused: bool = false
+    clears: u64 = 0u64
+    submits: u64 = 0u64
+    closes: u64 = 0u64
+    leading_clicks: u64 = 0u64
+    bg_taps: u64 = 0u64
+    picked: Option<u64> = .None
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, f32, f32, f32, f32) {
+    let n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if n == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if n == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            n += 1u64
+        }
+    }
+    (n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+priv fn has_pane_title_mark(decl: ui.engine.Decl, target_id: ui.Id, expected: str) -> bool {
+    let target_node: Option<u32> = .None
+    for i in 0u64..decl.len() {
+        if decl.id[i] == target_id {
+            target_node = .Some(i.to_u32())
+            break
+        }
+    }
+    let .Some(node_ix) = target_node else { return false }
+    for mk in decl.marks {
+        if mk.node == node_ix && mk.extra == ui.engine.MARK_PANE_TITLE {
+            let start = mk.value_at.to_u64()
+            let end = start + mk.value_len.to_u64()
+            if end <= decl.bytes.len() && mk.value_len.to_u64() == expected.len() {
+                let slice = decl.bytes.view_of()[start..end]
+                let eq = true
+                for k in 0u64..expected.len() {
+                    if slice[k] != expected.byte(k) {
+                        eq = false
+                        break
+                    }
+                }
+                if eq { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn count_text_nodes_matching(decl: ui.engine.Decl, expected: str) -> (u64, u64) {
+    let plain_text_count: u64 = 0u64
+    let field_count: u64 = 0u64
+    for i in 0u64..decl.len() {
+        let start = decl.text_at[i].to_u64()
+        let len = decl.text_len[i].to_u64()
+        if len == expected.len() && start + len <= decl.bytes.len() {
+            let slice = decl.bytes.view_of()[start..(start + len)]
+            let eq = true
+            for k in 0u64..expected.len() {
+                if slice[k] != expected.byte(k) {
+                    eq = false
+                    break
+                }
+            }
+            if eq {
+                if decl.kind[i] is ui.engine.Kind.Text {
+                    plain_text_count += 1u64
+                } else if decl.kind[i] is ui.engine.Kind.Button {
+                    field_count += 1u64
+                }
+            }
+        }
+    }
+    (plain_text_count, field_count)
+}
+
+priv fn draw_results_body(mut v: ui.View<Msg>, move fg: ui.Color) needs { material.Theme } {
+    let ty = material.Theme.typography()
+    let labels: [str; 3] = ["Buttons", "Dialogs", "Tabs & Search"]
+    for i in 0u64..3u64 {
+        let st = v.style(ty.get(.BodyLarge).apply(ui.Style {
+            bg: .Some(fg.with_alpha(0.0))
+            hover_bg: .Some(fg.with_alpha(material.surface.HOVER_ALPHA))
+            color: .Some(fg)
+            pad: ui.Insets.xy(16.0, 0.0)
+            transition: .Inherit
+        }))
+        v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, style: st }) { mut v =>
+            v.text("lbl", labels[i], st)
+            v.decorative()
+        }
+        v.on_click(.PickResult(i))
+        v.describe_label(labels[i])
+    }
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        direction: dir
+        transition: .Inherit
+    })
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.col("content", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 16.0 }) { mut v =>
+            match s.mode {
+                .BarOnly => {
+                    material.search.search_bar(
+                        mut v, "bar", "Search components", s.field,
+                        material.search.SearchBarStyle {
+                            leading_interactive: s.leading_interactive
+                            track_focus: s.track_focus
+                        },
+                        wrap_bar_event,
+                    )
+                }
+                .BarWithTrailing => {
+                    material.search.search_bar_with(
+                        mut v, "bar", "Search components", s.field,
+                        material.search.SearchBarStyle {
+                            leading_interactive: s.leading_interactive
+                            track_focus: s.track_focus
+                        },
+                        wrap_bar_event,
+                    ) { mut v, move trailing_fg =>
+                        let clear_fg = trailing_fg.with_alpha(0.0)
+                        let st = v.style(ui.Style {
+                            bg: .Some(clear_fg)
+                            hover_bg: .Some(trailing_fg.with_alpha(material.surface.HOVER_ALPHA))
+                            radius: 20.0
+                            corners: .Rounded
+                            transition: .Inherit
+                        })
+                        v.row("avatar_btn", ui.Box {
+                            w: .Fixed { pt: 48.0 }
+                            h: .Fixed { pt: 48.0 }
+                            align: .Center
+                            justify: .Center
+                            style: st
+                        }) { mut v =>
+                            material.icon.draw(mut v, "ic", .Tune, 24.0, trailing_fg)
+                        }
+                        v.on_click(.TrailingTap)
+                        v.describe_label("Filter")
+                    }
+                }
+                .BarFlat => {
+                    material.search.search_bar(
+                        mut v, "bar", "Search flat", s.field,
+                        material.search.SearchBarStyle { elevation: .Level0 },
+                        wrap_bar_event,
+                    )
+                }
+                .PressBar => {
+                    material.search.press_search_bar(
+                        mut v, "bar", "Search components", s.field,
+                        material.search.SearchBarStyle {
+                            leading_interactive: s.leading_interactive
+                            track_focus: s.track_focus
+                        },
+                        s.press, wrap_field_change, wrap_press_bar,
+                    )
+                }
+                .DockedView => {
+                    material.search.search_view(
+                        mut v, "sview", true, "Search components", s.field,
+                        material.search.SearchViewStyle {
+                            variant: .Docked
+                            track_focus: s.track_focus
+                        },
+                        wrap_view_event,
+                        "Docked Search",
+                    ) { mut v, move fg =>
+                        draw_results_body(mut v, move fg)
+                    }
+                }
+                .FullScreenView | .PressFullScreenView => {
+                    material.button(
+                        mut v, "bg_btn", "Background",
+                        material.ButtonStyle { variant: .Filled, size: .Small },
+                        .BgTap,
+                    )
+                }
+                .ClosedViews => {
+                    material.search.search_view(
+                        mut v, "sview_closed", false, "Hidden", s.field,
+                        material.search.SearchViewStyle { variant: .FullScreen },
+                        wrap_view_event,
+                        "Hidden",
+                    ) { mut _v, move _fg => }
+                    material.search.press_search_view(
+                        mut v, "psview_closed", false, "Hidden", s.field,
+                        material.search.SearchViewStyle { variant: .Docked },
+                        s.press, wrap_field_change, wrap_press_view,
+                        "Hidden",
+                    ) { mut _v, move _fg => }
+                }
+            }
+        }
+
+        if s.mode is .FullScreenView {
+            material.search.search_view(
+                mut v, "sview", true, "Search catalog", s.field,
+                material.search.SearchViewStyle {
+                    variant: .FullScreen
+                    track_focus: s.track_focus
+                },
+                wrap_view_event,
+                "Search Catalog",
+            ) { mut v, move fg =>
+                draw_results_body(mut v, move fg)
+            }
+        } else if s.mode is .PressFullScreenView {
+            material.search.press_search_view(
+                mut v, "sview", true, "Search catalog", s.field,
+                material.search.SearchViewStyle {
+                    variant: .FullScreen
+                    track_focus: s.track_focus
+                },
+                s.press, wrap_field_change, wrap_press_view,
+                "Search Catalog",
+            ) { mut v, move fg =>
+                draw_results_body(mut v, move fg)
+            }
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_msg(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .BarEvent(.Change(ch)) | .ViewEvent(.Change(ch)) | .PressFieldChange(ch) => {
+            let _ = s.field.apply_change(ch)
+        }
+        .BarEvent(.Action(a)) | .ViewEvent(.Action(a)) => apply_search_action(mut s, a)
+        .PressBarAction(act) | .PressViewAction(act) => {
+            if s.press.route(move act) is .Some(a) {
+                apply_search_action(mut s, a)
+            }
+        }
+        .PickResult(i) => s.picked = .Some(i)
+        .BgTap => s.bg_taps += 1u64
+        .TrailingTap => ()
+    }
+    move cmds
+}
+
+priv fn apply_search_action(mut s: Harness, a: material.search.SearchAction) {
+    match a {
+        .LeadingClick => s.leading_clicks += 1u64
+        .Clear => {
+            s.clears += 1u64
+            s.field.set("")
+        }
+        .Close => s.closes += 1u64
+        .Submit => s.submits += 1u64
+        .FocusChanged(f) => s.focused = f
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_zero_alloc_search_tokens() {
+    let dark = material.color.ColorScheme.baseline_dark()
+    let light = material.color.ColorScheme.baseline_light()
+    let sh = material.shape.Shapes.baseline()
+
+    let b_dark = material.search.resolve_search_bar_tokens(dark, sh, material.search.SearchBarStyle {})
+    assert b_dark.container == dark.surface_container_high
+    assert b_dark.input_text == dark.on_surface
+    assert b_dark.supporting_text == dark.on_surface_variant
+    assert b_dark.leading_icon == dark.on_surface
+    assert b_dark.trailing_icon == dark.on_surface_variant
+    assert b_dark.focus_indicator == dark.secondary
+    assert b_dark.elevation == .Level3
+    assert b_dark.shadows == material.surface.Shadow.pair_for_level(.Level3, true)
+    assert b_dark.shape == sh.get(.Full)
+
+    let b_flat = material.search.resolve_search_bar_tokens(light, sh, material.search.SearchBarStyle { elevation: .Level0 })
+    assert b_flat.shadows == material.surface.ShadowPair.none()
+
+    let v_dock = material.search.resolve_search_view_tokens(light, sh, material.search.SearchViewStyle { variant: .Docked })
+    assert v_dock.container == light.surface_container_high
+    assert v_dock.divider == light.outline
+    assert v_dock.header_height == 56.0
+    assert v_dock.shape == sh.get(.ExtraLarge)
+    assert v_dock.shadows == material.surface.Shadow.pair_for_level(.Level3, false)
+
+    let v_full = material.search.resolve_search_view_tokens(dark, sh, material.search.SearchViewStyle { variant: .FullScreen })
+    assert v_full.header_height == 72.0
+    assert v_full.shape == sh.get(.None)
+    assert v_full.divider == dark.outline
+
+    let hb_tall = material.search.resolve_docked_height_bounds(700.0)
+    assert hb_tall.min_h == 240.0 && hb_tall.max_h == 668.0
+    let hb_short = material.search.resolve_docked_height_bounds(220.0)
+    assert hb_short.min_h == 188.0 && hb_short.max_h == 188.0
+}
+
+test "pure search token and geometry resolvers match Compose 1.5.0-alpha15 with zero allocations" {
+    check_zero_alloc_search_tokens()
+}
+
+test "SearchBar matches 56 pt CornerFull Level3 two-layer shadows, zero duplicate placeholder, and strict lint_layout in Dark and Light" {
+    for dark in [true, false] {
+        let s = Harness { mode: .BarOnly, dark }
+        let w = ui.Scene.open<Msg>(512, 840.0, 400.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 840.0, 400.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let contrast_findings: Vec<ui.LayoutFinding> = []
+        ui.lint_contrast(w, ui.ContrastConfig { theme: if dark { .Dark } else { .Light } }, mut contrast_findings)
+        assert contrast_findings.len() == 0u64
+
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let bar_id = ui.key("root").child("content").child("bar")
+        let face_id = bar_id.child("face")
+        let input_id = material.search.search_bar_input_id(bar_id)
+
+        let .Some(bar_r) = rect_of(w.slab.shown, bar_id) else { assert false; return }
+        assert std.f32.abs(bar_r.h - 56.0) < 0.1
+        assert bar_r.w <= 720.0 + 0.1
+
+        // ZERO duplicate Blood v.text placeholder over v.text_field!
+        let (plain_text_n, field_n) = count_text_nodes_matching(w.slab.v.decl, "Search components")
+        assert plain_text_n == 0u64
+        assert field_n == 1u64
+
+        // Empty query uses supporting_text (on_surface_variant); Style.transition == .Inherit.
+        let .Some(inp_ix) = w.slab.shown.find(input_id) else { assert false; return }
+        assert w.slab.shown.style[inp_ix].color == .Some(sc.on_surface_variant)
+        assert w.slab.shown.style[inp_ix].transition is .Inherit
+
+        // Two-layer Level3 Key + Ambient shadows encoded into GPU quads.
+        let fb = ui.engine.FrameBuffers.empty()
+        fb.ensure_for(w.slab.v.decl, w.slab.shown)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+        let (n_sh, amb_blur, amb_alpha, key_blur, key_alpha) = count_shadow_quads(fb.quads.view_of())
+        let p3 = material.surface.Shadow.pair_for_level(.Level3, dark)
+        assert n_sh == 2u64
+        assert std.f32.abs(amb_blur - p3.ambient.blur) < 0.1
+        assert std.f32.abs(amb_alpha - p3.ambient.alpha) < 0.02
+        assert std.f32.abs(key_blur - p3.key.blur) < 0.1
+        assert std.f32.abs(key_alpha - p3.key.alpha) < 0.02
+
+        let .Some(face_ix) = w.slab.shown.find(face_id) else { assert false; return }
+        assert w.slab.shown.style[face_ix].bg == .Some(sc.surface_container_high)
+        assert w.slab.shown.style[face_ix].corners is .Capsule
+    }
+
+    // Configurable elevation: Level0 emits 0 shadow quads.
+    let sf = Harness { mode: .BarFlat, dark: true }
+    let wf = ui.Scene.open<Msg>(512, 840.0, 400.0)
+    wf.prefer(.Instant)
+    let shf = ui.Window.headless(.Dark)
+    let _ = wf.step_with(sf, mut shf, ui.OutlineText {}, draw_harness)
+    let fbf = ui.engine.FrameBuffers.empty()
+    fbf.ensure_for(wf.slab.v.decl, wf.slab.shown)
+    ui.engine.encode_gpu(wf.slab.v.decl, wf.slab.shown, .Dark, mut fbf)
+    let (n_flat, _, _, _, _) = count_shadow_quads(fbf.quads.view_of())
+    assert n_flat == 0u64
+}
+
+test "SearchBar live TextField typing, clear button, Enter submit, leading click, and focus tracking" {
+    let s = Harness { mode: .BarOnly, dark: true }
+    let w = ui.Scene.open<Msg>(512, 840.0, 400.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let bar_id = ui.key("root").child("content").child("bar")
+    let input_id = material.search.search_bar_input_id(bar_id)
+    let clear_id = bar_id.child("face").child("row").child("clear")
+    let lead_id = bar_id.child("face").child("row").child("leading")
+
+    // Initially empty -> clear button hidden.
+    assert w.slab.shown.find(clear_id) is .None
+
+    // Click leading 48x48 Search button -> LeadingClick.
+    let .Some(lead_r) = rect_of(w.slab.shown, lead_id) else { assert false; return }
+    assert std.f32.abs(lead_r.w - 48.0) < 0.1 && std.f32.abs(lead_r.h - 48.0) < 0.1
+    let lcx = lead_r.x + lead_r.w * 0.5
+    let lcy = lead_r.y + lead_r.h * 0.5
+    w.input_with(mut s, .Down { x: lcx, y: lcy }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: lcx, y: lcy }, draw_harness, apply_msg)
+    assert s.leading_clicks == 1u64
+
+    // Focus input field -> focuses & emits FocusChanged(true).
+    w.input_with(mut s, .Focus { id: input_id }, draw_harness, apply_msg)
+    assert w.eph.focus == input_id
+    assert s.focused
+
+    // Type "tabs" live into View.text_field!
+    w.input_with(mut s, .Commit { text: "tabs" }, draw_harness, apply_msg)
+    assert s.field.value == "tabs"
+
+    // Re-step -> ink switches to on_surface and trailing 48x48 Close clear button appears!
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let sc = material.color.ColorScheme.baseline_dark()
+    let .Some(inp_ix) = w.slab.shown.find(input_id) else { assert false; return }
+    assert w.slab.shown.style[inp_ix].color == .Some(sc.on_surface)
+    let .Some(clr_r) = rect_of(w.slab.shown, clear_id) else { assert false; return }
+    assert std.f32.abs(clr_r.w - 48.0) < 0.1 && std.f32.abs(clr_r.h - 48.0) < 0.1
+
+    // Press Enter while focused -> Submit.
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_harness, apply_msg)
+    assert s.submits == 1u64
+
+    // Move focus to leading button -> emits FocusChanged(false).
+    w.input_with(mut s, .Focus { id: lead_id }, draw_harness, apply_msg)
+    assert !s.focused
+
+    // Click trailing Close button -> Clear resets query to "" and hides clear button.
+    let ccx = clr_r.x + clr_r.w * 0.5
+    let ccy = clr_r.y + clr_r.h * 0.5
+    w.input_with(mut s, .Down { x: ccx, y: ccy }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: ccx, y: ccy }, draw_harness, apply_msg)
+    assert s.clears == 1u64 && s.field.value == ""
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(clear_id) is .None
+}
+
+test "Docked SearchView matches CornerExtraLarge 28 pt, 56 pt header, 240 pt viewport-clamped height, 1 pt outline divider, and Level3 shadows" {
+    let s = Harness { mode: .DockedView, dark: false }
+    let w = ui.Scene.open<Msg>(512, 840.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 840.0, 600.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    let sc = material.color.ColorScheme.baseline_light()
+    let sv_id = ui.key("root").child("content").child("sview")
+    let face_id = sv_id.child("face")
+    let hdr_id = face_id.child("header")
+    let div_id = face_id.child("header_divider").child("line")
+
+    let .Some(sv_r) = rect_of(w.slab.shown, sv_id) else { assert false; return }
+    let .Some(hdr_r) = rect_of(w.slab.shown, hdr_id) else { assert false; return }
+    assert sv_r.h >= 240.0 - 0.1
+    assert std.f32.abs(hdr_r.h - 56.0) < 0.1
+
+    let .Some(face_ix) = w.slab.shown.find(face_id) else { assert false; return }
+    assert w.slab.shown.style[face_ix].radius == 28.0
+    assert w.slab.shown.style[face_ix].bg == .Some(sc.surface_container_high)
+
+    let .Some(div_ix) = w.slab.shown.find(div_id) else { assert false; return }
+    assert w.slab.shown.style[div_ix].bg == .Some(sc.outline)
+
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, .Light, mut fb)
+    let (n_sh, _, _, _, _) = count_shadow_quads(fb.quads.view_of())
+    assert n_sh == 2u64
+
+    // Short viewport clamp: 680x220 clamps docked SearchView cleanly with 0 lint findings.
+    let ws = ui.Scene.open<Msg>(512, 680.0, 220.0)
+    ws.prefer(.Instant)
+    let shs = ui.Window.headless(.Light)
+    let _ = ws.step_with(s, mut shs, ui.OutlineText {}, draw_harness)
+    let .Some(sv_short) = rect_of(ws.slab.shown, sv_id) else { assert false; return }
+    assert sv_short.h <= 188.5
+    let short_findings = ui.lint_layout(ws, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 680.0, 220.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert short_findings.len() == 0u64
+}
+
+test "FullScreen SearchView matches CornerNone, 72 pt header, overlay+blocks_input, Role.Dialog, pane title, ArrowBack, and Escape dismissal" {
+    let s = Harness { mode: .FullScreenView, dark: true }
+    let w = ui.Scene.open<Msg>(512, 840.0, 700.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 840.0, 700.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    let sc = material.color.ColorScheme.baseline_dark()
+    let sv_id = ui.key("root").child("sview")
+    let face_id = sv_id.child("face")
+    let hdr_id = face_id.child("header")
+    let back_id = hdr_id.child("back")
+    let input_id = material.search.search_view_input_id(sv_id)
+    let div_id = face_id.child("header_divider").child("line")
+
+    let .Some(sv_ix) = w.slab.shown.find(sv_id) else { assert false; return }
+    let .Some(face_ix) = w.slab.shown.find(face_id) else { assert false; return }
+    assert w.slab.shown.style[sv_ix].overlay && w.slab.shown.style[sv_ix].blocks_input
+    assert w.slab.shown.style[face_ix].overlay && w.slab.shown.style[face_ix].blocks_input
+    assert w.slab.shown.style[face_ix].corners is .Sharp
+    assert w.slab.shown.style[face_ix].bg == .Some(sc.surface_container_high)
+
+    let .Some(hdr_r) = rect_of(w.slab.shown, hdr_id) else { assert false; return }
+    assert std.f32.abs(hdr_r.h - 72.0) < 0.1
+
+    let .Some(div_ix) = w.slab.shown.find(div_id) else { assert false; return }
+    assert w.slab.shown.style[div_ix].bg == .Some(sc.outline)
+
+    assert has_pane_title_mark(w.slab.v.decl, face_id, "Search Catalog")
+
+    // Zero duplicate placeholder in SearchView too!
+    let (plain_n, field_n) = count_text_nodes_matching(w.slab.v.decl, "Search catalog")
+    assert plain_n == 0u64 && field_n == 1u64
+
+    // FullScreen overlay blocks clicks on underlying bg_btn.
+    let bg_id = ui.key("root").child("content").child("bg_btn")
+    if rect_of(w.slab.shown, bg_id) is .Some(bg_r) {
+        let bx = bg_r.x + bg_r.w * 0.5
+        let by = bg_r.y + bg_r.h * 0.5
+        w.input_with(mut s, .Down { x: bx, y: by }, draw_harness, apply_msg)
+        w.input_with(mut s, .Up { x: bx, y: by }, draw_harness, apply_msg)
+        assert s.bg_taps == 0u64
+    }
+
+    // Escape dismisses when the text_field itself is focused!
+    w.input_with(mut s, .Focus { id: input_id }, draw_harness, apply_msg)
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_harness, apply_msg)
+    assert s.closes == 1u64
+
+    // Leading 48x48 ArrowBack button also emits Close.
+    let .Some(back_r) = rect_of(w.slab.shown, back_id) else { assert false; return }
+    assert std.f32.abs(back_r.w - 48.0) < 0.1 && std.f32.abs(back_r.h - 48.0) < 0.1
+    let bcx = back_r.x + back_r.w * 0.5
+    let bcy = back_r.y + back_r.h * 0.5
+    w.input_with(mut s, .Down { x: bcx, y: bcy }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: bcx, y: bcy }, draw_harness, apply_msg)
+    assert s.closes == 2u64
+
+    // Closed SearchViews emit zero nodes.
+    let sc_closed = Harness { mode: .ClosedViews, dark: true }
+    let wc = ui.Scene.open<Msg>(256, 840.0, 700.0)
+    wc.prefer(.Instant)
+    let shc = ui.Window.headless(.Dark)
+    let _ = wc.step_with(sc_closed, mut shc, ui.OutlineText {}, draw_harness)
+    assert wc.slab.shown.find(ui.key("root").child("content").child("sview_closed")) is .None
+    assert wc.slab.shown.find(ui.key("root").child("content").child("psview_closed")) is .None
+}
+
+test "SearchBar and SearchView mirror cleanly under RTL and fit narrow 320 px viewports with zero lint findings" {
+    let s = Harness { mode: .BarWithTrailing, dark: false, rtl: true }
+    s.field.set("chip")
+    let w = ui.Scene.open<Msg>(512, 320.0, 480.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 320.0, 480.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    let bar_id = ui.key("root").child("content").child("bar")
+    let row_id = bar_id.child("face").child("row")
+    let .Some(lead_r) = rect_of(w.slab.shown, row_id.child("leading")) else { assert false; return }
+    let .Some(inp_r) = rect_of(w.slab.shown, row_id.child("input")) else { assert false; return }
+    let .Some(clr_r) = rect_of(w.slab.shown, row_id.child("clear")) else { assert false; return }
+    // Under RTL: leading icon on physical right, input in middle, clear button on physical left.
+    assert lead_r.x > inp_r.x && inp_r.x > clr_r.x
+
+    // Asymmetric RTL padding check (empty query: leading_space = 4.0 pt on physical right, trailing_space = 16.0 pt on physical left).
+    let s_asym = Harness { mode: .BarOnly, dark: false, rtl: true }
+    let wa = ui.Scene.open<Msg>(512, 320.0, 480.0)
+    wa.prefer(.Instant)
+    let sha = ui.Window.headless(.Light)
+    let _ = wa.step_with(s_asym, mut sha, ui.OutlineText {}, draw_harness)
+    let .Some(bar_ra) = rect_of(wa.slab.shown, bar_id) else { assert false; return }
+    let .Some(lead_ra) = rect_of(wa.slab.shown, row_id.child("leading")) else { assert false; return }
+    let .Some(inp_ra) = rect_of(wa.slab.shown, row_id.child("input")) else { assert false; return }
+    assert std.f32.abs((bar_ra.x + bar_ra.w) - (lead_ra.x + lead_ra.w) - 4.0) < 0.5
+    assert std.f32.abs((inp_ra.x - bar_ra.x) - 16.0) < 0.5
+}
+
+test "press_search_bar and press_search_view emit PressAction ripples and handle live editing and Escape" {
+    let s = Harness { mode: .PressBar, dark: true }
+    s.field.set("fab")
+    let w = ui.Scene.open<Msg>(512, 840.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let clear_id = ui.key("root").child("content").child("bar").child("face").child("row").child("clear")
+    let .Some(clr_r) = rect_of(w.slab.shown, clear_id) else { assert false; return }
+    let ccx = clr_r.x + clr_r.w * 0.5
+    let ccy = clr_r.y + clr_r.h * 0.5
+    w.input_with(mut s, .Down { x: ccx, y: ccy }, draw_harness, apply_msg)
+    assert s.press.is_pressed(clear_id)
+    w.input_with(mut s, .Up { x: ccx, y: ccy }, draw_harness, apply_msg)
+    assert !s.press.is_pressed(clear_id)
+    assert s.clears == 1u64 && s.field.value == ""
+
+    // PressFullScreenView Escape & ArrowBack press ripple.
+    s.mode = .PressFullScreenView
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let back_id = ui.key("root").child("sview").child("face").child("header").child("back")
+    let .Some(back_r) = rect_of(w.slab.shown, back_id) else { assert false; return }
+    let bcx = back_r.x + back_r.w * 0.5
+    let bcy = back_r.y + back_r.h * 0.5
+    w.input_with(mut s, .Down { x: bcx, y: bcy }, draw_harness, apply_msg)
+    assert s.press.is_pressed(back_id)
+    w.input_with(mut s, .Up { x: bcx, y: bcy }, draw_harness, apply_msg)
+    assert !s.press.is_pressed(back_id)
+    assert s.closes == 1u64
+}
+
+priv fn assert_focus_ring_unclipped(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.Window,
+    dark: bool,
+    vw: f32,
+    vh: f32,
+    id: ui.Id,
+) {
+    w.eph.focus = id
+    w.eph.pointer_focus = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.focus_anchor != ui.NO_NODE
+
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+
+    let quads = fb.quads.view_of()
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+test "SearchBar and SearchView header controls emit unclipped focus rings in Dark and Light" {
+    for dark in [true, false] {
+        let s = Harness { mode: .BarOnly, dark }
+        s.field.set("query")
+        let w = ui.Scene.open<Msg>(512, 840.0, 600.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let bar_id = ui.key("root").child("content").child("bar")
+        let row_id = bar_id.child("face").child("row")
+        assert_focus_ring_unclipped(mut w, s, mut sh, dark, 840.0, 600.0, row_id.child("leading"))
+        assert_focus_ring_unclipped(mut w, s, mut sh, dark, 840.0, 600.0, row_id.child("input"))
+        assert_focus_ring_unclipped(mut w, s, mut sh, dark, 840.0, 600.0, row_id.child("clear"))
+
+        s.mode = .FullScreenView
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let hdr_id = ui.key("root").child("sview").child("face").child("header")
+        assert_focus_ring_unclipped(mut w, s, mut sh, dark, 840.0, 600.0, hdr_id.child("back"))
+        assert_focus_ring_unclipped(mut w, s, mut sh, dark, 840.0, 600.0, hdr_id.child("input"))
+        assert_focus_ring_unclipped(mut w, s, mut sh, dark, 840.0, 600.0, hdr_id.child("clear"))
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn assert_search_warm_zero_alloc(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.Window,
+) {
+    let before = std.perf.heap_allocs()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert std.perf.heap_allocs() == before
+    assert w.slab.shown.id.len() > 0u64
+}
+
+test "warm-frame draw of SearchBar, Docked SearchView, and FullScreen SearchView allocates zero heap memory" {
+    for mode in [Mode.BarOnly, Mode.PressBar, Mode.DockedView, Mode.FullScreenView, Mode.PressFullScreenView] {
+        let s = Harness { mode, dark: true }
+        let w = ui.Scene.open<Msg>(512, 840.0, 700.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        assert_search_warm_zero_alloc(mut w, s, mut sh)
+    }
+}

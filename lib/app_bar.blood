@@ -1,0 +1,947 @@
+/// Material 3 Expressive Top App Bars (`Small`, `CenterAligned`, `Medium`, `Large`)
+/// matching `androidx.compose.material3:material3:1.5.0-alpha15` (`AppBarTokens.kt`,
+/// `AppBarSmallTokens.kt`, `AppBarMediumTokens.kt`, `AppBarLargeTokens.kt`, `AppBar.kt`).
+///
+/// Built directly on `material.Theme`, `material.surface`, `material.typography`,
+/// `material.motion`, `material.layout`, and `material.icon` with smooth `FastEffects`
+/// scroll-elevation interpolation (`surface` -> `surface_container` via `ui.Color.mix_srgb`
+/// and scaled `Level2` two-layer Key + Ambient shadows with zero shadow quads at rest),
+/// optional `1.0` pt `outline_variant` hairline divider, `v.describe_heading()` title
+/// semantics, genuine horizontal centering for `CenterAligned` even under asymmetric leading
+/// and trailing slots, density & RTL (`v.rtl()`) support, `Style.transition: .Inherit`, and
+/// zero warm-frame heap allocations.
+namespace material.app_bar
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Compose 1.5.0-alpha15 App Bar Tokens
+// ---------------------------------------------------------------------------
+
+/// `AppBarSmallTokens.ContainerHeight = 64.0.dp`.
+pub const SMALL_HEIGHT: f32 = 64.0
+/// `AppBarSmallTokens.ContainerHeight = 64.0.dp` (CenterAligned shares Small height).
+pub const CENTER_ALIGNED_HEIGHT: f32 = 64.0
+/// `AppBarMediumTokens.ContainerHeight = 112.0.dp`.
+pub const MEDIUM_HEIGHT: f32 = 112.0
+/// `AppBarLargeTokens.ContainerHeight = 152.0.dp`.
+pub const LARGE_HEIGHT: f32 = 152.0
+
+/// `AppBar.kt: MediumTitleBottomPadding = 24.dp` (title-only `Medium` bar).
+pub const MEDIUM_TITLE_BOTTOM_PAD: f32 = 24.0
+/// Compact bottom padding (`8.0` pt) used for a `Medium` (`112` pt / density-adjusted `104` pt)
+/// bar when an optional `LabelMedium` subtitle is present without expanding container height
+/// to Compose's flexible `136` pt subtitle height, preventing headline/subtitle clipping against
+/// the top action row across all densities.
+pub const MEDIUM_SUBTITLE_BOTTOM_PAD: f32 = 8.0
+/// `AppBar.kt: LargeTitleBottomPadding = 28.dp`.
+pub const LARGE_TITLE_BOTTOM_PAD: f32 = 28.0
+
+/// `AppBarTokens.LeadingSpace = 4.0.dp` (`TopAppBarHorizontalPadding`).
+pub const LEADING_SPACE: f32 = 4.0
+/// `AppBarTokens.TrailingSpace = 4.0.dp` (`TopAppBarHorizontalPadding`).
+pub const TRAILING_SPACE: f32 = 4.0
+/// Total horizontal title inset from the bar edge when no leading control is present (`16.0` pt).
+pub const TITLE_INSET: f32 = 16.0
+/// `AppBar.kt: TopAppBarTitleInset = 16.dp - TopAppBarHorizontalPadding = 12.0` pt past the `4.0` pt edge pad.
+pub const TITLE_INSET_INNER: f32 = 12.0
+/// Horizontal gap between a leading control (`48.0` pt slot) and the title (`4.0` pt).
+pub const TITLE_LEADING_GAP: f32 = 4.0
+/// `AppBarTokens.IconButtonSpace = 0.0.dp`.
+pub const ICON_BUTTON_SPACE: f32 = 0.0
+
+/// `AppBarTokens.IconSize = 24.0.dp`.
+pub const ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+/// `AppBarTokens.AvatarSize = 32.0.dp`.
+pub const AVATAR_SIZE: f32 = 32.0
+/// Optional bottom hairline divider thickness (`1.0` pt).
+pub const DIVIDER_THICKNESS: f32 = material.DIVIDER_THICKNESS
+/// Minimum density-adjusted bar height (`48.0` pt so `48 × 48` touch targets never clip).
+pub const MIN_HEIGHT: f32 = material.MIN_TOUCH_TARGET
+
+priv const SCROLL_SHADOW_EPS: f32 = 0.001
+priv const SCROLL_FULL_EPS: f32 = 0.999
+priv const ICON_BTN_VIS_SIZE: f32 = 40.0
+priv const ICON_BTN_RADIUS: f32 = 20.0
+priv const ICON_BTN_PRESSED_RADIUS: f32 = 8.0
+
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Public Types & Pure Zero-Allocation Token Resolution
+// ---------------------------------------------------------------------------
+
+/// Material 3 Expressive Top App Bar layout variant.
+@derive(Copy, Eq, Hash, Show)
+pub enum TopAppBarVariant {
+    /// Single-row `64.0` pt bar with start-aligned `TitleLarge` heading.
+    Small
+    /// Single-row `64.0` pt bar with horizontally centered `TitleLarge` heading.
+    CenterAligned
+    /// Two-row `112.0` pt bar with `HeadlineSmall` heading and `24.0` pt bottom title padding.
+    Medium
+    /// Two-row `152.0` pt bar with `HeadlineMedium` heading and `28.0` pt bottom title padding.
+    Large
+}
+
+/// Resting container height in logical points at default density (`64 / 64 / 112 / 152` pt).
+@budget(max_heap_allocs: 0)
+pub fn TopAppBarVariant.height(variant: TopAppBarVariant) -> f32 {
+    match variant {
+        .Small => SMALL_HEIGHT
+        .CenterAligned => CENTER_ALIGNED_HEIGHT
+        .Medium => MEDIUM_HEIGHT
+        .Large => LARGE_HEIGHT
+    }
+}
+
+/// Canonical typography role for `variant`'s primary heading.
+@budget(max_heap_allocs: 0)
+pub fn TopAppBarVariant.title_role(variant: TopAppBarVariant) -> material.typography.TypeRole {
+    match variant {
+        .Small | .CenterAligned => .TitleLarge
+        .Medium => .HeadlineSmall
+        .Large => .HeadlineMedium
+    }
+}
+
+/// Canonical bottom padding below the expanded title row when no subtitle is shown
+/// (`0 / 0 / 24 / 28` pt). See `bottom_pad_for` for the `Medium` subtitle compaction (`8` pt).
+@budget(max_heap_allocs: 0)
+pub fn TopAppBarVariant.title_bottom_pad(variant: TopAppBarVariant) -> f32 {
+    match variant {
+        .Small | .CenterAligned => 0.0
+        .Medium => MEDIUM_TITLE_BOTTOM_PAD
+        .Large => LARGE_TITLE_BOTTOM_PAD
+    }
+}
+
+/// Effective bottom padding below the expanded title block (`0 / 0 / 24 / 28` pt title-only;
+/// compacts `Medium` to `MEDIUM_SUBTITLE_BOTTOM_PAD = 8.0` pt when `has_subtitle` is `true`
+/// so `HeadlineSmall` + `LabelMedium` fit inside the fixed `112` pt / compact `104` pt height
+/// without clipping; `Large` keeps full `28.0` pt with or without a subtitle).
+@budget(max_heap_allocs: 0)
+pub fn TopAppBarVariant.bottom_pad_for(variant: TopAppBarVariant, has_subtitle: bool) -> f32 {
+    match variant {
+        .Small | .CenterAligned => 0.0
+        .Medium => if has_subtitle { MEDIUM_SUBTITLE_BOTTOM_PAD } else { MEDIUM_TITLE_BOTTOM_PAD }
+        .Large => LARGE_TITLE_BOTTOM_PAD
+    }
+}
+
+/// True for two-row expanded app bars (`Medium` and `Large`).
+@budget(max_heap_allocs: 0)
+pub fn TopAppBarVariant.is_two_row(variant: TopAppBarVariant) -> bool {
+    match variant {
+        .Small | .CenterAligned => false
+        .Medium | .Large => true
+    }
+}
+
+/// Density-adjusted container height in logical points (`MIN_HEIGHT = 48.0` pt floor).
+@budget(max_heap_allocs: 0)
+pub fn top_app_bar_height(
+    variant: TopAppBarVariant,
+    density: material.layout.Density = .Default,
+) -> f32 {
+    density.adjust_height(variant.height(), MIN_HEIGHT)
+}
+
+/// Density-adjusted single-row / top-action-row band height (`64 / 60 / 56` pt).
+@budget(max_heap_allocs: 0)
+pub fn top_app_bar_top_row_height(density: material.layout.Density = .Default) -> f32 {
+    density.adjust_height(SMALL_HEIGHT, MIN_HEIGHT)
+}
+
+/// Configuration for `top_app_bar`, `top_app_bar_slots`, and `top_app_bar_with_colors`.
+/// Flat `@derive(Copy)` struct well within Blood's `<= 64 B` copy budget.
+@derive(Copy, Eq)
+pub struct TopAppBarStyle {
+    /// Layout variant (`Small`, `CenterAligned`, `Medium`, or `Large`).
+    pub variant: TopAppBarVariant = .Small
+    /// When `true`, smoothly transitions container color (`surface` -> `surface_container`)
+    /// and `Level2` two-layer Key + Ambient shadows via `FastEffects`.
+    pub scrolled: bool = false
+    /// Vertical density tier (`Default`, `Comfortable`, `Compact`).
+    pub density: material.layout.Density = .Default
+    /// Emits a subtle `1.0` pt `outline_variant` bottom hairline divider when `true`.
+    pub show_divider: bool = false
+    /// Typography emphasis tier for the title (`Baseline` default, or `Emphasized`).
+    pub title_emphasis: material.typography.Emphasis = .Baseline
+    /// Optional explicit typography role override for the title (`.None` uses `variant.title_role()`).
+    pub title_role: Option<material.typography.TypeRole> = .None
+    /// Optional explicit container height override (`<= 0.0` uses `top_app_bar_height(variant, density)`).
+    pub height: f32 = 0.0
+    /// Optional explicit horizontal edge padding override (`< 0.0` uses `LEADING_SPACE`/`TRAILING_SPACE` = `4.0` pt).
+    pub horizontal_pad: f32 = -1.0
+    /// Horizontal gap between the leading slot and title when a leading control is present (`4.0` pt default).
+    pub title_gap: f32 = TITLE_LEADING_GAP
+    /// Horizontal gap between trailing action items (`0.0` pt default per `AppBarTokens.IconButtonSpace`).
+    pub actions_gap: f32 = ICON_BUTTON_SPACE
+}
+
+/// Semantic color slots for a Material 3 Top App Bar (non-`Copy`, passed by borrow).
+@derive(Eq)
+pub struct TopAppBarColors {
+    /// Resting container fill (`AppBarTokens.ContainerColor = surface`).
+    pub container: ui.Color
+    /// Scrolled container fill (`AppBarTokens.OnScrollContainerColor = surface_container`).
+    pub scrolled_container: ui.Color
+    /// Leading navigation icon tint (`AppBarTokens.LeadingIconColor = on_surface`).
+    pub navigation_icon: ui.Color
+    /// Primary title heading color (`AppBarTokens.TitleColor = on_surface`).
+    pub title: ui.Color
+    /// Optional subtitle color (`AppBarTokens.SubtitleColor = on_surface_variant`).
+    pub subtitle: ui.Color
+    /// Trailing action icon tint (`AppBarTokens.TrailingIconColor = on_surface_variant`).
+    pub action_icon: ui.Color
+    /// Optional bottom hairline divider color (`outline_variant`).
+    pub divider: ui.Color
+}
+
+/// Resolves the canonical Compose `material3:1.5.0-alpha15` `AppBarTokens` colors from `scheme`.
+@budget(max_heap_allocs: 0)
+pub fn TopAppBarColors.defaults(scheme: material.color.ColorScheme) -> TopAppBarColors {
+    TopAppBarColors {
+        container: scheme.surface
+        scrolled_container: scheme.surface_container
+        navigation_icon: scheme.on_surface
+        title: scheme.on_surface
+        subtitle: scheme.on_surface_variant
+        action_icon: scheme.on_surface_variant
+        divider: scheme.outline_variant
+    }
+}
+
+/// Scales a single drop shadow's opacity cleanly by `t` in `[0, 1]`, snapping to
+/// `Shadow.none()` when `t <= 0.001` so zero shadow quads are emitted at rest.
+@budget(max_heap_allocs: 0)
+pub fn scale_shadow(sh: material.surface.Shadow, t: f32) -> material.surface.Shadow {
+    let u = ui.clamp01(t)
+    if !(u > SCROLL_SHADOW_EPS) || !(sh.alpha > 0.0) {
+        return material.surface.Shadow.none()
+    }
+    material.surface.Shadow {
+        blur: sh.blur
+        dy: sh.dy
+        alpha: sh.alpha * u
+    }
+}
+
+/// Scales a two-layer Key + Ambient `ShadowPair` cleanly by `t` in `[0, 1]`, returning
+/// `ShadowPair.none()` when `t <= 0.001` so resting app bars emit zero shadow quads.
+@budget(max_heap_allocs: 0)
+pub fn scale_shadow_pair(
+    pair: material.surface.ShadowPair,
+    t: f32,
+) -> material.surface.ShadowPair {
+    let u = ui.clamp01(t)
+    if !(u > SCROLL_SHADOW_EPS) {
+        return material.surface.ShadowPair.none()
+    }
+    material.surface.ShadowPair {
+        key: scale_shadow(pair.key, u)
+        ambient: scale_shadow(pair.ambient, u)
+    }
+}
+
+/// Fully resolved geometry, color, typography, elevation, and scaled two-layer shadow tokens
+/// for a `TopAppBarStyle` under a concrete `ColorScheme` and `Typography` scale.
+@derive(Eq)
+pub struct ResolvedTopAppBar {
+    pub variant: TopAppBarVariant
+    pub height: f32
+    pub top_row_height: f32
+    pub leading_space: f32
+    pub trailing_space: f32
+    pub title_inset: f32
+    /// Canonical bottom padding below the expanded title row when no subtitle is shown (`0 / 0 / 24 / 28` pt).
+    pub title_bottom_pad: f32
+    /// Bottom padding below the expanded title block when a subtitle is shown (`0 / 0 / 8 / 28` pt).
+    pub subtitle_bottom_pad: f32
+    pub title_gap: f32
+    pub actions_gap: f32
+    pub icon_size: f32
+    pub container: ui.Color
+    pub scrolled_container: ui.Color
+    pub active_container: ui.Color
+    pub navigation_icon: ui.Color
+    pub title: ui.Color
+    pub subtitle: ui.Color
+    pub action_icon: ui.Color
+    pub divider: ui.Color
+    pub title_role: material.typography.TypeRole
+    pub subtitle_role: material.typography.TypeRole
+    pub title_style: material.typography.TextStyle
+    pub subtitle_style: material.typography.TextStyle
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+}
+
+/// Resolves `spec` at an explicit scroll progress `scroll_t` (`0.0` resting .. `1.0` scrolled)
+/// with custom `colors` and zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn TopAppBarStyle.resolve_with_colors(
+    spec: TopAppBarStyle,
+    scheme: material.color.ColorScheme,
+    ty: material.typography.Typography,
+    colors: TopAppBarColors,
+    scroll_t: f32,
+) -> ResolvedTopAppBar {
+    let u = ui.clamp01(scroll_t)
+    let base_h = if std.f32.is_finite(spec.height) && spec.height > 0.0 {
+        std.num.max<f32>(spec.height, MIN_HEIGHT)
+    } else {
+        top_app_bar_height(spec.variant, spec.density)
+    }
+    let top_row_h = top_app_bar_top_row_height(spec.density)
+    let edge_pad = if std.f32.is_finite(spec.horizontal_pad) && spec.horizontal_pad >= 0.0 {
+        spec.horizontal_pad
+    } else {
+        LEADING_SPACE
+    }
+    let trailing_pad = if std.f32.is_finite(spec.horizontal_pad) && spec.horizontal_pad >= 0.0 {
+        spec.horizontal_pad
+    } else {
+        TRAILING_SPACE
+    }
+    let title_role = spec.title_role ?? spec.variant.title_role()
+    let subtitle_role: material.typography.TypeRole = .LabelMedium
+    let active_container = if !(u > SCROLL_SHADOW_EPS) {
+        colors.container
+    } else if u >= SCROLL_FULL_EPS {
+        colors.scrolled_container
+    } else {
+        ui.Color.mix_srgb(colors.container, colors.scrolled_container, u)
+    }
+    let elevation: material.surface.Elevation = if u > SCROLL_SHADOW_EPS { .Level2 } else { .Level0 }
+    let full_shadows = material.surface.Shadow.pair_for_level(.Level2, scheme.is_dark())
+    let shadows = scale_shadow_pair(full_shadows, u)
+    ResolvedTopAppBar {
+        variant: spec.variant
+        height: base_h
+        top_row_height: top_row_h
+        leading_space: edge_pad
+        trailing_space: trailing_pad
+        title_inset: std.num.max<f32>(TITLE_INSET, edge_pad)
+        title_bottom_pad: spec.variant.title_bottom_pad()
+        subtitle_bottom_pad: spec.variant.bottom_pad_for(true)
+        title_gap: clean_nonneg(spec.title_gap)
+        actions_gap: clean_nonneg(spec.actions_gap)
+        icon_size: ICON_SIZE
+        container: colors.container
+        scrolled_container: colors.scrolled_container
+        active_container
+        navigation_icon: colors.navigation_icon
+        title: colors.title
+        subtitle: colors.subtitle
+        action_icon: colors.action_icon
+        divider: colors.divider
+        title_role
+        subtitle_role
+        title_style: ty.resolve(title_role, spec.title_emphasis)
+        subtitle_style: ty.get(subtitle_role)
+        elevation
+        shadows
+    }
+}
+
+/// Resolves `spec` at an explicit scroll progress `scroll_t` (`0.0..1.0`) using default
+/// `AppBarTokens` colors from `scheme`, with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn TopAppBarStyle.resolve_at(
+    spec: TopAppBarStyle,
+    scheme: material.color.ColorScheme,
+    ty: material.typography.Typography,
+    scroll_t: f32,
+) -> ResolvedTopAppBar {
+    spec.resolve_with_colors(scheme, ty, TopAppBarColors.defaults(scheme), scroll_t)
+}
+
+/// Resolves `spec` at its steady-state target (`scroll_t = 1.0` if `spec.scrolled`, else `0.0`)
+/// using default `AppBarTokens` colors from `scheme`, with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn TopAppBarStyle.resolve(
+    spec: TopAppBarStyle,
+    scheme: material.color.ColorScheme,
+    ty: material.typography.Typography,
+) -> ResolvedTopAppBar {
+    let target: f32 = if spec.scrolled { 1.0 } else { 0.0 }
+    spec.resolve_at(scheme, ty, target)
+}
+
+// ---------------------------------------------------------------------------
+// 3. Top App Bar Icon Action Helpers (24 pt icon, 48x48 target, on_surface / on_surface_variant)
+// ---------------------------------------------------------------------------
+
+priv fn draw_bar_icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    fg: ui.Color,
+    disabled: bool,
+    move msg: Msg,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let eff_fg = if disabled { material.surface.disabled_content(c) } else { fg }
+    let base_bg = eff_fg.with_alpha(0.0)
+    let id = v.scope_id().child(key)
+    let st = if disabled {
+        v.style(ui.Style {
+            bg: .Some(base_bg)
+            hover_bg: .None
+            pressed_bg: .None
+            color: .Some(eff_fg)
+            radius: ICON_BTN_RADIUS
+            corners: .Rounded
+            pad: ui.Insets.zero()
+            transition: .Inherit
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(base_bg)
+            hover_bg: .Some(material.surface.state_layer(ui.Color.clear(), eff_fg, material.surface.HOVER_ALPHA))
+            pressed_bg: .Some(material.surface.state_layer(ui.Color.clear(), eff_fg, material.surface.PRESSED_ALPHA))
+            color: .Some(eff_fg)
+            radius: ICON_BTN_RADIUS
+            corners: .Rounded
+            pad: ui.Insets.zero()
+            inherit_hover: true
+            focus_for: id
+            transition: .Inherit
+        })
+    }
+    let hit = ui.Sizing.Fixed { pt: MIN_HEIGHT }
+    let vis = ui.Sizing.Fixed { pt: ICON_BTN_VIS_SIZE }
+    {
+        let g: ui.Group = v.open_row(key, ui.Box { w: hit, h: hit, align: .Center, justify: .Center })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box { w: vis, h: vis, style: st })
+        defer v.end(move pg)
+        v.decorative()
+        v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            material.icon.draw(mut v, "icon", icon, ICON_SIZE, eff_fg)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    if disabled { v.describe(ui.DISABLED, "") }
+}
+
+priv fn draw_press_bar_icon_button<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    fg: ui.Color,
+    disabled: bool,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+) needs { material.Theme } {
+    if disabled {
+        draw_bar_icon_button(mut v, key, icon, label, fg, true, on_action(.Activate(move action)))
+        return
+    }
+    let mo = material.Theme.motion()
+    let id = v.scope_id().child(key)
+    let pressed = press.is_pressed(id)
+    let ripple = material.surface.sample_ripple(mut v, key, press)
+    let target_r: f32 = if pressed { ICON_BTN_PRESSED_RADIUS } else { ICON_BTN_RADIUS }
+    let cur_r = std.num.clamp<f32>(v.spring(key, target_r, mo.token(.FastSpatial)), 0.0, ICON_BTN_RADIUS)
+    let base_bg = fg.with_alpha(0.0)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(base_bg), .Some(base_bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(ui.Color.clear(), fg, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(ui.Color.clear(), fg, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let box_st = v.style(ui.Style {
+        bg: .Some(base_bg)
+        hover_bg
+        pressed_bg
+        color: .Some(fg)
+        radius: cur_r
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    let hit = ui.Sizing.Fixed { pt: MIN_HEIGHT }
+    let vis = ui.Sizing.Fixed { pt: ICON_BTN_VIS_SIZE }
+    let dx = std.num.max<f32>((press.w - ICON_BTN_VIS_SIZE) * 0.5, 0.0)
+    let dy = std.num.max<f32>((press.h - ICON_BTN_VIS_SIZE) * 0.5, 0.0)
+    let local_press = material.surface.Press {
+        x: std.num.clamp<f32>(press.x - dx, 0.0, ICON_BTN_VIS_SIZE)
+        y: std.num.clamp<f32>(press.y - dy, 0.0, ICON_BTN_VIS_SIZE)
+        w: ICON_BTN_VIS_SIZE
+        h: ICON_BTN_VIS_SIZE
+        ..press
+    }
+    {
+        let g: ui.Group = v.open_row(key, ui.Box { w: hit, h: hit, align: .Center, justify: .Center })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box { w: vis, h: vis, style: box_st })
+        defer v.end(move pg)
+        v.decorative()
+        material.surface.paint_ripple(mut v, id, local_press, ripple, fg)
+        v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            material.icon.draw(mut v, "icon", icon, ICON_SIZE, fg)
+        }
+    }
+    v.on_click(on_action(.Activate(action.clone())))
+    v.describe_label(label)
+    material.surface.attach_press(mut v, id, on_action, move action)
+}
+
+/// Emits a `48 × 48` pt leading navigation icon button (`24.0` pt icon tinted in `on_surface`
+/// per `AppBarTokens.LeadingIconColor`, or `color` when provided) with `Role.Button`.
+pub fn navigation_icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    move msg: Msg,
+    disabled: bool = false,
+    color: Option<ui.Color> = .None,
+) needs { material.Theme } {
+    let fg = color ?? material.Theme.colors().on_surface
+    draw_bar_icon_button(mut v, key, icon, label, fg, disabled, move msg)
+}
+
+/// Pressable `navigation_icon_button` with M3E clipped circular ripple and pressed shape morph.
+pub fn press_navigation_icon_button<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+    disabled: bool = false,
+    color: Option<ui.Color> = .None,
+) needs { material.Theme } {
+    let fg = color ?? material.Theme.colors().on_surface
+    draw_press_bar_icon_button(mut v, key, icon, label, fg, disabled, press, on_action, move action)
+}
+
+/// Emits a `48 × 48` pt trailing action icon button (`24.0` pt icon tinted in
+/// `on_surface_variant` per `AppBarTokens.TrailingIconColor`, or `color` when provided).
+pub fn action_icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    move msg: Msg,
+    disabled: bool = false,
+    color: Option<ui.Color> = .None,
+) needs { material.Theme } {
+    let fg = color ?? material.Theme.colors().on_surface_variant
+    draw_bar_icon_button(mut v, key, icon, label, fg, disabled, move msg)
+}
+
+/// Pressable `action_icon_button` with M3E clipped circular ripple and pressed shape morph.
+pub fn press_action_icon_button<Msg, A: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    label: str,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<A>) -> Msg,
+    move action: A,
+    disabled: bool = false,
+    color: Option<ui.Color> = .None,
+) needs { material.Theme } {
+    let fg = color ?? material.Theme.colors().on_surface_variant
+    draw_press_bar_icon_button(mut v, key, icon, label, fg, disabled, press, on_action, move action)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Top App Bar Layout & Rendering
+// ---------------------------------------------------------------------------
+
+priv fn draw_title_block<Msg>(
+    mut v: ui.View<Msg>,
+    title: str,
+    subtitle: str,
+    r: ResolvedTopAppBar,
+    align: ui.TextAlign,
+    hug_w: bool,
+) {
+    let title_st = v.style(r.title_style.apply_aligned(
+        ui.Style { color: .Some(r.title), transition: .Inherit },
+        align,
+    ))
+    let col_align: ui.Align = match align {
+        .Center => .Center
+        .Right => .End
+        .Left => .Start
+    }
+    let w_sizing: ui.Sizing = if hug_w { .Hug } else { .Fill }
+    v.col("title_col", ui.Box { w: w_sizing, h: .Hug, gap: 0.0, align: col_align }) { mut v =>
+        v.text_box("title", title, w_sizing, .Hug, title_st)
+        v.describe_heading()
+        if !subtitle.is_empty() {
+            let sub_st = v.style(r.subtitle_style.apply_aligned(
+                ui.Style { color: .Some(r.subtitle), transition: .Inherit },
+                align,
+            ))
+            v.text_box("subtitle", subtitle, w_sizing, .Hug, sub_st)
+        }
+    }
+}
+
+priv fn render_small_bar<Msg>(
+    mut v: ui.View<Msg>,
+    title: str,
+    subtitle: str,
+    r: ResolvedTopAppBar,
+    leading: |mut ui.View<Msg>| -> (),
+    actions: |mut ui.View<Msg>| -> (),
+) {
+    let rtl = v.rtl()
+    let title_align: ui.TextAlign = if rtl { .Right } else { .Left }
+    let pad = ui.Insets {
+        left: r.leading_space
+        top: 0.0
+        right: r.trailing_space
+        bottom: 0.0
+        specified: true
+    }
+    v.row("bar_row", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: r.height }
+        pad
+        align: .Center
+    }) { mut v =>
+        let had_leading = false
+        v.row("leading", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+            let g0 = v.edit_gen
+            leading(mut v)
+            had_leading = v.edit_gen != g0
+        }
+        let start_gap = if had_leading {
+            r.title_gap
+        } else {
+            std.num.max<f32>(TITLE_INSET - r.leading_space, 0.0)
+        }
+        if start_gap > 0.0 {
+            v.spacer("title_inset", .Fixed { pt: start_gap }, .Fixed { pt: 0.0 })
+        }
+        draw_title_block(mut v, title, subtitle, r, title_align, false)
+        let end_gap = r.title_gap
+        if end_gap > 0.0 {
+            v.spacer("actions_gap", .Fixed { pt: end_gap }, .Fixed { pt: 0.0 })
+        }
+        v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: r.actions_gap, align: .Center }) { mut v =>
+            actions(mut v)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn decl_pad_x<Msg>(v: ui.View<Msg>, idx: u64) -> f32 {
+    let p = v.decl.pad[idx]
+    let resolved = if p.specified {
+        p
+    } else {
+        v.decl.styles[v.decl.style[idx].to_u64()].pad
+    }
+    if resolved.specified {
+        clean_nonneg(resolved.left) + clean_nonneg(resolved.right)
+    } else {
+        0.0
+    }
+}
+
+priv fn measure_decl_text<Msg>(mut v: ui.View<Msg>, idx: u64) -> f32 {
+    let tlen = v.decl.text_len[idx].to_u64()
+    if tlen == 0u64 { return 0.0 }
+    let tat = v.decl.text_at[idx].to_u64()
+    let font = v.decl.font[idx]
+    let n = if tlen > 64u64 { 64u64 } else { tlen }
+    let buf: [u8; 64] = [0u8; 64]
+    for k in 0u64..n {
+        buf[k] = v.decl.bytes[tat + k]
+    }
+    clean_nonneg(v.measure_bytes(buf[0u64..n], font))
+}
+
+priv fn estimate_decl_width<Msg>(mut v: ui.View<Msg>, idx: u64) -> f32 {
+    if idx >= v.decl.w.len() { return 0.0 }
+    let min_w = clean_nonneg(v.decl.min_w[idx])
+    let max_w = clean_nonneg(v.decl.max_w[idx])
+    let raw: f32 = match v.decl.w[idx] {
+        .Fixed { pt } => clean_nonneg(pt)
+        .Fill | .Hug => {
+            let end = v.decl.end[idx].to_u64()
+            let px = decl_pad_x(v, idx)
+            match v.decl.kind[idx] {
+                .Row { .. } => {
+                    let sum: f32 = 0.0
+                    let count: u64 = 0u64
+                    let gap = clean_nonneg(v.decl.gap[idx])
+                    loop (j: u64 = idx + 1u64) {
+                        if j >= end { break }
+                        sum += estimate_decl_width(mut v, j)
+                        count += 1u64
+                        continue(v.decl.end[j].to_u64())
+                    }
+                    let gaps = if count > 1u64 { (count - 1u64).to_f32() * gap } else { 0.0 }
+                    px + sum + gaps
+                }
+                .Col { .. } | .Stack | .Scroll | .List { .. } => {
+                    let best: f32 = 0.0
+                    loop (j: u64 = idx + 1u64) {
+                        if j >= end { break }
+                        let cw = estimate_decl_width(mut v, j)
+                        if cw > best { best = cw }
+                        continue(v.decl.end[j].to_u64())
+                    }
+                    px + best
+                }
+                .Text | .Button => px + measure_decl_text(mut v, idx)
+                _ => px
+            }
+        }
+    }
+    let lo_clamped = if raw < min_w { min_w } else { raw }
+    if max_w > 0.0 && lo_clamped > max_w { max_w } else { lo_clamped }
+}
+
+priv fn render_center_aligned_bar<Msg>(
+    mut v: ui.View<Msg>,
+    title: str,
+    subtitle: str,
+    r: ResolvedTopAppBar,
+    leading: |mut ui.View<Msg>| -> (),
+    actions: |mut ui.View<Msg>| -> (),
+) {
+    let pad = ui.Insets {
+        left: r.leading_space
+        top: 0.0
+        right: r.trailing_space
+        bottom: 0.0
+        specified: true
+    }
+    // Single non-overlapping flex row `[leading(Hug) | center_region(Fill) | actions(Hug)]`
+    // with Compose `AppBar.kt`-style clamped centering: `bal_start` or `bal_end` takes a
+    // bounded `.Fill` share up to `|trailing_extent - leading_extent|` strictly out of the
+    // free space remaining after `title_col`, while `justify: .Center` splits any surplus
+    // equally. At wide viewports (e.g. 480 pt) the title centers at exact `bar_w / 2` even
+    // under asymmetric slots; on narrow viewports (e.g. 320 pt) the balancer clamps cleanly
+    // so the title shifts away from trailing actions with 0.0 pt overlap in both LTR and RTL.
+    v.row("bar_row", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: r.height }
+        pad
+        gap: r.title_gap
+        align: .Center
+    }) { mut v =>
+        let lead_idx = v.decl.w.len()
+        v.row("leading", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+            leading(mut v)
+        }
+        let leading_w = estimate_decl_width(mut v, lead_idx)
+
+        let have_bal = false
+        let bal_start_idx: u64 = 0u64
+        let bal_end_idx: u64 = 0u64
+        v.row("center_region", ui.Box {
+            w: .Fill
+            h: .Hug
+            gap: 0.0
+            align: .Center
+            justify: .Center
+        }) { mut v =>
+            have_bal = true
+            bal_start_idx = v.decl.w.len()
+            v.spacer("bal_start", .Fixed { pt: 0.0 }, .Fixed { pt: 0.0 })
+            draw_title_block(mut v, title, subtitle, r, .Center, true)
+            bal_end_idx = v.decl.w.len()
+            v.spacer("bal_end", .Fixed { pt: 0.0 }, .Fixed { pt: 0.0 })
+        }
+
+        let act_idx = v.decl.w.len()
+        v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: r.actions_gap, align: .Center }) { mut v =>
+            actions(mut v)
+        }
+        let actions_w = estimate_decl_width(mut v, act_idx)
+
+        if have_bal && !v.is_probe {
+            let diff = (r.trailing_space + actions_w) - (r.leading_space + leading_w)
+            if diff > 0.0 && bal_start_idx < v.decl.w.len() {
+                v.decl.w[bal_start_idx] = .Fill
+                v.decl.max_w[bal_start_idx] = diff
+            } else if diff < 0.0 && bal_end_idx < v.decl.w.len() {
+                v.decl.w[bal_end_idx] = .Fill
+                v.decl.max_w[bal_end_idx] = -diff
+            }
+        }
+    }
+}
+
+priv fn render_two_row_bar<Msg>(
+    mut v: ui.View<Msg>,
+    title: str,
+    subtitle: str,
+    r: ResolvedTopAppBar,
+    leading: |mut ui.View<Msg>| -> (),
+    actions: |mut ui.View<Msg>| -> (),
+) {
+    let rtl = v.rtl()
+    let title_align: ui.TextAlign = if rtl { .Right } else { .Left }
+    // Keep the top navigation/actions controls vertically aligned identically to a `Small` bar
+    // (`(top_row_height - 48) / 2` top inset + `48` pt control band) while giving the expanded
+    // bottom title row maximum headroom for `HeadlineSmall`/`HeadlineMedium` + bottom pad.
+    let top_pad = std.num.max<f32>((r.top_row_height - MIN_HEIGHT) * 0.5, 0.0)
+    let nav_row_h = std.num.min<f32>(top_pad + MIN_HEIGHT, r.height)
+    let top_insets = ui.Insets {
+        left: r.leading_space
+        top: top_pad
+        right: r.trailing_space
+        bottom: 0.0
+        specified: true
+    }
+    let bottom_pad = if !subtitle.is_empty() {
+        r.subtitle_bottom_pad
+    } else {
+        r.title_bottom_pad
+    }
+    let title_pad_x = r.title_inset
+    let title_insets = ui.Insets {
+        left: title_pad_x
+        top: 0.0
+        right: title_pad_x
+        bottom: bottom_pad
+        specified: true
+    }
+    v.col("bar_col", ui.Box { w: .Fill, h: .Fixed { pt: r.height } }) { mut v =>
+        v.row("top_row", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: nav_row_h }
+            pad: top_insets
+            align: .Center
+            justify: .SpaceBetween
+        }) { mut v =>
+            v.row("leading", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                leading(mut v)
+            }
+            v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: r.actions_gap, align: .Center }) { mut v =>
+                actions(mut v)
+            }
+        }
+        v.col("expanded_title", ui.Box {
+            w: .Fill
+            h: .Fill
+            pad: title_insets
+            justify: .End
+        }) { mut v =>
+            draw_title_block(mut v, title, subtitle, r, title_align, false)
+        }
+    }
+}
+
+/// Emits a Material 3 Expressive Top App Bar with composable `leading` and `actions` slots
+/// and explicit `TopAppBarColors` overrides.
+///
+/// Smoothly interpolates resting `container` (`surface`, `Level0`, zero shadow quads) to
+/// `scrolled_container` (`surface_container`, `Level2` two-layer Key + Ambient shadows) via
+/// `v.spring("scroll_t", target, mo.token(.FastEffects))` + `ui.Color.mix_srgb`, keeping the
+/// two-layer container structure stable across scroll transitions so child focus, hover,
+/// ripples, and warm-frame zero-allocation guarantees never break.
+pub fn top_app_bar_with_colors<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    spec: TopAppBarStyle,
+    colors: TopAppBarColors,
+    leading: |mut ui.View<Msg>| -> (),
+    actions: |mut ui.View<Msg>| -> (),
+    subtitle: str = "",
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let mo = material.Theme.motion()
+    let target: f32 = if spec.scrolled { 1.0 } else { 0.0 }
+
+    let scroll_t: f32 = 0.0
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        scroll_t = ui.clamp01(sv.spring("scroll_t", target, mo.token(.FastEffects)))
+    }
+    let r = spec.resolve_with_colors(scheme, ty, colors, scroll_t)
+
+    // Keep outer ambient shadow container + inner key shadow face unconditionally present so
+    // node IDs inside `leading` and `actions` stay stable across resting <-> scrolled transitions.
+    // When `scroll_t <= 0.001`, both shadows are `Shadow.none()` -> 0 shadow quads emitted.
+    let amb_st = v.style(r.shadows.ambient.apply(ui.Style {
+        bg: .None
+        corners: .Sharp
+        clip_children: false
+        transition: .Inherit
+    }))
+    let face_st = v.style(r.shadows.key.apply(ui.Style {
+        bg: .Some(r.active_container)
+        color: .Some(r.title)
+        corners: .Sharp
+        clip_children: false
+        transition: .Inherit
+    }))
+
+    let og: ui.Group = v.open_col(key, ui.Box { w: .Fill, h: .Hug, style: amb_st })
+    defer v.end(move og)
+    let fg: ui.Group = v.open_col("face", ui.Box { w: .Fill, h: .Hug, style: face_st })
+    defer v.end(move fg)
+
+    match r.variant {
+        .Small => render_small_bar(mut v, title, subtitle, r, leading, actions)
+        .CenterAligned => render_center_aligned_bar(mut v, title, subtitle, r, leading, actions)
+        .Medium | .Large => render_two_row_bar(mut v, title, subtitle, r, leading, actions)
+    }
+
+    if spec.show_divider {
+        let div_st = v.style(ui.Style {
+            bg: .Some(r.divider)
+            corners: .Sharp
+            transition: .Inherit
+        })
+        v.rect("divider", ui.Box { w: .Fill, h: .Fixed { pt: DIVIDER_THICKNESS }, style: div_st })
+        v.decorative()
+    }
+}
+
+/// Emits a themed Material 3 Expressive Top App Bar with composable `leading` and `actions`
+/// slots, optional `subtitle`, smooth `FastEffects` scroll elevation, `v.describe_heading()`,
+/// density scaling, and RTL support.
+pub fn top_app_bar_slots<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    spec: TopAppBarStyle,
+    leading: |mut ui.View<Msg>| -> (),
+    actions: |mut ui.View<Msg>| -> (),
+    subtitle: str = "",
+) needs { material.Theme } {
+    let colors = TopAppBarColors.defaults(material.Theme.colors())
+    top_app_bar_with_colors(mut v, key, title, spec, colors, leading, actions, subtitle)
+}
+
+/// Emits a simple themed Material 3 Expressive Top App Bar (title + optional `subtitle`,
+/// no leading or trailing action slots).
+pub fn top_app_bar<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    spec: TopAppBarStyle = TopAppBarStyle {},
+    subtitle: str = "",
+) needs { material.Theme } {
+    top_app_bar_slots(mut v, key, title, spec, |mut _v| {}, |mut _v| {}, subtitle)
+}

@@ -1,0 +1,1642 @@
+/// Material 3 Expressive Toolbars (`DockedToolbar`, `FloatingToolbar` Standard & Vibrant,
+/// Horizontal & Vertical, and `FloatingToolbar` + companion FAB) matching
+/// `androidx.compose.material3:material3:1.5.0-alpha15` (`DockedToolbarTokens.kt`,
+/// `FloatingToolbarTokens.kt`, `FloatingToolbar.kt`).
+///
+/// Built on `material.Theme`, `material.surface`, `material.shape`, `material.icon`,
+/// `material.fab`, `material.horizontal_divider`, and `material.motion` with:
+/// - `DockedToolbar`: full-width (`w: .Fill`), `64.0` pt height, `surface_container`,
+///   `CornerNone` (`0.0` pt), `16.0` pt RTL-aware leading/trailing padding, configurable item
+///   gap (`4.0..=32.0` pt, default `8.0` pt / evenly spaced), optional `1.0` pt top
+///   `outline_variant` hairline divider, composable `content` slot, and action-list helpers
+///   (`docked_toolbar_items`, `press_docked_toolbar`).
+/// - `FloatingToolbar`: `Standard` (`surface_container`, `on_surface_variant`, active
+///   `secondary_container` / `on_secondary_container`) and `Vibrant` (`primary_container`,
+///   `on_primary_container`, active `surface_container` / `on_surface`) color styles;
+///   `Horizontal` (`64.0` pt height, hugs width) and `Vertical` (`64.0` pt width, hugs height)
+///   orientations; `CornerFull` capsule (`32.0` pt radius), two-layer Key + Ambient shadows via
+///   `Shadow.pair_for_level` (`Level3` standalone, `Level1` paired with companion FAB, or
+///   configurable `elevation`), `8.0` pt leading/trailing padding, `4.0` pt item gap, `16.0` pt
+///   `SCREEN_OFFSET`, smooth `expanded` collapse/expand via `DefaultSpatial` spring, and
+///   `floating_toolbar_with_fab` / `press_floating_toolbar_with_fab` (`TOOLBAR_TO_FAB_GAP = 8.0`
+///   pt, RTL-aware in Horizontal, bottom/top in Vertical).
+/// - Guaranteed `48 × 48` pt touch targets on every toolbar action, centered `40 × 40` pt
+///   circular pills so `+3.5` pt focus rings stay strictly inside each item without clipping or
+///   sibling occlusion, fringe-free transparent hover fills (`fg.with_alpha(0.0)`),
+///   `Style.transition: .Inherit`, RTL mirroring via `v.rtl()`, and zero warm-frame heap allocs.
+namespace material.toolbar
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Material 3 1.5.0-alpha15 Toolbar Constants
+// ---------------------------------------------------------------------------
+
+/// Docked toolbar container height in logical points (`DockedToolbarTokens.ContainerHeight`).
+pub const DOCKED_HEIGHT: f32 = 64.0
+/// Docked toolbar leading horizontal padding (`DockedToolbarTokens.ContainerLeadingSpace`).
+pub const DOCKED_LEADING_SPACE: f32 = 16.0
+/// Docked toolbar trailing horizontal padding (`DockedToolbarTokens.ContainerTrailingSpace`).
+pub const DOCKED_TRAILING_SPACE: f32 = 16.0
+/// Minimum item spacing inside a docked toolbar (`DockedToolbarTokens.ContainerMinSpacing`).
+pub const DOCKED_MIN_SPACING: f32 = 4.0
+/// Maximum item spacing inside a docked toolbar (`DockedToolbarTokens.ContainerMaxSpacing`).
+pub const DOCKED_MAX_SPACING: f32 = 32.0
+/// Default item spacing inside a docked toolbar when using fixed-gap arrangements (`8.0` pt).
+pub const DOCKED_DEFAULT_SPACING: f32 = 8.0
+
+/// Floating toolbar cross-axis container size (`FloatingToolbarTokens.ContainerHeight = 64.0.dp`:
+/// height for `Horizontal`, width for `Vertical`).
+pub const FLOATING_CONTAINER_SIZE: f32 = 64.0
+/// Floating toolbar leading padding along the main axis (`FloatingToolbarTokens.ContainerLeadingSpace`).
+pub const FLOATING_LEADING_SPACE: f32 = 8.0
+/// Floating toolbar trailing padding along the main axis (`FloatingToolbarTokens.ContainerTrailingSpace`).
+pub const FLOATING_TRAILING_SPACE: f32 = 8.0
+/// Spacing between adjacent items inside a floating toolbar (`FloatingToolbarTokens.ContainerBetweenSpace`).
+pub const FLOATING_BETWEEN_SPACE: f32 = 4.0
+/// Canonical external viewport margin for floating toolbars (`FloatingToolbarTokens.ContainerExternalPadding`).
+pub const SCREEN_OFFSET: f32 = 16.0
+/// Gap separating a floating toolbar from its companion FAB (`FloatingToolbarDefaults.ToolbarToFabGap`).
+pub const TOOLBAR_TO_FAB_GAP: f32 = 8.0
+
+/// Minimum accessible touch target size for every toolbar icon action (`48.0 × 48.0` pt).
+pub const ACTION_TOUCH_TARGET: f32 = material.MIN_TOUCH_TARGET
+/// Visual circular pill diameter centered inside each `48 × 48` pt action (`40.0 × 40.0` pt,
+/// leaving `4.0` pt clearance per side so `+3.5` pt focus rings never clip or overlap neighbors).
+pub const ACTION_PILL_SIZE: f32 = 40.0
+/// Optical icon size for toolbar actions (`24.0` pt).
+pub const ACTION_ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+
+priv const ACTION_RESTING_RADIUS: f32 = 20.0
+priv const ACTION_PRESSED_RADIUS: f32 = 12.0
+priv const COLLAPSE_EPS: f32 = 0.01
+priv const EXPAND_SETTLE_EPS: f32 = 0.005
+priv const MAX_TOOLBAR_ACTIONS_U32: u64 = 4294967295u64
+
+// ---------------------------------------------------------------------------
+// 2. Public Types (all `@derive(Copy)` structs/enums <= 64 B)
+// ---------------------------------------------------------------------------
+
+/// One icon action inside a Docked or Floating Toolbar.
+@derive(Eq, Hash, Show)
+pub struct ToolbarAction {
+    pub icon: material.icon.Icon
+    /// Accessible screen-reader label (required for icon-only toolbar actions).
+    pub label: str
+    /// Optional alternate icon rendered when `selected` is `true` (`.None` keeps `icon`).
+    pub selected_icon: Option<material.icon.Icon> = .None
+    /// Active toggle state (`secondary_container` / `on_secondary_container` in Docked and
+    /// Floating `Standard`; `surface_container` / `on_surface` in Floating `Vibrant`).
+    pub selected: bool = false
+    /// Marks the action as a toggleable control even while `selected == false` so screen
+    /// readers expose `SELECTABLE`. Actions with `selected == true` are always toggleable.
+    pub toggleable: bool = false
+    /// Disables interaction and applies M3 disabled opacity (`0.38` content, `0.12` active pill).
+    pub disabled: bool = false
+}
+
+/// Semantic interaction event emitted by toolbar action lists and companion FAB pairings.
+@derive(Copy, Eq, Hash, Show)
+pub enum ToolbarEvent {
+    /// Enabled toolbar action at zero-based `index` was activated.
+    Action { index: u32 }
+    /// Companion FAB paired with a floating toolbar was activated.
+    Fab
+}
+
+/// Horizontal item distribution inside a `DockedToolbar`.
+@derive(Copy, Eq, Hash, Show)
+pub enum DockedToolbarArrangement {
+    /// Distributes items evenly across the toolbar width (`ui.Justify.SpaceEvenly`).
+    SpaceEvenly
+    /// Spreads items edge-to-edge between leading and trailing padding (`ui.Justify.SpaceBetween`)
+    /// with at least `item_gap` (`4.0..=32.0` pt) between neighbors.
+    SpaceBetween
+    /// Distributes equal space around each item (`ui.Justify.SpaceAround`).
+    SpaceAround
+    /// Centers items horizontally with exact `item_gap` (`4.0..=32.0` pt, default `8.0` pt).
+    Center
+    /// Packs items from logical start (mirrors in RTL) with exact `item_gap` (`4.0..=32.0` pt).
+    Start
+    /// Packs items from logical end (mirrors in RTL) with exact `item_gap` (`4.0..=32.0` pt).
+    End
+}
+
+/// Maps `a` to `ui.Justify` on a direction-inheriting toolbar row.
+@budget(max_heap_allocs: 0)
+pub fn DockedToolbarArrangement.to_justify(a: DockedToolbarArrangement) -> ui.Justify {
+    match a {
+        .SpaceEvenly => .SpaceEvenly
+        .SpaceBetween => .SpaceBetween
+        .SpaceAround => .SpaceAround
+        .Center => .Center
+        .Start => .Start
+        .End => .End
+    }
+}
+
+/// True when `a` spaces children using `DockedToolbarStyle.item_gap`.
+@budget(max_heap_allocs: 0)
+pub fn DockedToolbarArrangement.uses_item_gap(a: DockedToolbarArrangement) -> bool {
+    match a {
+        .Center | .Start | .End | .SpaceBetween => true
+        .SpaceEvenly | .SpaceAround => false
+    }
+}
+
+/// Styling and layout configuration for Material 3 `DockedToolbar` (`<= 64 B`).
+@derive(Copy, Eq)
+pub struct DockedToolbarStyle {
+    /// Container height in logical points (defaults to `DOCKED_HEIGHT = 64.0`).
+    pub height: f32 = DOCKED_HEIGHT
+    /// Leading horizontal padding in logical points (`DOCKED_LEADING_SPACE = 16.0`; mirrors in RTL).
+    pub leading_space: f32 = DOCKED_LEADING_SPACE
+    /// Trailing horizontal padding in logical points (`DOCKED_TRAILING_SPACE = 16.0`; mirrors in RTL).
+    pub trailing_space: f32 = DOCKED_TRAILING_SPACE
+    /// Item gap in logical points, clamped to `[DOCKED_MIN_SPACING, DOCKED_MAX_SPACING]`
+    /// (`4.0..=32.0`, default `8.0`). Applied by `Center`, `Start`, `End`, and `SpaceBetween`.
+    pub item_gap: f32 = DOCKED_DEFAULT_SPACING
+    /// Horizontal distribution of toolbar items (`SpaceEvenly` default).
+    pub arrangement: DockedToolbarArrangement = .SpaceEvenly
+    /// When `true`, paints a `1.0` pt top `scheme.outline_variant` hairline divider along the
+    /// top edge of the `64.0` pt bar.
+    pub top_divider: bool = false
+}
+
+/// Color token family for Material 3 Expressive `FloatingToolbar`.
+@derive(Copy, Eq, Hash, Show)
+pub enum FloatingToolbarColorStyle {
+    /// `surface_container`, unselected `on_surface_variant`, selected button
+    /// `secondary_container` / `on_secondary_container`.
+    Standard
+    /// `primary_container`, unselected `on_primary_container`, selected button
+    /// `surface_container` / `on_surface`.
+    Vibrant
+}
+
+/// Main-axis orientation for Material 3 Expressive `FloatingToolbar`.
+@derive(Copy, Eq, Hash, Show)
+pub enum FloatingToolbarOrientation {
+    /// `64.0` pt height, hugs width along the horizontal axis.
+    Horizontal
+    /// `64.0` pt width, hugs height along the vertical axis.
+    Vertical
+}
+
+/// Placement of the companion FAB relative to a `FloatingToolbar`.
+///
+/// - `End` (default): trailing side of a `Horizontal` toolbar (right in LTR, left in RTL),
+///   or bottom of a `Vertical` toolbar.
+/// - `Start`: leading side of a `Horizontal` toolbar (left in LTR, right in RTL),
+///   or top of a `Vertical` toolbar.
+@derive(Copy, Eq, Hash, Show)
+pub enum FloatingToolbarFabPosition {
+    End
+    Start
+}
+
+/// Styling, orientation, elevation, and collapse state for Material 3 Expressive
+/// `FloatingToolbar` (`<= 64 B`).
+@derive(Copy, Eq)
+pub struct FloatingToolbarStyle {
+    pub color_style: FloatingToolbarColorStyle = .Standard
+    pub orientation: FloatingToolbarOrientation = .Horizontal
+    /// Optional explicit shadow elevation override. When `.None`, standalone toolbars resolve
+    /// to Material 3 spec `Elevation.Level3` (note: pinned Compose `1.5.0-alpha15`
+    /// `FloatingToolbar.kt:742` currently sets `ContainerExpandedElevation = Level0 // TODO read from token`;
+    /// pass `.Some(.Level0)` when shadowless Compose-alpha parity is desired), and
+    /// companion-FAB pairings resolve to `Elevation.Level1` (`ContainerExpandedElevationWithFab`).
+    pub elevation: Option<material.surface.Elevation> = .None
+    /// Smoothly expands (`true`) or collapses (`false`) the floating toolbar via `DefaultSpatial`.
+    pub expanded: bool = true
+    /// Main-axis leading padding in logical points (`FLOATING_LEADING_SPACE = 8.0`; mirrors in RTL).
+    pub leading_space: f32 = FLOATING_LEADING_SPACE
+    /// Main-axis trailing padding in logical points (`FLOATING_TRAILING_SPACE = 8.0`; mirrors in RTL).
+    pub trailing_space: f32 = FLOATING_TRAILING_SPACE
+    /// Main-axis gap between adjacent items (`FLOATING_BETWEEN_SPACE = 4.0`).
+    pub item_gap: f32 = FLOATING_BETWEEN_SPACE
+    /// Optional uniform external margin in logical points (`0.0` default for inline/measured
+    /// placement; pass `SCREEN_OFFSET` = `16.0` for screen-edge floating offset).
+    pub margin: f32 = 0.0
+}
+
+/// Companion FAB configuration for `floating_toolbar_with_fab`, `press_floating_toolbar_with_fab`,
+/// and `floating_toolbar_content_with_fab`.
+@derive(Eq)
+pub struct FloatingToolbarFabSpec {
+    pub icon: material.icon.Icon
+    /// Accessible screen-reader label for the companion FAB.
+    pub label: str
+    /// FAB size tier (`FabSize.Standard` = `56.0` pt default; `Small` preserves `48 × 48` pt hit target).
+    pub size: material.FabSize = .Standard
+    /// Optional explicit FAB tone; `.None` resolves to `PrimaryContainer` for `Standard`
+    /// toolbars and `TertiaryContainer` for `Vibrant` toolbars.
+    pub tone: Option<material.FabTone> = .None
+    /// Companion FAB placement (`End` = trailing/bottom default, `Start` = leading/top).
+    pub position: FloatingToolbarFabPosition = .End
+    /// Uses lowered FAB elevation (`Level1`) instead of resting FAB elevation (`Level3`).
+    pub lowered: bool = false
+    pub disabled: bool = false
+}
+
+// ---------------------------------------------------------------------------
+// 3. Pure Zero-Alloc Token Resolvers
+// ---------------------------------------------------------------------------
+
+/// Resolved Material 3 color, shape, and geometry tokens for a `DockedToolbar`.
+@derive(Eq)
+pub struct ResolvedDockedToolbar {
+    pub container_bg: ui.Color
+    pub content_color: ui.Color
+    pub selected_container_bg: ui.Color
+    pub selected_content_color: ui.Color
+    pub divider_color: ui.Color
+    pub shape: material.shape.Shape
+    pub elevation: material.surface.Elevation
+    pub height: f32
+    pub leading_space: f32
+    pub trailing_space: f32
+    pub item_gap: f32
+    pub top_divider: bool
+}
+
+/// Resolved Material 3 Expressive color, shape, shadow-pair, and geometry tokens for a
+/// `FloatingToolbar`.
+@derive(Eq)
+pub struct ResolvedFloatingToolbar {
+    pub container_bg: ui.Color
+    pub content_color: ui.Color
+    pub selected_container_bg: ui.Color
+    pub selected_content_color: ui.Color
+    pub shape: material.shape.Shape
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+    pub container_size: f32
+    pub leading_space: f32
+    pub trailing_space: f32
+    pub item_gap: f32
+    pub margin: f32
+}
+
+@derive(Eq)
+priv struct ActionPalette {
+    unselected_fg: ui.Color
+    selected_bg: ui.Color
+    selected_fg: ui.Color
+    disabled_fg: ui.Color
+    disabled_selected_bg: ui.Color
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_pos(v: f32, fallback: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { fallback } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_docked_gap(gap: f32) -> f32 {
+    if !std.f32.is_finite(gap) { return DOCKED_DEFAULT_SPACING }
+    std.num.clamp<f32>(gap, DOCKED_MIN_SPACING, DOCKED_MAX_SPACING)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scale_shadow(sh: material.surface.Shadow, factor: f32) -> material.surface.Shadow {
+    let f = std.num.clamp<f32>(factor, 0.0, 1.0)
+    material.surface.Shadow {
+        blur: sh.blur
+        dy: sh.dy
+        alpha: sh.alpha * f
+    }
+}
+
+/// Resolves `spec` against `scheme` into exact Compose `1.5.0-alpha15` `DockedToolbarTokens`
+/// values with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn DockedToolbarStyle.resolve(
+    spec: DockedToolbarStyle,
+    scheme: material.color.ColorScheme,
+) -> ResolvedDockedToolbar {
+    ResolvedDockedToolbar {
+        container_bg: scheme.surface_container
+        content_color: scheme.on_surface_variant
+        selected_container_bg: scheme.secondary_container
+        selected_content_color: scheme.on_secondary_container
+        divider_color: scheme.outline_variant
+        shape: material.shape.Shape.none()
+        elevation: .Level0
+        height: sanitize_pos(spec.height, DOCKED_HEIGHT)
+        leading_space: clean_nonneg(spec.leading_space)
+        trailing_space: clean_nonneg(spec.trailing_space)
+        item_gap: clamp_docked_gap(spec.item_gap)
+        top_divider: spec.top_divider
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_floating_internal(
+    spec: FloatingToolbarStyle,
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+    default_elevation: material.surface.Elevation,
+) -> ResolvedFloatingToolbar {
+    let elev = spec.elevation ?? default_elevation
+    let shadows = material.surface.Shadow.pair_for_level(elev, scheme.is_dark())
+    let (container_bg, content_color, selected_bg, selected_fg): (ui.Color, ui.Color, ui.Color, ui.Color) = match spec.color_style {
+        .Standard => (
+            scheme.surface_container,
+            scheme.on_surface_variant,
+            scheme.secondary_container,
+            scheme.on_secondary_container,
+        )
+        .Vibrant => (
+            scheme.primary_container,
+            scheme.on_primary_container,
+            scheme.surface_container,
+            scheme.on_surface,
+        )
+    }
+    ResolvedFloatingToolbar {
+        container_bg
+        content_color
+        selected_container_bg: selected_bg
+        selected_content_color: selected_fg
+        shape: shapes.full
+        elevation: elev
+        shadows
+        container_size: FLOATING_CONTAINER_SIZE
+        leading_space: clean_nonneg(spec.leading_space)
+        trailing_space: clean_nonneg(spec.trailing_space)
+        item_gap: clean_nonneg(spec.item_gap)
+        margin: clean_nonneg(spec.margin)
+    }
+}
+
+/// Resolves standalone `FloatingToolbarStyle` tokens against `scheme` and `shapes` with zero
+/// heap allocations. Defaults to Material 3 spec `Elevation.Level3` two-layer Key + Ambient
+/// shadows when `spec.elevation` is `.None` (noting pinned Compose `1.5.0-alpha15`
+/// `FloatingToolbar.kt:742` currently uses `Level0 // TODO read from token`; pass
+/// `elevation: .Some(.Level0)` for shadowless Compose-alpha parity).
+@budget(max_heap_allocs: 0)
+pub fn FloatingToolbarStyle.resolve(
+    spec: FloatingToolbarStyle,
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+) -> ResolvedFloatingToolbar {
+    resolve_floating_internal(spec, scheme, shapes, .Level3)
+}
+
+/// Resolves `FloatingToolbarStyle` tokens when paired with a companion FAB (defaults to
+/// `Elevation.Level1` two-layer Key + Ambient shadows matching Compose's
+/// `ContainerExpandedElevationWithFab` when `spec.elevation` is `.None`) with zero heap allocs.
+@budget(max_heap_allocs: 0)
+pub fn FloatingToolbarStyle.resolve_with_fab(
+    spec: FloatingToolbarStyle,
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+) -> ResolvedFloatingToolbar {
+    resolve_floating_internal(spec, scheme, shapes, .Level1)
+}
+
+/// Resolves the companion FAB tone for `color_style` (`PrimaryContainer` for `Standard`,
+/// `TertiaryContainer` for `Vibrant`) unless overridden by `tone`.
+@budget(max_heap_allocs: 0)
+pub fn resolve_companion_fab_tone(
+    color_style: FloatingToolbarColorStyle,
+    tone: Option<material.FabTone>,
+) -> material.FabTone {
+    match tone {
+        .Some(t) => t
+        .None => match color_style {
+            .Standard => .PrimaryContainer
+            .Vibrant => .TertiaryContainer
+        }
+    }
+}
+
+/// Computes the exact main-axis extent (width in `Horizontal`, height in `Vertical`) of a
+/// floating toolbar holding `item_count` standard `48 × 48` pt actions.
+@budget(max_heap_allocs: 0)
+pub fn floating_items_extent(
+    item_count: u64,
+    leading_space: f32,
+    trailing_space: f32,
+    item_gap: f32,
+) -> f32 {
+    if item_count == 0u64 {
+        return FLOATING_CONTAINER_SIZE
+    }
+    let lead = clean_nonneg(leading_space)
+    let trail = clean_nonneg(trailing_space)
+    let gap = clean_nonneg(item_gap)
+    let n = item_count.to_f32()
+    let raw = lead + n * ACTION_TOUCH_TARGET + (n - 1.0) * gap + trail
+    std.num.max<f32>(raw, FLOATING_CONTAINER_SIZE)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn docked_action_palette(
+    scheme: material.color.ColorScheme,
+    r: ResolvedDockedToolbar,
+) -> ActionPalette {
+    ActionPalette {
+        unselected_fg: r.content_color
+        selected_bg: r.selected_container_bg
+        selected_fg: r.selected_content_color
+        disabled_fg: material.surface.disabled_content(scheme)
+        disabled_selected_bg: material.surface.disabled_container(scheme)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn floating_action_palette(
+    scheme: material.color.ColorScheme,
+    color_style: FloatingToolbarColorStyle,
+    r: ResolvedFloatingToolbar,
+) -> ActionPalette {
+    let (dis_fg, dis_sel_bg): (ui.Color, ui.Color) = match color_style {
+        .Standard => (
+            material.surface.disabled_content(scheme),
+            material.surface.disabled_container(scheme),
+        )
+        .Vibrant => (
+            scheme.on_primary_container.with_alpha(material.surface.DISABLED_CONTENT_ALPHA),
+            scheme.on_primary_container.with_alpha(material.surface.DISABLED_CONTAINER_ALPHA),
+        )
+    }
+    ActionPalette {
+        unselected_fg: r.content_color
+        selected_bg: r.selected_container_bg
+        selected_fg: r.selected_content_color
+        disabled_fg: dis_fg
+        disabled_selected_bg: dis_sel_bg
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn action_a11y_flags(action: ToolbarAction) -> u8 {
+    let dis: u8 = if action.disabled { ui.DISABLED } else { 0u8 }
+    let tog: u8 = if action.selected {
+        ui.SELECTABLE | ui.SELECTED
+    } else if action.toggleable {
+        ui.SELECTABLE
+    } else {
+        0u8
+    }
+    dis | tog
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lerp_rgb(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    let u = std.num.clamp<f32>(t, 0.0, 1.0)
+    ui.Color {
+        r: a.r + (b.r - a.r) * u
+        g: a.g + (b.g - a.g) * u
+        b: a.b + (b.b - a.b) * u
+        a: a.a + (b.a - a.a) * u
+    }
+}
+
+/// Resolves fringe-free `(base_bg, fg)` across unselected (`0.0`) <-> selected (`1.0`).
+///
+/// Unselected actions use `fg.with_alpha(0.0)` so hover/state-layer interpolation never
+/// introduces a dark RGB fringe over light or vibrant surfaces.
+@budget(max_heap_allocs: 0)
+priv fn blend_action_colors(pal: ActionPalette, t: f32) -> (ui.Color, ui.Color) {
+    let u = std.num.clamp<f32>(t, 0.0, 1.0)
+    if u <= 0.001 {
+        return (pal.unselected_fg.with_alpha(0.0), pal.unselected_fg)
+    }
+    if u >= 0.999 {
+        return (pal.selected_bg, pal.selected_fg)
+    }
+    let bg = pal.selected_bg.with_alpha(pal.selected_bg.a * u)
+    let fg = lerp_rgb(pal.unselected_fg, pal.selected_fg, u)
+    (bg, fg)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn action_scan_len(items: [ToolbarAction]) -> u64 {
+    let n = items.len()
+    if n > MAX_TOOLBAR_ACTIONS_U32 { MAX_TOOLBAR_ACTIONS_U32 } else { n }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Toolbar Action Item Renderers (48x48 Touch Target, Unclipped Focus Ring)
+// ---------------------------------------------------------------------------
+
+priv fn draw_action_icon<Msg>(
+    mut v: ui.View<Msg>,
+    icon: material.icon.Icon,
+    fg: ui.Color,
+) {
+    v.row("icon_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        material.icon.draw(mut v, "icon", icon, ACTION_ICON_SIZE, fg)
+    }
+}
+
+priv fn draw_action_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    ix: u64,
+    action: ToolbarAction,
+    pal: ActionPalette,
+    mo: material.motion.MotionScheme,
+    interactive: bool,
+    on_event: fn(ToolbarEvent) -> Msg,
+) {
+    let slot: ui.Group = v.open_row_ix(ix, ui.Box {
+        w: .Fixed { pt: ACTION_TOUCH_TARGET }
+        h: .Fixed { pt: ACTION_TOUCH_TARGET }
+        align: .Center
+        justify: .Center
+    })
+    defer v.end(move slot)
+
+    let id = v.scope_id().child("item")
+    let eff_icon = if action.selected { action.selected_icon ?? action.icon } else { action.icon }
+    let flags = action_a11y_flags(action)
+    let fx = v.spring("sel_fx", if action.selected { 1.0 } else { 0.0 }, mo.token(.FastEffects))
+
+    if !interactive {
+        let (base_bg, fg) = if action.disabled {
+            let dis_bg = if action.selected { pal.disabled_selected_bg } else { pal.disabled_fg.with_alpha(0.0) }
+            (dis_bg, pal.disabled_fg)
+        } else {
+            blend_action_colors(pal, fx)
+        }
+        let pill_st = v.style(ui.Style {
+            bg: .Some(base_bg)
+            hover_bg: .None
+            pressed_bg: .None
+            color: .Some(fg)
+            corners: .Circle
+            pad: ui.Insets.zero()
+            transition: .Inherit
+        })
+        let g: ui.Group = v.open_row("item", ui.Box {
+            w: .Fixed { pt: ACTION_TOUCH_TARGET }
+            h: .Fixed { pt: ACTION_TOUCH_TARGET }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        v.decorative()
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: ACTION_PILL_SIZE }
+            h: .Fixed { pt: ACTION_PILL_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        draw_action_icon(mut v, eff_icon, fg)
+        return
+    }
+
+    if action.disabled {
+        let dis_bg = if action.selected {
+            pal.disabled_selected_bg
+        } else {
+            pal.disabled_fg.with_alpha(0.0)
+        }
+        let pill_st = v.style(ui.Style {
+            bg: .Some(dis_bg)
+            hover_bg: .None
+            pressed_bg: .None
+            color: .Some(pal.disabled_fg)
+            corners: .Circle
+            pad: ui.Insets.zero()
+            transition: .Inherit
+        })
+        {
+            let g: ui.Group = v.open_row("item", ui.Box {
+                w: .Fixed { pt: ACTION_TOUCH_TARGET }
+                h: .Fixed { pt: ACTION_TOUCH_TARGET }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box {
+                w: .Fixed { pt: ACTION_PILL_SIZE }
+                h: .Fixed { pt: ACTION_PILL_SIZE }
+                style: pill_st
+            })
+            defer v.end(move pg)
+            v.decorative()
+            draw_action_icon(mut v, eff_icon, pal.disabled_fg)
+        }
+        v.on_click(on_event(.Action { index: ix.to_u32() }))
+        v.describe_label(action.label)
+        v.describe(flags, "")
+        return
+    }
+
+    let (base_bg, fg) = blend_action_colors(pal, fx)
+    let hover_bg = material.surface.state_layer(base_bg, fg, material.surface.HOVER_ALPHA)
+    let pressed_bg = material.surface.state_layer(base_bg, fg, material.surface.PRESSED_ALPHA)
+    // Place `focus_for: id` on the centered `40x40` pill inside the `48x48` hit box so
+    // `pkg/ui`'s `+3.5` pt focus ring (`47x47`) stays strictly inside this item's bounds.
+    let pill_st = v.style(ui.Style {
+        bg: .Some(base_bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        color: .Some(fg)
+        corners: .Circle
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    {
+        let g: ui.Group = v.open_row("item", ui.Box {
+            w: .Fixed { pt: ACTION_TOUCH_TARGET }
+            h: .Fixed { pt: ACTION_TOUCH_TARGET }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: ACTION_PILL_SIZE }
+            h: .Fixed { pt: ACTION_PILL_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        draw_action_icon(mut v, eff_icon, fg)
+    }
+    v.on_click(on_event(.Action { index: ix.to_u32() }))
+    v.describe_label(action.label)
+    if flags != 0u8 { v.describe(flags, "") }
+}
+
+priv fn draw_action_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    ix: u64,
+    action: ToolbarAction,
+    pal: ActionPalette,
+    mo: material.motion.MotionScheme,
+    interactive: bool,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<ToolbarEvent>) -> Msg,
+) needs { material.Theme } {
+    let slot: ui.Group = v.open_row_ix(ix, ui.Box {
+        w: .Fixed { pt: ACTION_TOUCH_TARGET }
+        h: .Fixed { pt: ACTION_TOUCH_TARGET }
+        align: .Center
+        justify: .Center
+    })
+    defer v.end(move slot)
+
+    let id = v.scope_id().child("item")
+    let eff_icon = if action.selected { action.selected_icon ?? action.icon } else { action.icon }
+    let flags = action_a11y_flags(action)
+    let ev = ToolbarEvent.Action { index: ix.to_u32() }
+    let fx = v.spring("sel_fx", if action.selected { 1.0 } else { 0.0 }, mo.token(.FastEffects))
+
+    if !interactive {
+        let _ = material.surface.sample_ripple(mut v, "item", material.surface.Press { seq: press.seq })
+        let _ = v.spring("press_r", ACTION_RESTING_RADIUS, mo.token(.FastSpatial))
+        let (base_bg, fg) = if action.disabled {
+            let dis_bg = if action.selected { pal.disabled_selected_bg } else { pal.disabled_fg.with_alpha(0.0) }
+            (dis_bg, pal.disabled_fg)
+        } else {
+            blend_action_colors(pal, fx)
+        }
+        let pill_st = v.style(ui.Style {
+            bg: .Some(base_bg)
+            hover_bg: .None
+            pressed_bg: .None
+            color: .Some(fg)
+            corners: .Circle
+            pad: ui.Insets.zero()
+            transition: .Inherit
+        })
+        let g: ui.Group = v.open_row("item", ui.Box {
+            w: .Fixed { pt: ACTION_TOUCH_TARGET }
+            h: .Fixed { pt: ACTION_TOUCH_TARGET }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        v.decorative()
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: ACTION_PILL_SIZE }
+            h: .Fixed { pt: ACTION_PILL_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        draw_action_icon(mut v, eff_icon, fg)
+        return
+    }
+
+    if action.disabled {
+        // Keep ripple/press springs unconditionally alive with zero warm-frame allocs.
+        let _ = material.surface.sample_ripple(mut v, "item", material.surface.Press { seq: press.seq })
+        let _ = v.spring("press_r", ACTION_RESTING_RADIUS, mo.token(.FastSpatial))
+        let dis_bg = if action.selected {
+            pal.disabled_selected_bg
+        } else {
+            pal.disabled_fg.with_alpha(0.0)
+        }
+        let pill_st = v.style(ui.Style {
+            bg: .Some(dis_bg)
+            hover_bg: .None
+            pressed_bg: .None
+            color: .Some(pal.disabled_fg)
+            corners: .Circle
+            pad: ui.Insets.zero()
+            transition: .Inherit
+        })
+        {
+            let g: ui.Group = v.open_row("item", ui.Box {
+                w: .Fixed { pt: ACTION_TOUCH_TARGET }
+                h: .Fixed { pt: ACTION_TOUCH_TARGET }
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move g)
+            let pg: ui.Group = v.open_stack("pill", ui.Box {
+                w: .Fixed { pt: ACTION_PILL_SIZE }
+                h: .Fixed { pt: ACTION_PILL_SIZE }
+                style: pill_st
+            })
+            defer v.end(move pg)
+            v.decorative()
+            draw_action_icon(mut v, eff_icon, pal.disabled_fg)
+        }
+        v.on_click(on_action(.Activate(ev)))
+        v.describe_label(action.label)
+        v.describe(flags, "")
+        return
+    }
+
+    let pressed = press.is_pressed(id)
+    let ripple = material.surface.sample_ripple(mut v, "item", press)
+    let target_r = if pressed { ACTION_PRESSED_RADIUS } else { ACTION_RESTING_RADIUS }
+    let cur_r = std.num.clamp<f32>(
+        v.spring("press_r", target_r, mo.token(.FastSpatial)),
+        0.0,
+        ACTION_RESTING_RADIUS,
+    )
+    let (base_bg, fg) = blend_action_colors(pal, fx)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(base_bg), .Some(base_bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(base_bg, fg, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(base_bg, fg, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let pill_st = v.style(ui.Style {
+        bg: .Some(base_bg)
+        hover_bg
+        pressed_bg
+        color: .Some(fg)
+        radius: cur_r
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    let inset_pt = (ACTION_TOUCH_TARGET - ACTION_PILL_SIZE) * 0.5
+    let local_press = material.surface.Press {
+        x: std.num.clamp<f32>(press.x - inset_pt, 0.0, ACTION_PILL_SIZE)
+        y: std.num.clamp<f32>(press.y - inset_pt, 0.0, ACTION_PILL_SIZE)
+        w: ACTION_PILL_SIZE
+        h: ACTION_PILL_SIZE
+        ..press
+    }
+    {
+        let g: ui.Group = v.open_row("item", ui.Box {
+            w: .Fixed { pt: ACTION_TOUCH_TARGET }
+            h: .Fixed { pt: ACTION_TOUCH_TARGET }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: ACTION_PILL_SIZE }
+            h: .Fixed { pt: ACTION_PILL_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        material.surface.paint_ripple(mut v, id, local_press, ripple, fg)
+        draw_action_icon(mut v, eff_icon, fg)
+    }
+    v.on_click(on_action(.Activate(ev)))
+    v.describe_label(action.label)
+    if flags != 0u8 { v.describe(flags, "") }
+    material.surface.attach_press(mut v, id, on_action, ev)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Docked Toolbar (`docked_toolbar`, `docked_toolbar_items`, `press_docked_toolbar`)
+// ---------------------------------------------------------------------------
+
+/// Emits a full-width (`w: .Fill`) Material 3 `DockedToolbar` (`64.0` pt height,
+/// `scheme.surface_container`, `CornerNone`, RTL-aware `16.0` pt leading/trailing padding,
+/// configurable item gap `4.0..=32.0` pt / arrangement, optional `1.0` pt top `outline_variant`
+/// hairline divider) with a composable `body(mut v, fg)` content slot.
+///
+/// Passes the resolved content color (`fg = scheme.on_surface_variant`) directly to `body`
+/// so callers can style child icons/text immediately or re-provide it via
+/// `provide { material.surface.ContentColor.Of(fg) } { ... }`.
+pub fn docked_toolbar<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: DockedToolbarStyle,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let r = spec.resolve(scheme)
+    let row_gap = if spec.arrangement.uses_item_gap() { r.item_gap } else { 0.0 }
+    let bar_st = v.style(r.shape.apply(ui.Style {
+        bg: .Some(r.container_bg)
+        color: .Some(r.content_color)
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    }))
+    // `pkg/ui` mirrors `Box.pad.left`/`right` automatically for `RightToLeft` rows.
+    let row_pad = ui.Insets {
+        left: r.leading_space
+        top: 0.0
+        right: r.trailing_space
+        bottom: 0.0
+        specified: true
+    }
+    let fg = r.content_color
+
+    let outer: ui.Group = v.open_col(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: r.height }
+        style: bar_st
+    })
+    defer v.end(move outer)
+
+    if r.top_divider {
+        material.horizontal_divider(
+            mut v, "divider",
+            material.DividerStyle { color: .Some(r.divider_color) },
+        )
+    }
+    let row: ui.Group = v.open_row("content", ui.Box {
+        w: .Fill
+        h: .Fill
+        gap: row_gap
+        align: .Center
+        justify: spec.arrangement.to_justify()
+        pad: row_pad
+    })
+    defer v.end(move row)
+    body(mut v, move fg)
+}
+
+/// Emits a full-width Material 3 `DockedToolbar` populated with `items` (`>= 48 × 48` pt touch
+/// targets, `on_surface_variant` resting icons with fringe-free transparent hover fill, and
+/// `secondary_container` / `on_secondary_container` active toggle pills).
+pub fn docked_toolbar_items<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ToolbarAction],
+    spec: DockedToolbarStyle,
+    on_event: fn(ToolbarEvent) -> Msg,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let r = spec.resolve(scheme)
+    let pal = docked_action_palette(scheme, r)
+    let row_gap = if spec.arrangement.uses_item_gap() { r.item_gap } else { 0.0 }
+    let bar_st = v.style(r.shape.apply(ui.Style {
+        bg: .Some(r.container_bg)
+        color: .Some(r.content_color)
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    }))
+    let row_pad = ui.Insets {
+        left: r.leading_space
+        top: 0.0
+        right: r.trailing_space
+        bottom: 0.0
+        specified: true
+    }
+    let outer: ui.Group = v.open_col(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: r.height }
+        style: bar_st
+    })
+    defer v.end(move outer)
+
+    if r.top_divider {
+        material.horizontal_divider(
+            mut v, "divider",
+            material.DividerStyle { color: .Some(r.divider_color) },
+        )
+    }
+    let row: ui.Group = v.open_row("content", ui.Box {
+        w: .Fill
+        h: .Fill
+        gap: row_gap
+        align: .Center
+        justify: spec.arrangement.to_justify()
+        pad: row_pad
+    })
+    defer v.end(move row)
+    let n = action_scan_len(items)
+    for i in 0u64..n {
+        draw_action_stateless(mut v, i, items[i], pal, mo, true, on_event)
+    }
+}
+
+/// Emits an expressive pressable Material 3 `DockedToolbar` with clipped circular press
+/// ripples (`material.surface.PressAction<ToolbarEvent>`) and springy pressed corner morphs.
+pub fn press_docked_toolbar<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ToolbarAction],
+    spec: DockedToolbarStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<ToolbarEvent>) -> Msg,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let r = spec.resolve(scheme)
+    let pal = docked_action_palette(scheme, r)
+    let row_gap = if spec.arrangement.uses_item_gap() { r.item_gap } else { 0.0 }
+    let bar_st = v.style(r.shape.apply(ui.Style {
+        bg: .Some(r.container_bg)
+        color: .Some(r.content_color)
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    }))
+    let row_pad = ui.Insets {
+        left: r.leading_space
+        top: 0.0
+        right: r.trailing_space
+        bottom: 0.0
+        specified: true
+    }
+    let outer: ui.Group = v.open_col(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: r.height }
+        style: bar_st
+    })
+    defer v.end(move outer)
+
+    if r.top_divider {
+        material.horizontal_divider(
+            mut v, "divider",
+            material.DividerStyle { color: .Some(r.divider_color) },
+        )
+    }
+    let row: ui.Group = v.open_row("content", ui.Box {
+        w: .Fill
+        h: .Fill
+        gap: row_gap
+        align: .Center
+        justify: spec.arrangement.to_justify()
+        pad: row_pad
+    })
+    defer v.end(move row)
+    let n = action_scan_len(items)
+    for i in 0u64..n {
+        draw_action_pressable(mut v, i, items[i], pal, mo, true, press, on_action)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Floating Toolbar (`floating_toolbar`, `floating_toolbar_items`, `press_floating_toolbar`)
+// ---------------------------------------------------------------------------
+
+priv fn sample_floating_expand<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    expanded: bool,
+    mo: material.motion.MotionScheme,
+) -> f32 {
+    let target: f32 = if expanded { 1.0 } else { 0.0 }
+    let out: f32 = target
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        out = sv.spring("expand_t", target, mo.token(.DefaultSpatial))
+    }
+    out
+}
+
+priv fn build_floating_styles<Msg>(
+    mut v: ui.View<Msg>,
+    r: ResolvedFloatingToolbar,
+    alpha_t: f32,
+    clip_face: bool,
+    scale_slot: f32,
+) -> (ui.StyleId, ui.StyleId) {
+    let amb = scale_shadow(r.shadows.ambient, alpha_t)
+    let key = scale_shadow(r.shadows.key, alpha_t)
+    let amb_st = v.style(r.shape.apply(amb.apply(ui.Style {
+        bg: .None
+        hover_bg: .None
+        pressed_bg: .None
+        pad: ui.Insets.zero()
+        clip_children: false
+        opacity: alpha_t
+        scale: scale_slot
+        anchor_x: 0.5
+        anchor_y: 0.5
+        transition: .Inherit
+    })))
+    let face_st = v.style(r.shape.apply(key.apply(ui.Style {
+        bg: .Some(r.container_bg)
+        color: .Some(r.content_color)
+        pad: ui.Insets.zero()
+        clip_children: clip_face
+        transition: .Inherit
+    })))
+    (amb_st, face_st)
+}
+
+priv fn emit_floating_slot_inner<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: FloatingToolbarStyle,
+    r: ResolvedFloatingToolbar,
+    raw_t: f32,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) {
+    let alpha_t = std.num.clamp<f32>(raw_t, 0.0, 1.0)
+    if !spec.expanded && alpha_t <= COLLAPSE_EPS {
+        return
+    }
+    let settled = spec.expanded && std.f32.abs(raw_t - 1.0) < EXPAND_SETTLE_EPS
+    let scale_slot: f32 = if settled { 1.0 } else { 0.85 + 0.15 * alpha_t }
+    let (amb_id, face_id) = build_floating_styles(mut v, r, if settled { 1.0 } else { alpha_t }, !settled, scale_slot)
+    let fg = r.content_color
+
+    // While collapsing (`!spec.expanded`), do not invoke `body` interactively — emit an empty
+    // non-interactive decorative spacer inside the spring-collapsing capsule so caller buttons
+    // cannot be clicked, focused, or activated mid-collapse.
+    if !spec.expanded {
+        let cur_extent = std.num.max<f32>(r.container_size * alpha_t, 1.0)
+        let (outer_w, outer_h): (ui.Sizing, ui.Sizing) = match spec.orientation {
+            .Horizontal => (.Fixed { pt: cur_extent }, .Fixed { pt: r.container_size })
+            .Vertical => (.Fixed { pt: r.container_size }, .Fixed { pt: cur_extent })
+        }
+        let og: ui.Group = v.open_stack(key, ui.Box {
+            w: outer_w
+            h: outer_h
+            style: amb_id
+        })
+        defer v.end(move og)
+        v.decorative()
+        let fg_grp: ui.Group = v.open_stack("face", ui.Box {
+            w: .Fill
+            h: .Fill
+            style: face_id
+        })
+        defer v.end(move fg_grp)
+        v.decorative()
+        v.spacer("content", .Fill, .Fill)
+        return
+    }
+
+    match spec.orientation {
+        .Horizontal => {
+            let content_pad = ui.Insets {
+                left: r.leading_space
+                top: 0.0
+                right: r.trailing_space
+                bottom: 0.0
+                specified: true
+            }
+            let og: ui.Group = v.open_stack(key, ui.Box {
+                w: .Hug
+                h: .Fixed { pt: r.container_size }
+                style: amb_id
+            })
+            defer v.end(move og)
+            let fg_grp: ui.Group = v.open_stack("face", ui.Box {
+                w: .Hug
+                h: .Fill
+                style: face_id
+            })
+            defer v.end(move fg_grp)
+            let cg: ui.Group = v.open_row("content", ui.Box {
+                w: .Hug
+                h: .Fill
+                gap: r.item_gap
+                align: .Center
+                justify: .Center
+                pad: content_pad
+            })
+            defer v.end(move cg)
+            body(mut v, move fg)
+        }
+        .Vertical => {
+            let content_pad = ui.Insets {
+                left: 0.0
+                top: r.leading_space
+                right: 0.0
+                bottom: r.trailing_space
+                specified: true
+            }
+            let og: ui.Group = v.open_stack(key, ui.Box {
+                w: .Fixed { pt: r.container_size }
+                h: .Hug
+                style: amb_id
+            })
+            defer v.end(move og)
+            let fg_grp: ui.Group = v.open_stack("face", ui.Box {
+                w: .Fill
+                h: .Hug
+                style: face_id
+            })
+            defer v.end(move fg_grp)
+            let cg: ui.Group = v.open_col("content", ui.Box {
+                w: .Fill
+                h: .Hug
+                gap: r.item_gap
+                align: .Center
+                justify: .Center
+                pad: content_pad
+            })
+            defer v.end(move cg)
+            body(mut v, move fg)
+        }
+    }
+}
+
+priv fn emit_floating_items_inner<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ToolbarAction],
+    spec: FloatingToolbarStyle,
+    r: ResolvedFloatingToolbar,
+    pal: ActionPalette,
+    mo: material.motion.MotionScheme,
+    raw_t: f32,
+    on_event: fn(ToolbarEvent) -> Msg,
+) {
+    let alpha_t = std.num.clamp<f32>(raw_t, 0.0, 1.0)
+    if !spec.expanded && alpha_t <= COLLAPSE_EPS {
+        return
+    }
+    let n = action_scan_len(items)
+    let full_extent = floating_items_extent(n, r.leading_space, r.trailing_space, r.item_gap)
+    let settled = spec.expanded && std.f32.abs(raw_t - 1.0) < EXPAND_SETTLE_EPS
+    let cur_extent = if settled { full_extent } else { std.num.max<f32>(full_extent * raw_t, 1.0) }
+    let (amb_id, face_id) = build_floating_styles(mut v, r, if settled { 1.0 } else { alpha_t }, !settled, 1.0)
+    let interactive = spec.expanded
+
+    match spec.orientation {
+        .Horizontal => {
+            let content_pad = ui.Insets {
+                left: r.leading_space
+                top: 0.0
+                right: r.trailing_space
+                bottom: 0.0
+                specified: true
+            }
+            let og: ui.Group = v.open_stack(key, ui.Box {
+                w: .Fixed { pt: cur_extent }
+                h: .Fixed { pt: r.container_size }
+                style: amb_id
+            })
+            defer v.end(move og)
+            let fg_grp: ui.Group = v.open_stack("face", ui.Box {
+                w: .Fill
+                h: .Fill
+                style: face_id
+            })
+            defer v.end(move fg_grp)
+            let cg: ui.Group = v.open_row("content", ui.Box {
+                w: .Fixed { pt: full_extent }
+                h: .Fill
+                gap: r.item_gap
+                align: .Center
+                justify: .Center
+                pad: content_pad
+            })
+            defer v.end(move cg)
+            for i in 0u64..n {
+                draw_action_stateless(mut v, i, items[i], pal, mo, interactive, on_event)
+            }
+        }
+        .Vertical => {
+            let content_pad = ui.Insets {
+                left: 0.0
+                top: r.leading_space
+                right: 0.0
+                bottom: r.trailing_space
+                specified: true
+            }
+            let og: ui.Group = v.open_stack(key, ui.Box {
+                w: .Fixed { pt: r.container_size }
+                h: .Fixed { pt: cur_extent }
+                style: amb_id
+            })
+            defer v.end(move og)
+            let fg_grp: ui.Group = v.open_stack("face", ui.Box {
+                w: .Fill
+                h: .Fill
+                style: face_id
+            })
+            defer v.end(move fg_grp)
+            let cg: ui.Group = v.open_col("content", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: full_extent }
+                gap: r.item_gap
+                align: .Center
+                justify: .Center
+                pad: content_pad
+            })
+            defer v.end(move cg)
+            for i in 0u64..n {
+                draw_action_stateless(mut v, i, items[i], pal, mo, interactive, on_event)
+            }
+        }
+    }
+}
+
+priv fn emit_floating_items_pressable_inner<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ToolbarAction],
+    spec: FloatingToolbarStyle,
+    r: ResolvedFloatingToolbar,
+    pal: ActionPalette,
+    mo: material.motion.MotionScheme,
+    raw_t: f32,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<ToolbarEvent>) -> Msg,
+) needs { material.Theme } {
+    let alpha_t = std.num.clamp<f32>(raw_t, 0.0, 1.0)
+    if !spec.expanded && alpha_t <= COLLAPSE_EPS {
+        return
+    }
+    let n = action_scan_len(items)
+    let full_extent = floating_items_extent(n, r.leading_space, r.trailing_space, r.item_gap)
+    let settled = spec.expanded && std.f32.abs(raw_t - 1.0) < EXPAND_SETTLE_EPS
+    let cur_extent = if settled { full_extent } else { std.num.max<f32>(full_extent * raw_t, 1.0) }
+    let (amb_id, face_id) = build_floating_styles(mut v, r, if settled { 1.0 } else { alpha_t }, !settled, 1.0)
+    let interactive = spec.expanded
+
+    match spec.orientation {
+        .Horizontal => {
+            let content_pad = ui.Insets {
+                left: r.leading_space
+                top: 0.0
+                right: r.trailing_space
+                bottom: 0.0
+                specified: true
+            }
+            let og: ui.Group = v.open_stack(key, ui.Box {
+                w: .Fixed { pt: cur_extent }
+                h: .Fixed { pt: r.container_size }
+                style: amb_id
+            })
+            defer v.end(move og)
+            let fg_grp: ui.Group = v.open_stack("face", ui.Box {
+                w: .Fill
+                h: .Fill
+                style: face_id
+            })
+            defer v.end(move fg_grp)
+            let cg: ui.Group = v.open_row("content", ui.Box {
+                w: .Fixed { pt: full_extent }
+                h: .Fill
+                gap: r.item_gap
+                align: .Center
+                justify: .Center
+                pad: content_pad
+            })
+            defer v.end(move cg)
+            for i in 0u64..n {
+                draw_action_pressable(mut v, i, items[i], pal, mo, interactive, press, on_action)
+            }
+        }
+        .Vertical => {
+            let content_pad = ui.Insets {
+                left: 0.0
+                top: r.leading_space
+                right: 0.0
+                bottom: r.trailing_space
+                specified: true
+            }
+            let og: ui.Group = v.open_stack(key, ui.Box {
+                w: .Fixed { pt: r.container_size }
+                h: .Fixed { pt: cur_extent }
+                style: amb_id
+            })
+            defer v.end(move og)
+            let fg_grp: ui.Group = v.open_stack("face", ui.Box {
+                w: .Fill
+                h: .Fill
+                style: face_id
+            })
+            defer v.end(move fg_grp)
+            let cg: ui.Group = v.open_col("content", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: full_extent }
+                gap: r.item_gap
+                align: .Center
+                justify: .Center
+                pad: content_pad
+            })
+            defer v.end(move cg)
+            for i in 0u64..n {
+                draw_action_pressable(mut v, i, items[i], pal, mo, interactive, press, on_action)
+            }
+        }
+    }
+}
+
+/// Emits a Material 3 Expressive `FloatingToolbar` (`CornerFull` capsule, `64.0` pt height in
+/// `Horizontal` or `64.0` pt width in `Vertical`, `Level3` two-layer Key + Ambient shadows or
+/// configured `spec.elevation`, `8.0` pt leading/trailing padding, `4.0` pt item gap, smooth
+/// `expanded` collapse/expand via `DefaultSpatial`) with a composable `body(mut v, fg)` slot.
+///
+/// Passes the resolved content color (`fg = on_surface_variant` for `Standard`,
+/// `on_primary_container` for `Vibrant`) directly to `body`.
+pub fn floating_toolbar<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: FloatingToolbarStyle,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let mo = material.Theme.motion()
+    let r = spec.resolve(scheme, shapes)
+    let raw_t = sample_floating_expand(mut v, key, spec.expanded, mo)
+    if r.margin > 0.0 {
+        let alpha_t = std.num.clamp<f32>(raw_t, 0.0, 1.0)
+        if !spec.expanded && alpha_t <= COLLAPSE_EPS {
+            return
+        }
+        let wrap_st = v.style(ui.Style {
+            pad: ui.Insets.all(r.margin)
+            transition: .Inherit
+        })
+        let wg: ui.Group = v.open_stack(key, ui.Box { w: .Hug, h: .Hug, style: wrap_st })
+        defer v.end(move wg)
+        emit_floating_slot_inner(mut v, "toolbar", spec, r, raw_t, body)
+        return
+    }
+    emit_floating_slot_inner(mut v, key, spec, r, raw_t, body)
+}
+
+/// Emits a Material 3 Expressive `FloatingToolbar` populated with `items` (`>= 48 × 48` pt
+/// touch targets, `Standard` or `Vibrant` color roles, smooth `expanded` collapse/expand).
+pub fn floating_toolbar_items<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ToolbarAction],
+    spec: FloatingToolbarStyle,
+    on_event: fn(ToolbarEvent) -> Msg,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let mo = material.Theme.motion()
+    let r = spec.resolve(scheme, shapes)
+    let pal = floating_action_palette(scheme, spec.color_style, r)
+    let raw_t = sample_floating_expand(mut v, key, spec.expanded, mo)
+    if r.margin > 0.0 {
+        let alpha_t = std.num.clamp<f32>(raw_t, 0.0, 1.0)
+        if !spec.expanded && alpha_t <= COLLAPSE_EPS {
+            return
+        }
+        let wrap_st = v.style(ui.Style {
+            pad: ui.Insets.all(r.margin)
+            transition: .Inherit
+        })
+        let wg: ui.Group = v.open_stack(key, ui.Box { w: .Hug, h: .Hug, style: wrap_st })
+        defer v.end(move wg)
+        emit_floating_items_inner(mut v, "toolbar", items, spec, r, pal, mo, raw_t, on_event)
+        return
+    }
+    emit_floating_items_inner(mut v, key, items, spec, r, pal, mo, raw_t, on_event)
+}
+
+/// Emits an expressive pressable Material 3 `FloatingToolbar` populated with `items`, clipped
+/// circular press ripples (`material.surface.PressAction<ToolbarEvent>`), and springy pressed
+/// corner morphing.
+pub fn press_floating_toolbar<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ToolbarAction],
+    spec: FloatingToolbarStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<ToolbarEvent>) -> Msg,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let mo = material.Theme.motion()
+    let r = spec.resolve(scheme, shapes)
+    let pal = floating_action_palette(scheme, spec.color_style, r)
+    let raw_t = sample_floating_expand(mut v, key, spec.expanded, mo)
+    if r.margin > 0.0 {
+        let alpha_t = std.num.clamp<f32>(raw_t, 0.0, 1.0)
+        if !spec.expanded && alpha_t <= COLLAPSE_EPS {
+            return
+        }
+        let wrap_st = v.style(ui.Style {
+            pad: ui.Insets.all(r.margin)
+            transition: .Inherit
+        })
+        let wg: ui.Group = v.open_stack(key, ui.Box { w: .Hug, h: .Hug, style: wrap_st })
+        defer v.end(move wg)
+        emit_floating_items_pressable_inner(mut v, "toolbar", items, spec, r, pal, mo, raw_t, press, on_action)
+        return
+    }
+    emit_floating_items_pressable_inner(mut v, key, items, spec, r, pal, mo, raw_t, press, on_action)
+}
+
+// ---------------------------------------------------------------------------
+// 7. Floating Toolbar + Companion FAB (`TOOLBAR_TO_FAB_GAP = 8.0` pt)
+// ---------------------------------------------------------------------------
+
+priv fn make_companion_fab_style(
+    color_style: FloatingToolbarColorStyle,
+    fab_spec: FloatingToolbarFabSpec,
+) -> material.FabStyle {
+    material.FabStyle {
+        size: fab_spec.size
+        tone: resolve_companion_fab_tone(color_style, fab_spec.tone)
+        lowered: fab_spec.lowered
+        disabled: fab_spec.disabled
+        min_touch_target: true
+    }
+}
+
+priv fn emit_fab_gap_spacer<Msg>(
+    mut v: ui.View<Msg>,
+    orientation: FloatingToolbarOrientation,
+    gap_pt: f32,
+) {
+    if !(gap_pt > 0.01) { return }
+    match orientation {
+        .Horizontal => v.spacer("fab_gap", .Fixed { pt: gap_pt }, .Fixed { pt: 0.0 })
+        .Vertical => v.spacer("fab_gap", .Fixed { pt: 0.0 }, .Fixed { pt: gap_pt })
+    }
+}
+
+/// Emits a Material 3 Expressive `FloatingToolbar` paired with a companion FAB separated by
+/// `TOOLBAR_TO_FAB_GAP = 8.0` pt (RTL-aware in `Horizontal`, bottom/top in `Vertical`).
+///
+/// Defaults the toolbar shadow elevation to `Elevation.Level1` (unless overridden via
+/// `spec.elevation`). When `spec.expanded` toggles `false`, the toolbar and `8.0` pt gap
+/// smoothly collapse via `DefaultSpatial` while the companion FAB stays visible and active.
+pub fn floating_toolbar_with_fab<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ToolbarAction],
+    spec: FloatingToolbarStyle,
+    fab_spec: FloatingToolbarFabSpec,
+    on_event: fn(ToolbarEvent) -> Msg,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let mo = material.Theme.motion()
+    let r = spec.resolve_with_fab(scheme, shapes)
+    let pal = floating_action_palette(scheme, spec.color_style, r)
+    let fab_st = make_companion_fab_style(spec.color_style, fab_spec)
+    let raw_t = sample_floating_expand(mut v, key, spec.expanded, mo)
+    let alpha_t = std.num.clamp<f32>(raw_t, 0.0, 1.0)
+    let show_bar = spec.expanded || alpha_t > COLLAPSE_EPS
+    let gap_pt = if spec.expanded && std.f32.abs(raw_t - 1.0) < EXPAND_SETTLE_EPS {
+        TOOLBAR_TO_FAB_GAP
+    } else {
+        TOOLBAR_TO_FAB_GAP * alpha_t
+    }
+    let wrap_pad = if r.margin > 0.0 { ui.Insets.all(r.margin) } else { ui.Insets.unset() }
+    let g: ui.Group = match spec.orientation {
+        .Horizontal => v.open_row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, pad: wrap_pad })
+        .Vertical => v.open_col(key, ui.Box { w: .Hug, h: .Hug, align: .Center, pad: wrap_pad })
+    }
+    defer v.end(move g)
+
+    match fab_spec.position {
+        .End => {
+            if show_bar {
+                emit_floating_items_inner(mut v, "toolbar", items, spec, r, pal, mo, raw_t, on_event)
+                emit_fab_gap_spacer(mut v, spec.orientation, gap_pt)
+            }
+            material.fab(mut v, "fab", fab_spec.icon, fab_spec.label, fab_st, on_event(.Fab))
+        }
+        .Start => {
+            material.fab(mut v, "fab", fab_spec.icon, fab_spec.label, fab_st, on_event(.Fab))
+            if show_bar {
+                emit_fab_gap_spacer(mut v, spec.orientation, gap_pt)
+                emit_floating_items_inner(mut v, "toolbar", items, spec, r, pal, mo, raw_t, on_event)
+            }
+        }
+    }
+}
+
+/// Emits an expressive pressable Material 3 `FloatingToolbar` paired with a pressable companion
+/// FAB (`TOOLBAR_TO_FAB_GAP = 8.0` pt, clipped circular press ripples and springy corner morphs
+/// on both toolbar actions and the companion FAB).
+pub fn press_floating_toolbar_with_fab<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [ToolbarAction],
+    spec: FloatingToolbarStyle,
+    fab_spec: FloatingToolbarFabSpec,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<ToolbarEvent>) -> Msg,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let mo = material.Theme.motion()
+    let r = spec.resolve_with_fab(scheme, shapes)
+    let pal = floating_action_palette(scheme, spec.color_style, r)
+    let fab_st = make_companion_fab_style(spec.color_style, fab_spec)
+    let raw_t = sample_floating_expand(mut v, key, spec.expanded, mo)
+    let alpha_t = std.num.clamp<f32>(raw_t, 0.0, 1.0)
+    let show_bar = spec.expanded || alpha_t > COLLAPSE_EPS
+    let gap_pt = if spec.expanded && std.f32.abs(raw_t - 1.0) < EXPAND_SETTLE_EPS {
+        TOOLBAR_TO_FAB_GAP
+    } else {
+        TOOLBAR_TO_FAB_GAP * alpha_t
+    }
+    let wrap_pad = if r.margin > 0.0 { ui.Insets.all(r.margin) } else { ui.Insets.unset() }
+    let g: ui.Group = match spec.orientation {
+        .Horizontal => v.open_row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, pad: wrap_pad })
+        .Vertical => v.open_col(key, ui.Box { w: .Hug, h: .Hug, align: .Center, pad: wrap_pad })
+    }
+    defer v.end(move g)
+
+    match fab_spec.position {
+        .End => {
+            if show_bar {
+                emit_floating_items_pressable_inner(mut v, "toolbar", items, spec, r, pal, mo, raw_t, press, on_action)
+                emit_fab_gap_spacer(mut v, spec.orientation, gap_pt)
+            }
+            material.press_fab(
+                mut v, "fab", fab_spec.icon, fab_spec.label, fab_st,
+                press, on_action, .Fab,
+            )
+        }
+        .Start => {
+            material.press_fab(
+                mut v, "fab", fab_spec.icon, fab_spec.label, fab_st,
+                press, on_action, .Fab,
+            )
+            if show_bar {
+                emit_fab_gap_spacer(mut v, spec.orientation, gap_pt)
+                emit_floating_items_pressable_inner(mut v, "toolbar", items, spec, r, pal, mo, raw_t, press, on_action)
+            }
+        }
+    }
+}
+
+/// Emits a composable-slot `FloatingToolbar` paired with a companion FAB separated by
+/// `TOOLBAR_TO_FAB_GAP = 8.0` pt (RTL-aware in `Horizontal`, bottom/top in `Vertical`).
+pub fn floating_toolbar_content_with_fab<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: FloatingToolbarStyle,
+    fab_spec: FloatingToolbarFabSpec,
+    move on_fab: Msg,
+    body: (mut ui.View<Msg>, move ui.Color) -> (),
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let mo = material.Theme.motion()
+    let r = spec.resolve_with_fab(scheme, shapes)
+    let fab_st = make_companion_fab_style(spec.color_style, fab_spec)
+    let raw_t = sample_floating_expand(mut v, key, spec.expanded, mo)
+    let alpha_t = std.num.clamp<f32>(raw_t, 0.0, 1.0)
+    let show_bar = spec.expanded || alpha_t > COLLAPSE_EPS
+    let gap_pt = if spec.expanded && std.f32.abs(raw_t - 1.0) < EXPAND_SETTLE_EPS {
+        TOOLBAR_TO_FAB_GAP
+    } else {
+        TOOLBAR_TO_FAB_GAP * alpha_t
+    }
+    let wrap_pad = if r.margin > 0.0 { ui.Insets.all(r.margin) } else { ui.Insets.unset() }
+    let g: ui.Group = match spec.orientation {
+        .Horizontal => v.open_row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, pad: wrap_pad })
+        .Vertical => v.open_col(key, ui.Box { w: .Hug, h: .Hug, align: .Center, pad: wrap_pad })
+    }
+    defer v.end(move g)
+
+    match fab_spec.position {
+        .End => {
+            if show_bar {
+                emit_floating_slot_inner(mut v, "toolbar", spec, r, raw_t, body)
+                emit_fab_gap_spacer(mut v, spec.orientation, gap_pt)
+            }
+            material.fab(mut v, "fab", fab_spec.icon, fab_spec.label, fab_st, move on_fab)
+        }
+        .Start => {
+            material.fab(mut v, "fab", fab_spec.icon, fab_spec.label, fab_st, move on_fab)
+            if show_bar {
+                emit_fab_gap_spacer(mut v, spec.orientation, gap_pt)
+                emit_floating_slot_inner(mut v, "toolbar", spec, r, raw_t, body)
+            }
+        }
+    }
+}

@@ -475,17 +475,16 @@ pub fn draw_root_overlays(
         || s.modal_bottom_open
         || s.modal_side_open
         || modal_settings_open
+        || s.demo_modal_rail_open
+        || s.demo_modal_drawer_open
+        || s.search_fullscreen_open
     let show_plain_tip = s.page is .Overlays && s.plain_tip_open && !has_modal
     let show_rich_tip = s.page is .Overlays && s.rich_tip_open && !has_modal
     let show_snackbar = !s.snackbar_host.is_empty() && !has_modal
     let any_active = show_plain_tip
         || show_rich_tip
         || show_snackbar
-        || s.menu_state.open
-        || s.alert_dialog_open
-        || s.fullscreen_dialog_open
-        || s.modal_bottom_open
-        || s.modal_side_open
+        || has_modal
     if !any_active { return }
 
     let c = material.Theme.colors()
@@ -618,7 +617,82 @@ pub fn draw_root_overlays(
             }
         }
 
-        // 6. Collision-aware root Tooltips (Plain & Rich, suppressed while any modal overlay is active).
+        // 6. Dogfooded Modal Theme Settings Side Sheet on Compact/Medium/Expanded viewports!
+        if modal_settings_open {
+            material.sheet.press_modal_side_sheet(
+                mut v, "modal_settings_sheet", true, "Theme Settings",
+                material.sheet.SideSheetSpec {
+                    width: 320.0
+                    show_close: true
+                    dismiss_on_scrim: true
+                    dismiss_on_escape: true
+                },
+                s.press, wrap_interact, .CloseSettings,
+            ) { mut v, move _fg =>
+                draw_settings_pane(s, wc, true, mut v)
+            }
+        }
+
+        // 7. Batch 6 Modal Expanded Navigation Rail overlay
+        if s.demo_modal_rail_open {
+            material.navigation.press_modal_navigation_rail(
+                mut v, "modal_nav_rail", true,
+                demo_nav_destinations(),
+                demo_nav_dest_id(s.demo_nav_index),
+                material.navigation.NavRailStyle {
+                    mode: .ModalExpanded
+                    width: 260.0
+                    dismiss_on_scrim: true
+                    dismiss_on_escape: true
+                    pane_title: "Modal navigation rail"
+                    shared_tag: "demo_modal_rail"
+                },
+                s.press, wrap_interact,
+                { i => .SelectDemoModalRail { index: i } },
+                .CloseDemoModalRail,
+            )
+        }
+
+        // 8. Batch 6 Modal Navigation Drawer overlay
+        if s.demo_modal_drawer_open {
+            material.navigation.press_modal_navigation_drawer(
+                mut v, "modal_nav_drawer", true,
+                demo_drawer_items(),
+                demo_drawer_dest_id(s.demo_drawer_index),
+                material.navigation.NavDrawerStyle {
+                    variant: .Modal
+                    width: 300.0
+                    dismiss_on_scrim: true
+                    dismiss_on_escape: true
+                    pane_title: "Modal navigation drawer"
+                    shared_tag: "demo_modal_drawer"
+                },
+                s.press, wrap_interact,
+                { i => .SelectDemoModalDrawer { index: i } },
+                .CloseDemoModalDrawer,
+            )
+        }
+
+        // 9. Batch 6 Full-Screen Search View overlay
+        if s.search_fullscreen_open {
+            material.search.press_search_view(
+                mut v, "fullscreen_search_view", true,
+                "Search M3E pages",
+                s.search_field,
+                material.search.SearchViewStyle {
+                    variant: .FullScreen
+                    elevation: .Level3
+                    show_clear: true
+                    dismiss_on_escape: true
+                },
+                s.press, wrap_search_change, wrap_search_action,
+                "Search showcase pages",
+            ) { mut v, move _bfg =>
+                draw_search_results(s, "full", mut v)
+            }
+        }
+
+        // 10. Collision-aware root Tooltips (Plain & Rich, suppressed while any modal overlay is active).
         if show_plain_tip {
             material.tooltip.plain_tooltip_overlay(
                 mut v,
