@@ -419,7 +419,9 @@ test "Batch 3 showcase pages (Actions & FABs, Progress, Selection) interact clea
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     let prog_p = main.child("body_progress").child("page_progress")
     w.input_with(mut s, .Activate { id: prog_p.child("prog_top").child("prog_top_r").child("prog_step") }, draw, on)
-    assert s.progress_phase > 0.3
+    assert s.progress_base_ms == 325u64
+    assert Model.linear_indeterminate_phase_at(s.progress_base_ms) > 0.4
+    assert Model.circular_indeterminate_phase_at(s.progress_base_ms) > 0.3
     w.input_with(mut s, .Activate { id: prog_p.child("linear_card").child("linc").child("pct_grid").child("pv_100") }, draw, on)
     assert s.progress_value == 1.0
 
@@ -439,7 +441,7 @@ test "Batch 3 showcase pages (Actions & FABs, Progress, Selection) interact clea
     assert s.sel_radio == 2u64
 }
 
-test "rapid Progress Animate -> Pause -> Animate and page navigation never spawn duplicate ProgressTick chains" {
+test "rapid Progress Animate -> Pause -> Animate, 20 Hz ticks, and 1750 ms hitches track true wall-clock time" {
     let s = Model.new()
     s.page = .Progress
     let sh = ui.FakeShell {}
@@ -447,36 +449,215 @@ test "rapid Progress Animate -> Pause -> Animate and page navigation never spawn
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 
     let play_btn = ui.key("scaffold").child("shell").child("main").child("body_progress").child("page_progress").child("prog_top").child("prog_top_r").child("prog_play")
-    let start_ms = s.loading_state.elapsed_ms
 
-    // Anchor clock at 10 ms, then click Animate -> Pause -> Animate rapidly within one 33 ms interval!
+    // Anchor clock at 10 ms, then click Animate -> Pause -> Animate rapidly within one 16 ms interval!
     w.input_with(mut s, .Tick { now_ns: 10_000_000u64 }, draw, on)
-    w.input_with(mut s, .Activate { id: play_btn }, draw, on) // gen 1, due at 43 ms
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: play_btn }, draw, on) // gen 1, due at 26 ms
     assert s.progress_animating && s.progress_timer_gen == 1u64
     w.input_with(mut s, .Tick { now_ns: 15_000_000u64 }, draw, on)
-    w.input_with(mut s, .Activate { id: play_btn }, draw, on) // gen 2 (paused)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: play_btn }, draw, on) // gen 2 (paused at +5 ms)
     assert !s.progress_animating && s.progress_timer_gen == 2u64
+    assert s.progress_base_ms == 5u64
     w.input_with(mut s, .Tick { now_ns: 20_000_000u64 }, draw, on)
-    w.input_with(mut s, .Activate { id: play_btn }, draw, on) // gen 3, due at 53 ms
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: play_btn }, draw, on) // gen 3, due at 36 ms
     assert s.progress_animating && s.progress_timer_gen == 3u64
 
-    // At 45 ms, gen 1's stale timer fires -> MUST be ignored (0 ms elapsed advance)!
-    w.input_with(mut s, .Tick { now_ns: 45_000_000u64 }, draw, on)
-    assert s.loading_state.elapsed_ms == start_ms
+    // At 30 ms, gen 1's stale timer fires -> MUST be ignored (0 live ticks)!
+    w.input_with(mut s, .Tick { now_ns: 30_000_000u64 }, draw, on)
+    assert s.progress_tick_count == 0u64
 
-    // At 55 ms, gen 3's live timer fires -> advances by EXACTLY one 33 ms tick (not 66 ms)!
-    w.input_with(mut s, .Tick { now_ns: 55_000_000u64 }, draw, on)
-    assert s.loading_state.elapsed_ms == start_ms + 33u64
+    // At 40 ms, gen 3's live timer fires -> exactly 1 live tick (not 2)!
+    w.input_with(mut s, .Tick { now_ns: 40_000_000u64 }, draw, on)
+    assert s.progress_tick_count == 1u64
 
-    // Navigating away via '1' (Home) and back via '9' (Progress) + re-enabling invalidates gen 3's queued timer!
+    // Navigating away via '1' (Home) and back via '9' (Progress) invalidates gen 3's queued timer!
     let gen3 = s.progress_timer_gen
     w.input_with(mut s, .Key { key: .Char { ch: '1' } }, draw, on)
     assert !s.progress_animating && s.page is .Home
     w.input_with(mut s, .Key { key: .Char { ch: '9' } }, draw, on)
     assert s.page is .Progress
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let after_nav_ms = s.loading_state.elapsed_ms
+    let ticks_before = s.progress_tick_count
     let stale_cmds = on(mut s, .Direct(.ProgressTick { gen: gen3 }), ui.Cmds.new<Msg>())
-    assert s.loading_state.elapsed_ms == after_nav_ms
+    assert s.progress_tick_count == ticks_before
     assert stale_cmds.len() == 0u64
+
+    // Wall-clock 20 Hz (50 ms ticks) + 1750 ms hitch verification against Compose M3 1.4.0 cycles:
+    let sw = Model.new()
+    sw.page = .Progress
+    let ww = ui.Scene.open<Msg>(2048, 1280.0, 860.0)
+    ww.input_with(mut sw, .Tick { now_ns: 100_000_000u64 }, draw, on)
+    ww.invalidate()
+    let _ = ww.step_with(sw, mut sh, ui.OutlineText {}, draw)
+    ww.input_with(mut sw, .Activate { id: play_btn }, draw, on)
+    assert sw.progress_animating && sw.progress_start_ns == 100_000_000u64
+
+    // Drive 120 ticks at 20 Hz (50 ms each = 6000 ms elapsed wall-clock time).
+    for i in 1u64..121u64 {
+        let t_ns = 100_000_000u64 + i * 50_000_000u64
+        ww.input_with(mut sw, .Tick { now_ns: t_ns }, draw, on)
+        let _ = ww.step_with(sw, mut sh, ui.OutlineText {}, draw)
+    }
+    let live_6000 = sw.progress_elapsed_ms(ww.now_ns)
+    assert live_6000 == 6000u64
+    // Circular (CIRCULAR_INDETERMINATE_MS == 6000 ms) wrapped exact 1 full cycle back to 0.25!
+    assert std.f32.abs(Model.circular_indeterminate_phase_at(live_6000) - 0.25) < 0.001
+
+    // Single 1750 ms frame hitch -> advances by exact 1750 ms (not 16/33 ms), wrapping Linear exactly once!
+    let lin_before_hitch = Model.linear_indeterminate_phase_at(live_6000)
+    let t_hitch = ww.now_ns + material.LINEAR_INDETERMINATE_MS * 1_000_000u64
+    ww.input_with(mut sw, .Tick { now_ns: t_hitch }, draw, on)
+    let _ = ww.step_with(sw, mut sh, ui.OutlineText {}, draw)
+    let live_after_hitch = sw.progress_elapsed_ms(ww.now_ns)
+    assert live_after_hitch == live_6000 + material.LINEAR_INDETERMINATE_MS
+    assert std.f32.abs(Model.linear_indeterminate_phase_at(live_after_hitch) - lin_before_hitch) < 0.001
+}
+
+priv fn assert_focus_ring_unclipped(
+    mut w: ui.Scene<Msg>,
+    mut s: Model,
+    mut sh: ui.Window,
+    vw: f32,
+    vh: f32,
+    id: ui.Id,
+) {
+    w.eph.focus = id
+    w.eph.pointer_focus = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.shown.focus_anchor != ui.NO_NODE
+    let found = false
+    for q in sh.core.fb.quads.view_of() {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0].to_f32() - 1.5) < 0.05 && f[3].to_f32() < 0.01 && ink[3].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            // Focus ring quad must lie strictly inside the viewport rect.
+            assert r[0] >= -0.5 && r[1] >= -0.5
+            assert r[0] + r[2] <= vw + 0.5 && r[1] + r[3] <= vh + 0.5
+            // And when clipped by an ancestor (e.g. v.scroll), strictly inside its clip rect.
+            if cl[2] > 0.0 && cl[3] > 0.0 {
+                assert r[0] >= cl[0] - 0.5 && r[1] >= cl[1] - 0.5
+                assert r[0] + r[2] <= cl[0] + cl[2] + 0.5 && r[1] + r[3] <= cl[1] + cl[3] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+priv fn find_focus_ring_red(quads: [ui.engine.QuadInst]) -> Option<f32> {
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let s = std.simd.f16x4.to_array(q.second_ink)
+        let bw = b[0].to_f32()
+        let fa = f[3].to_f32()
+        let sa = s[3].to_f32()
+        if std.f32.abs(bw - 1.5) < 0.05 && fa < 0.01 && sa > 0.5 {
+            return .Some(s[0].to_f32())
+        }
+    }
+    .None
+}
+
+test "Wasm surface syncs Light/Dark focus ring polarity immediately and binds focus_for across demo controls" {
+    // 1. Wasm surface Light/Dark focus ring ink polarity via real step_surface + read_surface_quads.
+    let handle = open_surface(1280.0, 860.0, false)
+    assert handle != 0u64
+    let hdr: [u32; 32] = [0u32; 32]
+    let zero_q = ui.engine.quad(
+        ui.Rect.zero(), ui.Rect.zero(), 0u32, 0u32, 0.0, 0.0,
+        ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, 0.0,
+    )
+    assert step_surface(handle, 16_000_000u64, ui.engine.EV_RESIZE, 0u32, 1280i32 * 16i32, 860i32 * 16i32, mut hdr) == 1u32
+    // Keyboard Tab focus in Dark mode -> FLAG_RING set with light ink (> 0.4 linear red).
+    assert step_surface(handle, 32_000_000u64, ui.engine.EV_KEY, 0u32, 9i32, 0i32, mut hdr) == 1u32
+    assert (hdr[1] & ui.web.FLAG_RING) != 0u32
+    let n_dark = hdr[2].to_u64()
+    let q_dark = Vec.filled<ui.engine.QuadInst>(n_dark, zero_q)
+    let got_dark = read_surface_quads(handle, mut q_dark.slice_mut(0u64, n_dark)).to_u64()
+    let .Some(dark_r) = find_focus_ring_red(q_dark.slice(0u64, got_dark)) else { assert false; return }
+    assert dark_r > 0.4
+
+    // Activate top_brightness via A11Y press to flip Dark -> Light on this exact frame!
+    let top_bright_id = ui.key("scaffold").child("shell").child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions").child("top_brightness")
+    let lo = (top_bright_id.bits & 0xffffffffu64).to_i32()
+    let hi = ((top_bright_id.bits >> 32u64) & 0xffffffffu64).to_i32()
+    assert step_surface(handle, 48_000_000u64, ui.engine.EV_A11Y_ACTION, 1u32, lo, hi, mut hdr) == 1u32
+    // Keyboard Tab focus in Light mode -> FLAG_RING set with dark ink (< 0.1 linear red).
+    assert step_surface(handle, 64_000_000u64, ui.engine.EV_KEY, 0u32, 9i32, 0i32, mut hdr) == 1u32
+    assert (hdr[1] & ui.web.FLAG_RING) != 0u32
+    let n_light = hdr[2].to_u64()
+    let q_light = Vec.filled<ui.engine.QuadInst>(n_light, zero_q)
+    let got_light = read_surface_quads(handle, mut q_light.slice_mut(0u64, n_light)).to_u64()
+    let .Some(light_r) = find_focus_ring_red(q_light.slice(0u64, got_light)) else { assert false; return }
+    assert light_r < 0.1
+    assert close_surface(handle)
+
+    // 2. Verify emitted focus-ring quad bounds lie strictly inside BOTH their clip rect AND
+    //    the viewport rect across Desktop, Compact 390x730 bottom bar, and Short 680x320 rail!
+    let s = Model.new()
+    s.settings_open = true
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(2048, 1280.0, 1400.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    let sc = ui.key("scaffold")
+    let shell = sc.child("shell")
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("nav").child("rail_col").child("rail_items").child("nav_home_wrap").child("nav_home"))
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions").child("top_settings"))
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("supporting").child("content").child("settings_inner").child("sec_seed").child("seed_dots").child("seed_dot_0"))
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("main").child("body_home").child("page_home").child("home_cards").child("card_color"))
+
+    // Compact 390x730 bottom nav bar tabs (Progress & Selection): ring stays strictly above viewport bottom!
+    let sm = Model.new()
+    let wm = ui.Scene.open<Msg>(2048, 390.0, 730.0)
+    wm.prefer(.Instant)
+    let _ = wm.step_with(sm, mut sh, ui.OutlineText {}, draw)
+    assert_focus_ring_unclipped(mut wm, mut sm, mut sh, 390.0, 730.0, sc.child("shell").child("nav").child("bar_items").child("nav_progress_wrap").child("nav_progress"))
+    assert_focus_ring_unclipped(mut wm, mut sm, mut sh, 390.0, 730.0, sc.child("shell").child("nav").child("bar_items").child("nav_selection_wrap").child("nav_selection"))
+
+    // Short 680x250 actual web drawing surface (680x320 viewport minus footer):
+    // EVERY fully-visible control keeps its emitted focus ring strictly inside clip & viewport!
+    let s680 = Model.new()
+    let w680 = ui.Scene.open<Msg>(2048, 680.0, 250.0)
+    w680.prefer(.Instant)
+    let _ = w680.step_with(s680, mut sh, ui.OutlineText {}, draw)
+    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, shell.child("nav").child("rail_col").child("rail_items").child("nav_home_wrap").child("nav_home"))
+    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, shell.child("nav").child("rail_col").child("rail_theme_mode"))
+    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, shell.child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions").child("top_brightness"))
+    assert_focus_ring_unclipped(mut w680, mut s680, mut sh, 680.0, 250.0, shell.child("main").child("top_bar").child("top_wrap").child("bar_row").child("top_actions").child("top_settings"))
+
+    // Icons tile, Surfaces tile, MotionShapes preset, and Selection switch focus rings.
+    s.settings_open = false
+    s.page = .Icons
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("main").child("body_icons").child("page_icons").child("icons_grid").child("ic_0"))
+
+    s.page = .Surfaces
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("main").child("body_surfaces").child("page_surfaces").child("int_grid").child("is_tonal"))
+
+    s.page = .MotionShapes
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("main").child("body_motion_shapes").child("page_motion_shapes").child("morph_card").child("morph_col").child("morph_row").child("preset_wrap").child("presets_grid").child("sh_0"))
+
+    s.page = .Selection
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert_focus_ring_unclipped(mut w, mut s, mut sh, 1280.0, 1400.0, shell.child("main").child("body_selection").child("page_selection").child("sw_card").child("swc").child("sw_row_0"))
 }

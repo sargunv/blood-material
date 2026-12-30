@@ -17,7 +17,6 @@ fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
     .Interact(move act)
 }
 
-@derive(Copy)
 struct Harness {
     dark: bool = true
     checked_std: bool = false
@@ -506,11 +505,42 @@ test "icon toggle buttons check/uncheck tokens, morph Round<->Square via spring,
     assert sem_f1.role is .Button
     assert (sem_f1.flags & ui.SELECTABLE) != 0u8 && (sem_f1.flags & ui.SELECTED) != 0u8
 
-    // Mid-flight after 32ms: radius is actively springing from 20 -> 12.
+    // Mid-flight after 32ms: radius is actively springing from 20 -> 12 AND FastEffects
+    // cross-fades bg, fg, border, and border_w across all 4 variants + press_icon_toggle_button.
     w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(std_mid) = w.slab.shown.find(tg_std.child("pill")) else { assert false; return }
     let .Some(fil_mid) = w.slab.shown.find(tg_filled.child("pill")) else { assert false; return }
+    let .Some(ton_mid) = w.slab.shown.find(tg_tonal.child("pill")) else { assert false; return }
+    let .Some(out_mid) = w.slab.shown.find(tg_outlined.child("pill")) else { assert false; return }
+    let pt_filled = root.child("pressable").child("pt_filled")
+    let .Some(pt_mid) = w.slab.shown.find(pt_filled.child("pill")) else { assert false; return }
+
     assert w.slab.shown.style[fil_mid].radius < 20.0
+    let .Some(std_mid_fg) = w.slab.shown.style[std_mid].color else { assert false; return }
+    assert std_mid_fg != scheme.on_surface_variant && std_mid_fg != scheme.primary
+
+    let fil_off_bg = material.surface.surface_at(scheme, .Level2)
+    let .Some(fil_mid_bg) = w.slab.shown.style[fil_mid].bg else { assert false; return }
+    let .Some(fil_mid_fg) = w.slab.shown.style[fil_mid].color else { assert false; return }
+    assert fil_mid_bg != fil_off_bg && fil_mid_bg != scheme.primary
+    assert fil_mid_fg != scheme.on_surface_variant && fil_mid_fg != scheme.on_primary
+
+    let .Some(pt_mid_bg) = w.slab.shown.style[pt_mid].bg else { assert false; return }
+    let .Some(pt_mid_fg) = w.slab.shown.style[pt_mid].color else { assert false; return }
+    assert pt_mid_bg != fil_off_bg && pt_mid_bg != scheme.primary
+    assert pt_mid_fg != scheme.on_surface_variant && pt_mid_fg != scheme.on_primary
+
+    let .Some(ton_mid_bg) = w.slab.shown.style[ton_mid].bg else { assert false; return }
+    assert ton_mid_bg != scheme.secondary && ton_mid_bg != scheme.secondary_container
+
+    let .Some(out_mid_bg) = w.slab.shown.style[out_mid].bg else { assert false; return }
+    let .Some(out_mid_bd) = w.slab.shown.style[out_mid].border else { assert false; return }
+    assert out_mid_bg.a > 0.0 && out_mid_bg.a < 1.0
+    assert out_mid_bg.r == scheme.inverse_surface.r
+    assert out_mid_bd.a > 0.0 && out_mid_bd.a < 1.0
+    assert out_mid_bd.r == scheme.outline_variant.r
+    assert w.slab.shown.style[out_mid].border_w > 0.0 && w.slab.shown.style[out_mid].border_w < 1.0
 
     // Settled after 800ms: Round->Square (12pt) and Square(checked=false)->Square (12pt) settle cleanly.
     w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_harness, on_harness)
@@ -851,6 +881,8 @@ test "warm-frame icon button draw allocates zero heap memory" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
     let before = std.perf.heap_allocs()
+    s.checked_filled = true
+    s.checked_outlined = true
     for i in 1u64..=10u64 {
         w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)

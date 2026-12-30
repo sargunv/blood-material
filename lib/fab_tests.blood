@@ -578,9 +578,10 @@ test "fab_menu and press_fab_menu morph toggle to circular 56x56 Close button, m
     assert ir1.bottom() < st1.y
     assert std.f32.abs(ir0.right() - st1.right()) < 1.0
     let .Some(iix0) = w.slab.shown.find(it0) else { assert false; return }
+    let .Some(iix3) = w.slab.shown.find(it3) else { assert false; return }
     assert w.slab.shown.style[iix0].radius == 28.0
-    assert w.slab.shown.style[iix0].fade_enter && w.slab.shown.style[iix0].fade_exit
-    assert w.slab.shown.style[iix0].enter_dy == 8.0
+    assert w.slab.shown.style[iix0].opacity == 1.0 && w.slab.shown.style[iix0].scale == 1.0
+    assert w.slab.shown.alpha[iix0] == 1.0 && w.slab.shown.alpha[iix3] == 1.0
     assert w.slab.shown.style[iix0].bg == .Some(scheme.primary_container)
     let it0_lbl = it0.child("content").child("label")
     let .Some(it0_lbl_ix) = w.slab.shown.find(it0_lbl) else { assert false; return }
@@ -625,6 +626,277 @@ test "fab_menu and press_fab_menu morph toggle to circular 56x56 Close button, m
     w.input_with(mut s, .Up { x: pm_r1.x + pm_r1.w * 0.5, y: pm_r1.y + pm_r1.h * 0.5 }, draw_inline_menus, on_harness)
     assert !s.press.is_pressed(pm_it1)
     assert !s.press_menu_open && s.menu_selects == 1 && s.last_menu_item == 1
+}
+
+test "fab_menu and press_fab_menu smoothly morph toggle geometry, colors, icon, and bottom-to-top item stagger mid-flight" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 720.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let root = ui.key("root")
+    let sm_root = root.child("stateless_menu")
+    let sm_toggle = sm_root.child("toggle")
+    let pm_root = root.child("press_menu")
+    let pm_toggle = pm_root.child("toggle")
+    let pm_pill = pm_toggle.child("pill")
+
+    // Open stateless Medium FAB Menu (80pt r=20 PrimaryContainer -> 56pt r=28 Primary).
+    w.input_with(mut s, .Activate { id: sm_toggle }, draw_inline_menus, on_harness)
+    assert s.menu_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+
+    // Mid-flight at 24ms: FastEffects bg/fg smoothly cross-fade via mix_srgb (never teleporting in 1 frame).
+    w.input_with(mut s, .Tick { now_ns: 24_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    let .Some(t24) = w.slab.shown.find(sm_toggle) else { assert false; return }
+    assert w.slab.shown.style[t24].bg != .Some(scheme.primary_container)
+    assert w.slab.shown.style[t24].bg != .Some(scheme.primary)
+    assert w.slab.shown.style[t24].color != .Some(scheme.on_primary_container)
+    assert w.slab.shown.style[t24].color != .Some(scheme.on_primary)
+    assert w.slab.shown.style[t24].transition is .Inherit
+
+    // Mid-flight at 64ms: DefaultSpatial morphs size (80 -> 56), radius (20 -> 28), icon spin/scale,
+    // and bottom-to-top item stagger (bottom item closest to Close button opens ahead of top item).
+    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    let .Some(t64) = w.slab.shown.find(sm_toggle) else { assert false; return }
+    let r64 = w.slab.shown.presented[t64]
+    assert r64.w < 80.0 && r64.w > 56.0
+    assert r64.h < 80.0 && r64.h > 56.0
+    assert w.slab.shown.style[t64].radius > 20.0 && w.slab.shown.style[t64].radius < 28.0
+    let ic_id = sm_toggle.child("content").child("icon")
+    let .Some(ic64) = w.slab.shown.find(ic_id) else { assert false; return }
+    assert w.slab.shown.presented[ic64].w < 28.0 && w.slab.shown.presented[ic64].w > 24.0
+    // Verify Add <-> Close canvas stroke is pure (no idle redraw loop) and tilted mid-rotation (0° < angle < 45°).
+    let .Some(ic_node) = w.slab.v.decl.find(ic_id) else { assert false; return }
+    let saw_canvas = false
+    for rec in w.slab.v.decl.canvases {
+        if rec.node == ic_node {
+            saw_canvas = true
+            assert rec.pure && (rec.to - rec.from) == 2u32 && rec.dropped == 0u32
+            let st0 = w.slab.v.decl.strokes[rec.from.to_u64()]
+            let a = std.simd.f32x4.to_array(st0.ctrl)
+            let b = std.simd.f32x4.to_array(st0.end_w)
+            let dx = std.f32.abs(b[0u64] - a[0u64])
+            let dy = std.f32.abs(b[1u64] - a[1u64])
+            assert dx > 2.0 && dy > 0.5 && dx > dy + 0.5
+        }
+    }
+    assert saw_canvas
+
+    let items_id = sm_root.child("items")
+    let .Some(i0) = w.slab.shown.find(items_id.child("spark")) else { assert false; return }
+    let .Some(i1) = w.slab.shown.find(items_id.child("pal")) else { assert false; return }
+    let .Some(i2) = w.slab.shown.find(items_id.child("star")) else { assert false; return }
+    let .Some(i3) = w.slab.shown.find(items_id.child("lock")) else { assert false; return }
+    let op0 = w.slab.shown.alpha[i0]
+    let op1 = w.slab.shown.alpha[i1]
+    let op2 = w.slab.shown.alpha[i2]
+    let op3 = w.slab.shown.alpha[i3]
+    // Bottom-to-top cascade in presented alpha: lock (bottom) > star > pal >= spark (top).
+    assert op3 > op2 && op2 > op1 && op1 >= op0 && op3 > op0
+    assert w.slab.shown.style[i3].scale > w.slab.shown.style[i0].scale
+    // Record mid-flight vertical span from top item's anchored bottom to toggle top (pure slide).
+    let gap_mid = w.slab.shown.presented[t64].y - w.slab.shown.presented[i3].bottom()
+    let span_mid = w.slab.shown.presented[t64].y - w.slab.shown.presented[i0].bottom()
+
+    // Mid-flight layout stays clean with 0 strict lint findings.
+    let mid_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 720.0, 480.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert mid_findings.len() == 0
+
+    // Settled open at 900ms: all items at alpha=1, scale=1, exact M3E 8pt trigger & 4pt item gaps;
+    // toggle at 56x56 r=28 Primary.
+    w.input_with(mut s, .Tick { now_ns: 900_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    let .Some(t_s) = w.slab.shown.find(sm_toggle) else { assert false; return }
+    let .Some(i0_s) = w.slab.shown.find(items_id.child("spark")) else { assert false; return }
+    let .Some(i1_s) = w.slab.shown.find(items_id.child("pal")) else { assert false; return }
+    let .Some(i3_s) = w.slab.shown.find(items_id.child("lock")) else { assert false; return }
+    assert w.slab.shown.alpha[i0_s] == 1.0 && w.slab.shown.style[i0_s].scale == 1.0
+    assert w.slab.shown.alpha[i3_s] == 1.0 && w.slab.shown.style[i3_s].scale == 1.0
+    let gap_settled = w.slab.shown.presented[t_s].y - w.slab.shown.presented[i3_s].bottom()
+    let span_settled = w.slab.shown.presented[t_s].y - w.slab.shown.presented[i0_s].bottom()
+    let top_gap_settled = w.slab.shown.presented[i1_s].y - w.slab.shown.presented[i0_s].bottom()
+    assert std.f32.abs(gap_settled - material.FAB_MENU_TRIGGER_GAP) < 0.5
+    assert std.f32.abs(top_gap_settled - material.FAB_MENU_ITEM_GAP) < 0.5
+    assert gap_settled - gap_mid > 1.0 && span_settled - span_mid > 4.0
+    let .Some(ic_s) = w.slab.shown.find(sm_toggle.child("content").child("icon")) else { assert false; return }
+    assert std.f32.abs(w.slab.shown.presented[ic_s].w - 24.0) < 0.5
+
+    // Close via Escape -> toggle smoothly morphs back (blended bg at +24ms, intermediate size/radius at +64ms).
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_inline_menus, on_harness)
+    assert !s.menu_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    w.input_with(mut s, .Tick { now_ns: 924_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    let .Some(c24) = w.slab.shown.find(sm_toggle) else { assert false; return }
+    assert w.slab.shown.style[c24].bg != .Some(scheme.primary)
+    assert w.slab.shown.style[c24].bg != .Some(scheme.primary_container)
+    w.input_with(mut s, .Tick { now_ns: 964_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    let .Some(c64) = w.slab.shown.find(sm_toggle) else { assert false; return }
+    assert w.slab.shown.presented[c64].w > 56.0 && w.slab.shown.presented[c64].w < 80.0
+    assert w.slab.shown.style[c64].radius > 20.0 && w.slab.shown.style[c64].radius < 28.0
+
+    // Settled closed at 1900ms: toggle returns to 80x80 r=20 PrimaryContainer.
+    w.input_with(mut s, .Tick { now_ns: 1_900_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    let .Some(c_end) = w.slab.shown.find(sm_toggle) else { assert false; return }
+    assert std.f32.abs(w.slab.shown.presented[c_end].w - 80.0) < 0.5
+    assert std.f32.abs(w.slab.shown.style[c_end].radius - 20.0) < 0.5
+    assert w.slab.shown.style[c_end].bg == .Some(scheme.primary_container)
+
+    // Verify press_fab_menu (Small 40pt Tertiary -> 56pt TertiaryContainer) performs genuine
+    // dual-glyph custom-icon cross-fade (Sparkles + Close BOTH mounted during 0 < menu_fx < 1).
+    w.input_with(mut s, .Activate { id: pm_toggle }, draw_inline_menus, on_harness)
+    assert s.press_menu_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    w.input_with(mut s, .Tick { now_ns: 1_924_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    let .Some(p24) = w.slab.shown.find(pm_pill) else { assert false; return }
+    assert w.slab.shown.style[p24].bg != .Some(scheme.tertiary)
+    assert w.slab.shown.style[p24].bg != .Some(scheme.tertiary_container)
+    let pm_out = pm_pill.child("content").child("out")
+    let pm_in = pm_pill.child("content").child("in")
+    let .Some(pout_ix) = w.slab.shown.find(pm_out) else { assert false; return }
+    let .Some(pin_ix) = w.slab.shown.find(pm_in) else { assert false; return }
+    assert w.slab.shown.find(pm_out.child("icon")) is .Some(_)
+    assert w.slab.shown.find(pm_in.child("icon")) is .Some(_)
+    let out_a = w.slab.shown.alpha[pout_ix]
+    let in_a = w.slab.shown.alpha[pin_ix]
+    assert out_a > 0.01 && in_a > 0.01
+    assert std.f32.abs((out_a + in_a) - 1.0) < 0.02
+
+    w.input_with(mut s, .Tick { now_ns: 1_964_000_000u64 }, draw_inline_menus, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_inline_menus)
+    let .Some(p64) = w.slab.shown.find(pm_pill) else { assert false; return }
+    assert w.slab.shown.presented[p64].w > 40.0 && w.slab.shown.presented[p64].w < 56.0
+    let pm_items = pm_root.child("items")
+    let .Some(pi0) = w.slab.shown.find(pm_items.child("spark")) else { assert false; return }
+    let .Some(pi3) = w.slab.shown.find(pm_items.child("lock")) else { assert false; return }
+    assert w.slab.shown.alpha[pi3] > w.slab.shown.alpha[pi0]
+}
+
+test "Standard fab_menu slides presented item y upward and keeps monotone presented alpha under rapid open-close-reopen" {
+    let s = Harness { menu_open: false }
+    let w = ui.Scene.open<Msg>(512, 480.0, 520.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+
+    let menu_root = ui.key("screen").child("fab_overlay").child("anchor").child("bottom_row").child("menu")
+    let toggle_id = menu_root.child("toggle")
+    let items_id = menu_root.child("items")
+    let top_id = items_id.child("a")
+    let mid_id = items_id.child("b")
+    let bot_id = items_id.child("c")
+
+    // 1. Open at 0ms on Standard (56 -> 56) menu where toggle.y is stationary -> measure real presented.y slide!
+    w.input_with(mut s, .Activate { id: toggle_id }, draw_scrim_menu, on_harness)
+    assert s.menu_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_scrim_menu, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+    let .Some(top_32) = rect_of(w.slab.shown, top_id) else { assert false; return }
+    let .Some(bot_32) = rect_of(w.slab.shown, bot_id) else { assert false; return }
+
+    // 2. Rapid close at 64ms -> reopen at 96ms -> sweep through 320ms verifying monotone bottom >= mid >= top alpha!
+    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_scrim_menu, on_harness)
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_scrim_menu, on_harness)
+    assert !s.menu_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+
+    w.input_with(mut s, .Tick { now_ns: 96_000_000u64 }, draw_scrim_menu, on_harness)
+    w.input_with(mut s, .Activate { id: toggle_id }, draw_scrim_menu, on_harness)
+    assert s.menu_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+
+    let saw_strict_stagger = false
+    for step in 0u64..=7u64 {
+        let now_ns = 96_000_000u64 + step * 32_000_000u64
+        w.input_with(mut s, .Tick { now_ns }, draw_scrim_menu, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+        let .Some(it_top) = w.slab.shown.find(top_id) else { assert false; return }
+        let .Some(it_mid) = w.slab.shown.find(mid_id) else { assert false; return }
+        let .Some(it_bot) = w.slab.shown.find(bot_id) else { assert false; return }
+        let a_top = w.slab.shown.alpha[it_top]
+        let a_mid = w.slab.shown.alpha[it_mid]
+        let a_bot = w.slab.shown.alpha[it_bot]
+        assert a_bot >= a_mid && a_mid >= a_top
+        if a_bot > a_top + 0.05 { saw_strict_stagger = true }
+    }
+    assert saw_strict_stagger
+
+    // 3. Settled at 900ms: presented.y rose upward by > 2.0 pt on BOTH bottom and top items!
+    w.input_with(mut s, .Tick { now_ns: 900_000_000u64 }, draw_scrim_menu, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+    let .Some(top_s) = rect_of(w.slab.shown, top_id) else { assert false; return }
+    let .Some(bot_s) = rect_of(w.slab.shown, bot_id) else { assert false; return }
+    assert bot_32.y - bot_s.y > 2.0
+    assert top_32.y - top_s.y > 2.0
+
+    let settled_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 520.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert settled_findings.len() == 0
+
+    // 4. Close at 900ms -> animated reverse dismissal: at +32ms (932ms), all 3 item pills are
+    // still visibly present with descending opacity (0 < top <= mid <= bot < 1.0), moving
+    // downward (presented.y increasing), AND clicking them fires zero actions!
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_scrim_menu, on_harness)
+    assert !s.menu_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+    w.input_with(mut s, .Tick { now_ns: 932_000_000u64 }, draw_scrim_menu, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+
+    let .Some(ctop) = w.slab.shown.find(top_id) else { assert false; return }
+    let .Some(cmid) = w.slab.shown.find(mid_id) else { assert false; return }
+    let .Some(cbot) = w.slab.shown.find(bot_id) else { assert false; return }
+    let top_ca = w.slab.shown.alpha[ctop]
+    let mid_ca = w.slab.shown.alpha[cmid]
+    let bot_ca = w.slab.shown.alpha[cbot]
+    assert top_ca > 0.0 && top_ca <= mid_ca && mid_ca <= bot_ca && bot_ca < 1.0
+    let ctop_r = w.slab.shown.presented[ctop]
+    let cbot_r = w.slab.shown.presented[cbot]
+    assert ctop_r.y > top_s.y && cbot_r.y > bot_s.y
+
+    // Dismissed items are immediately non-interactive: clicking or activating them fires zero actions,
+    // and mid-exit layout passes strict lint with 0 findings.
+    let mid_close_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 520.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert mid_close_findings.len() == 0
+    let selects_before = s.menu_selects
+    w.input_with(mut s, .Down { x: cbot_r.x + cbot_r.w * 0.5, y: cbot_r.y + cbot_r.h * 0.5 }, draw_scrim_menu, on_harness)
+    w.input_with(mut s, .Up { x: cbot_r.x + cbot_r.w * 0.5, y: cbot_r.y + cbot_r.h * 0.5 }, draw_scrim_menu, on_harness)
+    w.input_with(mut s, .Activate { id: bot_id }, draw_scrim_menu, on_harness)
+    assert s.menu_selects == selects_before
+
+    // Animated dismissal frames allocate zero heap memory.
+    let before_close = std.perf.heap_allocs()
+    for step in 1u64..=6u64 {
+        w.input_with(mut s, .Tick { now_ns: 932_000_000u64 + step * 16_000_000u64 }, draw_scrim_menu, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+    }
+    let after_close = std.perf.heap_allocs()
+    assert after_close == before_close
+
+    // Settled closed by +600ms (1500ms): 0 items remain mounted.
+    w.input_with(mut s, .Tick { now_ns: 1_500_000_000u64 }, draw_scrim_menu, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_scrim_menu)
+    assert w.slab.shown.find(items_id) is .None
+    assert w.slab.shown.find(top_id) is .None
+    assert w.slab.shown.find(mid_id) is .None
+    assert w.slab.shown.find(bot_id) is .None
 }
 
 priv fn draw_scrim_menu(s: Harness, mut v: ui.View<Msg>) {

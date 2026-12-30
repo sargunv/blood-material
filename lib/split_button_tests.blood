@@ -17,7 +17,6 @@ fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
     .Interact(move act)
 }
 
-@derive(Copy)
 struct Harness {
     dark: bool = true
     expanded_filled: bool = false

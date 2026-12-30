@@ -108,11 +108,11 @@ priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Th
                 wrap_interact,
                 .Card { tag: 7 },
             ) { mut v, move fg =>
-                v.describe_label("Interactive card")
                 provide { material.surface.ContentColor.Of(fg) } {
                     draw_ambient_label(mut v, "lbl", "Tap card")
                 }
             }
+            v.describe_label("Interactive card")
             material.surface.interactive_surface(
                 mut v, "padded_card",
                 ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 64.0 }, pad: ui.Insets.all(12.0) },
@@ -222,6 +222,8 @@ test "all 6 M3 elevation levels map to exact pt heights, tonal surface colors, a
     let sh0_l = material.surface.Shadow.for_level(.Level0, false)
     let sh0_d = material.surface.Shadow.for_level(.Level0, true)
     assert sh0_l == material.surface.Shadow.none() && sh0_d == material.surface.Shadow.none()
+    assert material.surface.Shadow.pair_for_level(.Level0, false) == material.surface.ShadowPair.none()
+    assert material.surface.Shadow.pair_for_level(.Level0, true) == material.surface.ShadowPair.none()
 
     for i in 1u64..levels.len {
         let prev_l = material.surface.Shadow.for_level(levels[i - 1u64], false)
@@ -232,6 +234,17 @@ test "all 6 M3 elevation levels map to exact pt heights, tonal surface colors, a
         assert cur_l.alpha > prev_l.alpha
         assert cur_d.blur == cur_l.blur && cur_d.dy == cur_l.dy
         assert cur_d.alpha > cur_l.alpha
+
+        let prev_p = material.surface.Shadow.pair_for_level(levels[i - 1u64], false)
+        let cur_pl = material.surface.Shadow.pair_for_level(levels[i], false)
+        let cur_pd = material.surface.Shadow.pair_for_level(levels[i], true)
+        assert cur_pl.key.blur > prev_p.key.blur && cur_pl.ambient.blur > prev_p.ambient.blur
+        assert cur_pl.key.dy > prev_p.key.dy && cur_pl.ambient.dy > prev_p.ambient.dy
+        assert cur_pl.key.alpha > prev_p.key.alpha && cur_pl.ambient.alpha > prev_p.ambient.alpha
+        assert cur_pl.ambient.blur > cur_pl.key.blur
+        assert cur_pl.ambient.dy > cur_pl.key.dy
+        assert cur_pl.key.alpha > cur_pl.ambient.alpha
+        assert cur_pd.key.alpha > cur_pl.key.alpha && cur_pd.ambient.alpha > cur_pl.ambient.alpha
     }
 }
 
@@ -344,36 +357,43 @@ test "Press.route automatically clears active press on Activate without leaking 
     let id_a = ui.key("card_a")
     let id_b = ui.key("card_b")
 
-    // Down sets active and ripple.
+    // Down sets active, ripple, and monotonically increments seq.
+    assert p.seq == 0u64
     let r0 = p.route<Action>(.Press(.Down { id: id_a, x: 24.0, y: 12.0, w: 120.0, h: 48.0 }))
     assert r0 is .None
     assert p.is_pressed(id_a) && p.has_ripple(id_a)
+    assert p.seq == 1u64
     assert !p.is_pressed(id_b)
 
-    // Release for another id does not clear id_a.
+    // Release for another id does not clear id_a or advance seq.
     let r1 = p.route<Action>(.Press(.Release { id: id_b }))
-    assert r1 is .None && p.is_pressed(id_a)
+    assert r1 is .None && p.is_pressed(id_a) && p.seq == 1u64
 
-    // Activate automatically clears active press while preserving ripple origin for fade-out.
+    // Activate automatically clears active press while preserving ripple origin and seq for fade-out.
     let r2 = p.route<Action>(.Activate(.Card { tag: 99 }))
     assert r2 == .Some(.Card { tag: 99 })
     assert !p.is_pressed(id_a)
     assert p.has_ripple(id_a)
+    assert p.seq == 1u64
 
-    // Outside release also clears active press without activating.
+    // Outside release also clears active press without activating or changing seq.
     let _ = p.route<Action>(.Press(.Down { id: id_b, x: 5.0, y: 5.0, w: 60.0, h: 40.0 }))
-    assert p.is_pressed(id_b)
+    assert p.is_pressed(id_b) && p.seq == 2u64
     let r3 = p.route<Action>(.Press(.Release { id: id_b }))
     assert r3 is .None
-    assert !p.is_pressed(id_b) && p.has_ripple(id_b)
+    assert !p.is_pressed(id_b) && p.has_ripple(id_b) && p.seq == 2u64
 
-    // Non-finite / negative coordinates sanitize safely.
+    // Non-finite / negative coordinates sanitize safely and still advance seq.
     let _ = p.route<Action>(.Press(.Down {
         id: id_a, x: std.f32.NAN, y: -10.0, w: std.f32.INFINITY, h: 0.0,
     }))
-    assert p.x == 0.0 && p.y == 0.0 && p.w == 0.0 && p.h == 0.0
+    assert p.x == 0.0 && p.y == 0.0 && p.w == 0.0 && p.h == 0.0 && p.seq == 3u64
     assert material.surface.ripple_max_radius(std.f32.NAN, 0.0, 100.0, 50.0) > 0.0
     assert material.surface.ripple_max_radius(10.0, 10.0, 0.0, 50.0) == 0.0
+    assert std.f32.abs(material.surface.ripple_start_radius(160.0, 64.0) - 48.0) < 0.001
+    assert std.f32.abs(material.surface.ripple_start_radius(40.0, 40.0) - 12.0) < 0.001
+    assert material.surface.ripple_start_radius(0.0, 40.0) == 0.0
+    assert material.surface.ripple_start_radius(std.f32.NAN, 40.0) == 0.0
 }
 
 test "surface and interactive_surface emit tonal bg, shadow, ContentColor, single-layer ripple, and zero lint findings" {
@@ -399,8 +419,9 @@ test "surface and interactive_surface emit tonal bg, shadow, ContentColor, singl
         let levels = ui.key("root").child("levels")
         let .Some(i0) = w.slab.shown.find(levels.child("lvl0")) else { assert false; return }
         let .Some(i2) = w.slab.shown.find(levels.child("lvl2")) else { assert false; return }
-        let .Some(ip) = w.slab.shown.find(levels.child("primary_box")) else { assert false; return }
-        let .Some(ip_lbl) = w.slab.shown.find(levels.child("primary_box").child("lbl")) else { assert false; return }
+        let .Some(i2_face) = w.slab.shown.find(levels.child("lvl2").child("face")) else { assert false; return }
+        let .Some(ip_face) = w.slab.shown.find(levels.child("primary_box").child("face")) else { assert false; return }
+        let .Some(ip_lbl) = w.slab.shown.find(levels.child("primary_box").child("face").child("lbl")) else { assert false; return }
 
         assert w.slab.shown.style[i0].bg == .Some(sc.surface)
         assert w.slab.shown.style[i0].shadow_alpha == 0.0
@@ -408,13 +429,18 @@ test "surface and interactive_surface emit tonal bg, shadow, ContentColor, singl
         assert w.slab.shown.style[i0].border_w == 1.0
         assert w.slab.shown.style[i0].transition is .Inherit
 
-        assert w.slab.shown.style[i2].bg == .Some(sc.surface_container)
+        // Elevated Level2 surface uses transparent outer ambient-shadow wrapper + filled inner key-shadow face.
+        assert w.slab.shown.style[i2].bg is .None
         assert w.slab.shown.style[i2].shadow_alpha > 0.0
         assert w.slab.shown.style[i2].radius == material.shape.RADIUS_MEDIUM
         assert w.slab.shown.style[i2].transition is .Inherit
+        assert w.slab.shown.style[i2_face].bg == .Some(sc.surface_container)
+        assert w.slab.shown.style[i2_face].shadow_alpha > 0.0
+        assert w.slab.shown.style[i2_face].radius == material.shape.RADIUS_MEDIUM
+        assert w.slab.shown.style[i2_face].transition is .Inherit
 
-        assert w.slab.shown.style[ip].bg == .Some(sc.primary_container)
-        assert w.slab.shown.style[ip].color == .Some(sc.on_primary_container)
+        assert w.slab.shown.style[ip_face].bg == .Some(sc.primary_container)
+        assert w.slab.shown.style[ip_face].color == .Some(sc.on_primary_container)
         assert w.slab.shown.style[ip_lbl].color == .Some(sc.on_primary_container)
     }
 }
@@ -428,20 +454,26 @@ test "interactive_surface enforces single-layer opacity, corner-clamped ripples,
     let sc = material.color.ColorScheme.baseline_dark()
     let inter = ui.key("root").child("interactive")
     let card_id = inter.child("card")
+    let card_face_id = card_id.child("face")
     let padded_id = inter.child("padded_card")
     let dis_id = inter.child("disabled_card")
-    let ripple_id = card_id.child("ripple_wrap").child("ripple")
+    let ripple_id = card_face_id.child("ripple_wrap").child("ripple")
 
-    // Resting state: 8% hover_bg, 10% focus pressed_bg, no ripple node yet.
+    // Resting state: outer ambient shadow wrapper + inner key shadow face with 8% hover_bg, 10% focus pressed_bg.
     let .Some(ix0) = w.slab.shown.find(card_id) else { assert false; return }
+    let .Some(fx0) = w.slab.shown.find(card_face_id) else { assert false; return }
     let card_r = w.slab.shown.presented[ix0]
     let base_bg = sc.surface_container_low
     let fg = sc.on_surface
-    assert w.slab.shown.style[ix0].bg == .Some(base_bg)
-    assert w.slab.shown.style[ix0].hover_bg == .Some(material.surface.state_layer(base_bg, fg, 0.08))
-    assert w.slab.shown.style[ix0].pressed_bg == .Some(material.surface.state_layer(base_bg, fg, 0.10))
-    assert w.slab.shown.style[ix0].transition is .Inherit
-    assert w.slab.shown.style[ix0].clip_children
+    assert w.slab.shown.style[ix0].bg is .None
+    assert w.slab.shown.style[ix0].shadow_alpha > 0.0
+    assert w.slab.shown.style[fx0].bg == .Some(base_bg)
+    assert w.slab.shown.style[fx0].shadow_alpha > 0.0
+    assert w.slab.shown.style[fx0].hover_bg == .Some(material.surface.state_layer(base_bg, fg, 0.08))
+    assert w.slab.shown.style[fx0].pressed_bg == .Some(material.surface.state_layer(base_bg, fg, 0.10))
+    assert w.slab.shown.style[fx0].transition is .Inherit
+    assert w.slab.shown.style[fx0].clip_children
+    assert w.slab.shown.style[fx0].inherit_hover
     assert w.slab.shown.find(ripple_id) is .None
 
     // Pointer down near bottom-right corner: single-layer invariant (hover_bg & pressed_bg == base_bg)
@@ -454,7 +486,7 @@ test "interactive_surface enforces single-layer opacity, corner-clamped ripples,
     w.input_with(mut s, .Tick { now_ns: 48_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
-    let .Some(ix_down) = w.slab.shown.find(card_id) else { assert false; return }
+    let .Some(ix_down) = w.slab.shown.find(card_face_id) else { assert false; return }
     assert w.slab.shown.style[ix_down].hover_bg == .Some(base_bg)
     assert w.slab.shown.style[ix_down].pressed_bg == .Some(base_bg)
     let .Some(rip_ix) = w.slab.shown.find(ripple_id) else { assert false; return }
@@ -518,7 +550,7 @@ test "interactive_surface enforces single-layer opacity, corner-clamped ripples,
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     w.input_with(mut s, .Tick { now_ns: 900_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
-    let .Some(ix_drag) = w.slab.shown.find(card_id) else { assert false; return }
+    let .Some(ix_drag) = w.slab.shown.find(card_face_id) else { assert false; return }
     let want_drag = material.surface.state_layer(base_bg, fg, 0.16)
     let .Some(got_drag) = w.slab.shown.style[ix_drag].bg else { assert false; return }
     assert std.f32.abs(got_drag.r - want_drag.r) < 0.002
@@ -682,7 +714,7 @@ test "nested surfaces scope ContentColor cleanly and hug-sized interactive surfa
     let root = ui.key("root")
     let inner_col = root.child("outer").child("inner_col")
     let .Some(io) = w.slab.shown.find(inner_col.child("outer_txt")) else { assert false; return }
-    let .Some(ii) = w.slab.shown.find(inner_col.child("inner").child("inner_txt")) else { assert false; return }
+    let .Some(ii) = w.slab.shown.find(inner_col.child("inner").child("face").child("inner_txt")) else { assert false; return }
     let .Some(ia) = w.slab.shown.find(inner_col.child("after_txt")) else { assert false; return }
     assert w.slab.shown.style[io].color == .Some(sc.on_primary_container)
     assert w.slab.shown.style[ii].color == .Some(sc.on_surface)
@@ -730,7 +762,8 @@ test "ripple expands smoothly after quick release without snapping, migrates tow
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
     let card_id = ui.key("root").child("interactive").child("card")
-    let wrap_id = card_id.child("ripple_wrap")
+    let card_face_id = card_id.child("face")
+    let wrap_id = card_face_id.child("ripple_wrap")
     let ripple_id = wrap_id.child("ripple")
     let sc = material.color.ColorScheme.baseline_dark()
     let base_bg = sc.surface_container_low
@@ -762,7 +795,7 @@ test "ripple expands smoothly after quick release without snapping, migrates tow
     // and hover_bg stays suppressed to base_bg while the ripple is actively fading out.
     w.input_with(mut s, .Tick { now_ns: 50_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
-    let .Some(ix50) = w.slab.shown.find(card_id) else { assert false; return }
+    let .Some(ix50) = w.slab.shown.find(card_face_id) else { assert false; return }
     assert w.slab.shown.style[ix50].hover_bg == .Some(base_bg)
     assert w.slab.shown.style[ix50].pressed_bg == .Some(base_bg)
     let .Some(r50) = w.slab.shown.find(ripple_id) else { assert false; return }
@@ -770,10 +803,10 @@ test "ripple expands smoothly after quick release without snapping, migrates tow
     assert scale_50 > scale_40 && scale_50 < max_scale * 0.65
 
     // At t = 110 ms: ripple continues expanding outward, center migrates toward box center,
-    // alpha is still visibly fading out on SlowEffects, and hover_bg remains suppressed.
+    // quick-tap hold keeps opacity near PRESSED_ALPHA until 72% expansion, and hover_bg stays suppressed.
     w.input_with(mut s, .Tick { now_ns: 110_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
-    let .Some(ix110) = w.slab.shown.find(card_id) else { assert false; return }
+    let .Some(ix110) = w.slab.shown.find(card_face_id) else { assert false; return }
     assert w.slab.shown.style[ix110].hover_bg == .Some(base_bg)
     assert w.slab.shown.style[ix110].pressed_bg == .Some(base_bg)
     let .Some(r110) = w.slab.shown.find(ripple_id) else { assert false; return }
@@ -783,7 +816,23 @@ test "ripple expands smoothly after quick release without snapping, migrates tow
     let .Some(bg_110) = w.slab.shown.style[r110].bg else { assert false; return }
     assert scale_110 > scale_50
     assert left_110 > left_40
-    assert bg_110.a > 0.01 && bg_110.a < material.surface.PRESSED_ALPHA
+    assert bg_110.a >= material.surface.PRESSED_ALPHA * 0.85
+
+    // At t = 144 ms: radius crosses 72% expansion, releasing the quick-tap opacity hold.
+    w.input_with(mut s, .Tick { now_ns: 144_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // At t = 220 ms (after crossing 72% expansion): alpha is visibly fading out on SlowEffects
+    // while hover_bg remains suppressed.
+    w.input_with(mut s, .Tick { now_ns: 220_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix220) = w.slab.shown.find(card_face_id) else { assert false; return }
+    assert w.slab.shown.style[ix220].hover_bg == .Some(base_bg)
+    assert w.slab.shown.style[ix220].pressed_bg == .Some(base_bg)
+    let .Some(r220) = w.slab.shown.find(ripple_id) else { assert false; return }
+    let .Some(bg_220) = w.slab.shown.style[r220].bg else { assert false; return }
+    assert w.slab.shown.style[r220].scale > scale_110
+    assert bg_220.a > 0.005 && bg_220.a < material.surface.PRESSED_ALPHA * 0.85
 
     let mid_findings = ui.lint_layout(w, ui.LayoutLintConfig {
         viewport: ui.Rect.new(0.0, 0.0, 800.0, 320.0)
@@ -796,9 +845,472 @@ test "ripple expands smoothly after quick release without snapping, migrates tow
     w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     assert w.slab.shown.find(ripple_id) is .None
-    let .Some(ix600) = w.slab.shown.find(card_id) else { assert false; return }
+    let .Some(ix600) = w.slab.shown.find(card_face_id) else { assert false; return }
     assert w.slab.shown.style[ix600].hover_bg == .Some(material.surface.state_layer(base_bg, fg, 0.08))
     assert w.slab.shown.style[ix600].pressed_bg == .Some(material.surface.state_layer(base_bg, fg, 0.10))
+}
+
+test "M3 ripple starts at >= 30% of max(w, h) on first animated frame instead of a tiny dot" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 800.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let card_id = ui.key("root").child("interactive").child("card")
+    let ripple_id = card_id.child("face").child("ripple_wrap").child("ripple")
+    let .Some(ix0) = w.slab.shown.find(card_id) else { assert false; return }
+    let card_r = w.slab.shown.presented[ix0]
+    let start_r = material.surface.ripple_start_radius(card_r.w, card_r.h)
+    let press_x = card_r.x + card_r.w * 0.5
+    let press_y = card_r.y + card_r.h * 0.5
+    let max_r = material.surface.ripple_max_radius(card_r.w * 0.5, card_r.h * 0.5, card_r.w, card_r.h)
+
+    // Press at t = 0 ms and sample the very first 60 Hz frame (t = 16 ms).
+    w.input_with(mut s, .Down { x: press_x, y: press_y }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 16_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(r16) = w.slab.shown.find(ripple_id) else { assert false; return }
+    let cur_r = 0.5 * w.slab.shown.presented[r16].w
+    assert cur_r >= start_r
+    assert cur_r < start_r + (max_r - start_r) * 0.25
+    assert w.slab.shown.style[r16].corners == ui.CornerShape.Circle
+}
+
+test "quick tap (Down + Release 32 ms later) holds opacity until >= 72% expansion then fades cleanly" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 800.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let sc = material.color.ColorScheme.baseline_dark()
+    let base_bg = sc.surface_container_low
+    let fg = sc.on_surface
+    let card_id = ui.key("root").child("interactive").child("card")
+    let card_face_id = card_id.child("face")
+    let ripple_id = card_face_id.child("ripple_wrap").child("ripple")
+    let .Some(ix0) = w.slab.shown.find(card_id) else { assert false; return }
+    let card_r = w.slab.shown.presented[ix0]
+    let press_x = card_r.x + 20.0
+    let press_y = card_r.y + card_r.h * 0.5
+    let start_r = material.surface.ripple_start_radius(card_r.w, card_r.h)
+    let max_r = material.surface.ripple_max_radius(20.0, card_r.h * 0.5, card_r.w, card_r.h)
+    let hold_r = start_r + (max_r - start_r) * 0.72
+
+    // Quick tap: Down at t = 0 ms, Release at t = 32 ms.
+    w.input_with(mut s, .Down { x: press_x, y: press_y }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Up { x: press_x, y: press_y }, draw_harness, on_harness)
+    assert !s.press.is_pressed(card_id) && s.activations == 1
+
+    // At t = 96 ms (64 ms after release, still < 72% radius): opacity stays held near PRESSED_ALPHA
+    // and single-state-layer invariant keeps hover_bg/pressed_bg suppressed.
+    w.input_with(mut s, .Tick { now_ns: 96_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix96) = w.slab.shown.find(card_face_id) else { assert false; return }
+    assert w.slab.shown.style[ix96].hover_bg == .Some(base_bg)
+    assert w.slab.shown.style[ix96].pressed_bg == .Some(base_bg)
+    let .Some(r96) = w.slab.shown.find(ripple_id) else { assert false; return }
+    let cur_r96 = 0.5 * w.slab.shown.presented[r96].w
+    let .Some(bg96) = w.slab.shown.style[r96].bg else { assert false; return }
+    assert cur_r96 < hold_r
+    assert bg96.a >= material.surface.PRESSED_ALPHA * 0.90
+
+    // At t = 144 ms (just past 72% expansion): radius has bloomed past 72% while opacity is still strong.
+    w.input_with(mut s, .Tick { now_ns: 144_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(r144) = w.slab.shown.find(ripple_id) else { assert false; return }
+    let cur_r144 = 0.5 * w.slab.shown.presented[r144].w
+    let .Some(bg144) = w.slab.shown.style[r144].bg else { assert false; return }
+    assert cur_r144 >= hold_r
+    assert bg144.a >= material.surface.PRESSED_ALPHA * 0.80
+
+    // At t = 240 ms (fading out over SlowEffects): opacity is strictly decaying while single-layer invariant holds.
+    w.input_with(mut s, .Tick { now_ns: 240_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix240) = w.slab.shown.find(card_face_id) else { assert false; return }
+    assert w.slab.shown.style[ix240].hover_bg == .Some(base_bg)
+    assert w.slab.shown.style[ix240].pressed_bg == .Some(base_bg)
+    let .Some(r240) = w.slab.shown.find(ripple_id) else { assert false; return }
+    let .Some(bg240) = w.slab.shown.style[r240].bg else { assert false; return }
+    assert bg240.a > 0.005 && bg240.a < bg144.a * 0.70
+
+    // By t = 600 ms: ripple unmounts cleanly and resting 8% hover / 10% focus layers return.
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(ripple_id) is .None
+    let .Some(ix600) = w.slab.shown.find(card_face_id) else { assert false; return }
+    assert w.slab.shown.style[ix600].hover_bg == .Some(material.surface.state_layer(base_bg, fg, 0.08))
+    assert w.slab.shown.style[ix600].pressed_bg == .Some(material.surface.state_layer(base_bg, fg, 0.10))
+}
+
+test "same-timestamp Down+Up produces a full bloom-and-fade ripple and settles cleanly on a +1.5 s hitch" {
+    let sc = material.color.ColorScheme.baseline_dark()
+    let base_bg = sc.surface_container_low
+    let fg = sc.on_surface
+    let card_id = ui.key("root").child("interactive").child("card")
+    let card_face_id = card_id.child("face")
+    let ripple_id = card_face_id.child("ripple_wrap").child("ripple")
+
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 800.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix0) = w.slab.shown.find(card_id) else { assert false; return }
+    let card_r = w.slab.shown.presented[ix0]
+    let start_r = material.surface.ripple_start_radius(card_r.w, card_r.h)
+    let px = card_r.x + 24.0
+    let py = card_r.y + card_r.h * 0.5
+
+    // Same-timestamp Down + Up BEFORE the next draw frame!
+    w.input_with(mut s, .Down { x: px, y: py }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: px, y: py }, draw_harness, on_harness)
+    assert !s.press.is_pressed(card_id) && s.press.has_ripple(card_id) && s.press.seq == 1u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Over the next 6 frames (16..96 ms), ripple must bloom visibly from >= start_r while holding opacity.
+    let prev_rad: f32 = 0.0
+    for f in 1u64..=6u64 {
+        w.input_with(mut s, .Tick { now_ns: f * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let .Some(r_ix) = w.slab.shown.find(ripple_id) else { assert false; return }
+        let rad = 0.5 * w.slab.shown.presented[r_ix].w
+        let .Some(r_bg) = w.slab.shown.style[r_ix].bg else { assert false; return }
+        assert rad >= start_r && rad > prev_rad
+        assert r_bg.a > 0.01
+        prev_rad = rad
+    }
+
+    // Cross 72% hold at 144 ms, fade over SlowEffects, and settle cleanly by 600 ms.
+    w.input_with(mut s, .Tick { now_ns: 144_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 240_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(r240) = w.slab.shown.find(ripple_id) else { assert false; return }
+    let .Some(bg240) = w.slab.shown.style[r240].bg else { assert false; return }
+    assert bg240.a > 0.005 && bg240.a < material.surface.PRESSED_ALPHA * 0.75
+
+    w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(ripple_id) is .None
+    let .Some(ix600) = w.slab.shown.find(card_face_id) else { assert false; return }
+    assert w.slab.shown.style[ix600].hover_bg == .Some(material.surface.state_layer(base_bg, fg, 0.08))
+
+    // Also verify same-timestamp Down+Up at a non-zero host timestamp (analytical path)
+    // blooms over 6 frames, fades, and settles immediately on a +1.5 s / +10 s hitch!
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Down { x: px, y: py }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: px, y: py }, draw_harness, on_harness)
+    assert !s.press.is_pressed(card_id) && s.press.down_ns == 800_000_000u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let prev_rad2: f32 = 0.0
+    for f in 1u64..=6u64 {
+        w.input_with(mut s, .Tick { now_ns: 800_000_000u64 + f * 16_000_000u64 }, draw_harness, on_harness)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let .Some(r_ix) = w.slab.shown.find(ripple_id) else { assert false; return }
+        let rad = 0.5 * w.slab.shown.presented[r_ix].w
+        let .Some(r_bg) = w.slab.shown.style[r_ix].bg else { assert false; return }
+        assert rad >= start_r && rad > prev_rad2
+        assert r_bg.a > 0.01
+        prev_rad2 = rad
+    }
+
+    // Immediate +1.5 s and +10 s hitches after same-timestamp Down+Up settle cleanly!
+    w.input_with(mut s, .Down { x: px, y: py }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: px, y: py }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 2_500_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(ripple_id) is .None
+    let .Some(ix_h) = w.slab.shown.find(card_face_id) else { assert false; return }
+    assert w.slab.shown.style[ix_h].hover_bg == .Some(material.surface.state_layer(base_bg, fg, 0.08))
+
+    w.input_with(mut s, .Down { x: px, y: py }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: px, y: py }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 12_500_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(ripple_id) is .None
+    let .Some(ix_h10) = w.slab.shown.find(card_face_id) else { assert false; return }
+    assert w.slab.shown.style[ix_h10].hover_bg == .Some(material.surface.state_layer(base_bg, fg, 0.08))
+}
+
+test "6 rapid 2 ms consecutive re-presses on the same control all restart at exact start_r and new x with zero warm allocs" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 800.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let sc = material.color.ColorScheme.baseline_dark()
+    let base_bg = sc.surface_container_low
+    let card_id = ui.key("root").child("interactive").child("card")
+    let card_face_id = card_id.child("face")
+    let ripple_id = card_face_id.child("ripple_wrap").child("ripple")
+    let .Some(ix0) = w.slab.shown.find(card_id) else { assert false; return }
+    let card_r = w.slab.shown.presented[ix0]
+    let start_r = material.surface.ripple_start_radius(card_r.w, card_r.h)
+    let left_x = card_r.x + 12.0
+    let right_x = card_r.x + card_r.w - 12.0
+    let mid_y = card_r.y + card_r.h * 0.5
+    assert std.f32.abs(start_r - 48.0) < 0.01 && std.f32.abs(left_x - 28.0) < 0.01
+
+    // Initial Click 1 (seq = 1) near left edge: press, release at 32 ms, expand to t = 128 ms.
+    w.input_with(mut s, .Down { x: left_x, y: mid_y }, draw_harness, on_harness)
+    assert s.press.seq == 1u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Up { x: left_x, y: mid_y }, draw_harness, on_harness)
+    w.input_with(mut s, .Tick { now_ns: 128_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(r_c1) = w.slab.shown.find(ripple_id) else { assert false; return }
+    let rad_c1 = 0.5 * w.slab.shown.presented[r_c1].w
+    assert rad_c1 > start_r * 2.0
+
+    // Fire 6 consecutive rapid re-presses spaced ONLY 2 ms apart (140 -> 142 -> 144 -> 146 -> 148 -> 150 ms):
+    // EVERY single press (including 5th and 6th, far past any fixed ring!) MUST restart at exact
+    // `start_r` (48.0 pt) and exact new `x` (including `card_r.x + 12.0 == 28.0` on alternating hits).
+    let targets: [(u64, f32); 6] = [
+        (140_000_000u64, right_x),
+        (142_000_000u64, left_x),
+        (144_000_000u64, right_x),
+        (146_000_000u64, left_x),
+        (148_000_000u64, right_x),
+        (150_000_000u64, left_x),
+    ]
+    let seq_want: u64 = 2u64
+    let before: u64 = 0u64
+    for i in 0u64..6u64 {
+        let (ts, tx) = targets[i]
+        if i == 2u64 {
+            before = std.perf.heap_allocs()
+        }
+        w.input_with(mut s, .Tick { now_ns: ts }, draw_harness, on_harness)
+        w.input_with(mut s, .Down { x: tx, y: mid_y }, draw_harness, on_harness)
+        assert s.press.seq == seq_want && s.press.down_ns == ts
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let .Some(ix_f) = w.slab.shown.find(card_face_id) else { assert false; return }
+        assert w.slab.shown.style[ix_f].hover_bg == .Some(base_bg)
+        assert w.slab.shown.style[ix_f].pressed_bg == .Some(base_bg)
+        let .Some(r_ix) = w.slab.shown.find(ripple_id) else { assert false; return }
+        let rad = 0.5 * w.slab.shown.presented[r_ix].w
+        let cx = w.slab.shown.presented[r_ix].x + w.slab.shown.presented[r_ix].w * 0.5
+        assert std.f32.abs(rad - start_r) < 0.1
+        assert rad < rad_c1 * 0.60
+        assert std.f32.abs(cx - tx) < 0.5
+
+        w.input_with(mut s, .Up { x: tx, y: mid_y }, draw_harness, on_harness)
+        seq_want += 1u64
+    }
+
+    // Advance 16 ms & 32 ms after the 6th rapid press: blooms smoothly with 0 warm-frame heap allocs,
+    // keeps scheduler awake while active, and returns idle once faded out.
+    w.input_with(mut s, .Tick { now_ns: 166_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.wants_frame_now()
+    let .Some(r_after) = w.slab.shown.find(ripple_id) else { assert false; return }
+    assert 0.5 * w.slab.shown.presented[r_after].w > start_r
+    w.input_with(mut s, .Tick { now_ns: 182_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let after = std.perf.heap_allocs()
+    assert after == before
+
+    w.input_with(mut s, .Tick { now_ns: 1_200_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 1_300_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert !w.wants_frame_now() && w.next_deadline_ns() is .None
+    assert w.slab.shown.find(ripple_id) is .None
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 800.0, 320.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0
+}
+
+test "quick tap settles cleanly across a single large +1.5 s frame hitch and under MotionPref.Reduced" {
+    let sc = material.color.ColorScheme.baseline_dark()
+    let base_bg = sc.surface_container_low
+    let fg = sc.on_surface
+    let card_id = ui.key("root").child("interactive").child("card")
+    let card_face_id = card_id.child("face")
+    let ripple_id = card_face_id.child("ripple_wrap").child("ripple")
+
+    // 1. Quick tap (Down -> Tick 16 ms -> Up -> Tick 32 ms while hold == true) followed by a
+    //    single large +1.5 s tick (simulating a frame hitch or backgrounded tab resume):
+    //    ripple MUST settle immediately to alpha == 0, active == false, and restore hover_bg.
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(256, 800.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix0) = w.slab.shown.find(card_id) else { assert false; return }
+    let card_r = w.slab.shown.presented[ix0]
+    let px = card_r.x + card_r.w * 0.5
+    let py = card_r.y + card_r.h * 0.5
+
+    w.input_with(mut s, .Down { x: px, y: py }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 16_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Up { x: px, y: py }, draw_harness, on_harness)
+    assert !s.press.is_pressed(card_id)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ix32) = w.slab.shown.find(card_face_id) else { assert false; return }
+    assert w.slab.shown.style[ix32].hover_bg == .Some(base_bg)
+    assert w.slab.shown.find(ripple_id) is .Some(_)
+
+    // Single large +1.5 s tick jump with no intermediate frames: must unmount & restore hover_bg!
+    w.input_with(mut s, .Tick { now_ns: 1_532_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(ripple_id) is .None
+    let .Some(ix_hitch) = w.slab.shown.find(card_face_id) else { assert false; return }
+    assert w.slab.shown.style[ix_hitch].hover_bg == .Some(material.surface.state_layer(base_bg, fg, 0.08))
+    assert w.slab.shown.style[ix_hitch].pressed_bg == .Some(material.surface.state_layer(base_bg, fg, 0.10))
+
+    // 2. Under MotionPref.Reduced: press paints cleanly and release terminates immediately.
+    let sr = Harness {}
+    let wr = ui.Scene.open<Msg>(256, 800.0, 320.0)
+    wr.prefer(ui.MotionPref.Reduced)
+    let shr = ui.FakeShell {}
+    let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_harness)
+    let .Some(ir0) = wr.slab.shown.find(card_id) else { assert false; return }
+    let rr = wr.slab.shown.presented[ir0]
+    let rx = rr.x + rr.w * 0.5
+    let ry = rr.y + rr.h * 0.5
+
+    wr.input_with(mut sr, .Down { x: rx, y: ry }, draw_harness, on_harness)
+    let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_harness)
+    assert wr.slab.shown.find(ripple_id) is .Some(_)
+    let .Some(ir_down) = wr.slab.shown.find(card_face_id) else { assert false; return }
+    assert wr.slab.shown.style[ir_down].hover_bg == .Some(base_bg)
+
+    wr.input_with(mut sr, .Up { x: rx, y: ry }, draw_harness, on_harness)
+    let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_harness)
+    assert wr.slab.shown.find(ripple_id) is .None
+    let .Some(ir_up) = wr.slab.shown.find(card_face_id) else { assert false; return }
+    assert wr.slab.shown.style[ir_up].hover_bg == .Some(material.surface.state_layer(base_bg, fg, 0.08))
+    assert wr.slab.shown.style[ir_up].pressed_bg == .Some(material.surface.state_layer(base_bg, fg, 0.10))
+}
+
+@derive(Copy)
+struct ShadowProbeModel {
+    level: material.surface.Elevation = .Level0
+    dark: bool = true
+    interactive: bool = false
+    press: material.surface.Press = material.surface.Press {}
+}
+
+priv fn draw_shadow_probe_themed(s: ShadowProbeModel, mut v: ui.View<Msg>) needs { material.Theme } {
+    let sh = material.Theme.shapes()
+    v.col("root", ui.Box { h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
+        let spec = material.surface.SurfaceSpec {
+            tonal: s.level
+            shadow: s.level
+            shape: sh.medium
+        }
+        if s.interactive {
+            material.surface.interactive_surface(
+                mut v, "elev",
+                ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 64.0 } },
+                spec,
+                s.press,
+                wrap_interact,
+                .Card { tag: 1 },
+            ) { mut _v, move _fg => }
+            v.describe_label("Elevated")
+        } else {
+            material.surface.surface(
+                mut v, "elev",
+                ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 64.0 } },
+                spec,
+            ) { mut _v, move _fg => }
+        }
+    }
+}
+
+priv fn draw_shadow_probe(s: ShadowProbeModel, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_shadow_probe_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_shadow_probe_themed(s, mut v) }
+    }
+}
+
+test "two-layer key + ambient elevation shadows emit 2 shadow quads at Level1..Level5 with 0 warm-frame allocs" {
+    let levels = [
+        material.surface.Elevation.Level0,
+        material.surface.Elevation.Level1,
+        material.surface.Elevation.Level2,
+        material.surface.Elevation.Level3,
+        material.surface.Elevation.Level4,
+        material.surface.Elevation.Level5,
+    ]
+    for interactive in [false, true] {
+        for dark in [true, false] {
+            for lvl in levels {
+                let s = ShadowProbeModel { level: lvl, dark, interactive }
+                let w = ui.Scene.open<Msg>(64, 320.0, 160.0)
+                let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_shadow_probe)
+
+                let shadow_quads: u64 = 0u64
+                let amb_blur: f32 = 0.0
+                let amb_alpha: f32 = 0.0
+                let key_blur: f32 = 0.0
+                let key_alpha: f32 = 0.0
+                for q in sh.core.fb.quads {
+                    let sh4 = std.simd.f16x4.to_array(q.shadow)
+                    let blur = sh4[0u64].to_f32()
+                    let sa = sh4[3u64].to_f32()
+                    if sa > 0.0 && blur > 0.0 {
+                        if shadow_quads == 0u64 {
+                            amb_blur = blur
+                            amb_alpha = sa
+                        } else if shadow_quads == 1u64 {
+                            key_blur = blur
+                            key_alpha = sa
+                        }
+                        shadow_quads += 1u64
+                    }
+                }
+                if lvl is .Level0 {
+                    assert shadow_quads == 0u64
+                } else {
+                    let pair = material.surface.Shadow.pair_for_level(lvl, dark)
+                    assert shadow_quads == 2u64
+                    assert std.f32.abs(amb_blur - pair.ambient.blur) < 0.05
+                    assert std.f32.abs(amb_alpha - pair.ambient.alpha) < 0.01
+                    assert std.f32.abs(key_blur - pair.key.blur) < 0.05
+                    assert std.f32.abs(key_alpha - pair.key.alpha) < 0.01
+                    assert amb_blur > key_blur && key_alpha > amb_alpha
+                }
+            }
+        }
+    }
+
+    // Verify 0 warm-frame heap allocations for an elevated Level3 interactive surface across 10 frames.
+    let s3 = ShadowProbeModel { level: .Level3, dark: true, interactive: true }
+    let w3 = ui.Scene.open<Msg>(64, 320.0, 160.0)
+    let sh3 = ui.Window.headless(.Dark)
+    let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw_shadow_probe)
+    w3.invalidate()
+    let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw_shadow_probe)
+    let before = std.perf.heap_allocs()
+    for _ in 0u64..10u64 {
+        w3.invalidate()
+        let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw_shadow_probe)
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
 }
 
 test "dragged interactive_surface suppresses ripple painting while keeping springs stable" {
@@ -808,7 +1320,8 @@ test "dragged interactive_surface suppresses ripple painting while keeping sprin
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
     let card_id = ui.key("root").child("interactive").child("card")
-    let ripple_id = card_id.child("ripple_wrap").child("ripple")
+    let card_face_id = card_id.child("face")
+    let ripple_id = card_face_id.child("ripple_wrap").child("ripple")
     let sc = material.color.ColorScheme.baseline_dark()
     let base_bg = sc.surface_container_low
     let fg = sc.on_surface
@@ -828,7 +1341,7 @@ test "dragged interactive_surface suppresses ripple painting while keeping sprin
     w.input_with(mut s, .Tick { now_ns: 56_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     assert s.press.is_pressed(card_id)
-    let .Some(ix_drag) = w.slab.shown.find(card_id) else { assert false; return }
+    let .Some(ix_drag) = w.slab.shown.find(card_face_id) else { assert false; return }
     let want_drag = material.surface.state_layer(base_bg, fg, material.surface.DRAGGED_ALPHA)
     let .Some(got_drag) = w.slab.shown.style[ix_drag].bg else { assert false; return }
     assert std.f32.abs(got_drag.r - want_drag.r) < 0.002
@@ -850,7 +1363,7 @@ test "dragged interactive_surface suppresses ripple painting while keeping sprin
     w.input_with(mut s, .Tick { now_ns: 600_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     assert w.slab.shown.find(ripple_id) is .None
-    let .Some(ix_rest) = w.slab.shown.find(card_id) else { assert false; return }
+    let .Some(ix_rest) = w.slab.shown.find(card_face_id) else { assert false; return }
     assert w.slab.shown.style[ix_rest].hover_bg == .Some(material.surface.state_layer(base_bg, fg, 0.08))
 }
 

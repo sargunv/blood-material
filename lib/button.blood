@@ -388,6 +388,50 @@ priv fn resolve_toggle_colors(
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn mix_toggle_color(off: ui.Color, on: ui.Color, t: f32) -> ui.Color {
+    let u = std.num.clamp<f32>(t, 0.0, 1.0)
+    if u <= 0.001 { return off }
+    if u >= 0.999 { return on }
+    if off.a <= 0.0 && on.a > 0.0 {
+        return ui.Color.mix_srgb(on.with_alpha(0.0), on, u)
+    }
+    if on.a <= 0.0 && off.a > 0.0 {
+        return ui.Color.mix_srgb(off, off.with_alpha(0.0), u)
+    }
+    ui.Color.mix_srgb(off, on, u)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn blend_button_colors(off: ResolvedColors, on: ResolvedColors, t: f32) -> ResolvedColors {
+    let u = std.num.clamp<f32>(t, 0.0, 1.0)
+    if u <= 0.001 { return off }
+    if u >= 0.999 { return on }
+    let bw = off.border_w + (on.border_w - off.border_w) * u
+    ResolvedColors {
+        bg: mix_toggle_color(off.bg, on.bg, u)
+        fg: mix_toggle_color(off.fg, on.fg, u)
+        state_layer: mix_toggle_color(off.state_layer, on.state_layer, u)
+        border: mix_toggle_color(off.border, on.border, u)
+        border_w: if bw > 0.01 { bw } else { 0.0 }
+        elevation: if u >= 0.5 { on.elevation } else { off.elevation }
+    }
+}
+
+priv fn sample_toggle_fx<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    checked: bool,
+    mo: material.motion.MotionScheme,
+) -> f32 {
+    let target: f32 = if checked { 1.0 } else { 0.0 }
+    let fx: f32 = target
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        fx = std.num.clamp<f32>(sv.spring("tog_fx", target, mo.token(.FastEffects)), 0.0, 1.0)
+    }
+    fx
+}
+
 /// Computes accessibility flags for a standard or toggle button (`Role.Button` with
 /// WAI-ARIA `aria-pressed` via `SELECTABLE`/`SELECTED` for toggles, and `DISABLED` when
 /// disabled).
@@ -810,7 +854,8 @@ pub fn text_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg
 }
 
 /// Emits a themed M3E Toggle button that morphs its corner radius (`Round <-> Square`)
-/// and swaps colors smoothly when `checked` changes.
+/// and cross-fades container, ink, and outline colors smoothly via `FastEffects` when
+/// `checked` changes.
 pub fn toggle_button<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -826,14 +871,18 @@ pub fn toggle_button<Msg>(
     let m = spec.size.metrics()
     let font = spec.size.text_style_for(ty).font_aligned(.Center)
     let radius = spec.size.toggle_radius_for(spec.shape, checked, sh)
-    let rc = resolve_toggle_colors(c, spec.variant, checked, m.outline_w, spec.disabled)
     if spec.disabled {
+        let rc = resolve_toggle_colors(c, spec.variant, checked, m.outline_w, true)
         draw_disabled_button(
             mut v, key, label, font, m, radius, rc,
             spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, true, checked, move msg,
         )
         return
     }
+    let off = resolve_toggle_colors(c, spec.variant, false, m.outline_w, false)
+    let on = resolve_toggle_colors(c, spec.variant, true, m.outline_w, false)
+    let fx = sample_toggle_fx(mut v, key, checked, mo)
+    let rc = blend_button_colors(off, on, fx)
     draw_stateless_button(
         mut v, key, label, font, m, radius, rc, c.is_dark(), mo,
         spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, true, checked, move msg,
@@ -879,8 +928,9 @@ pub fn press_button<Msg, A: std.Clone>(
 }
 
 /// Emits an expressive M3E toggle button combining `Round <-> Square` checked morphing,
-/// springy pressed corner-radius morphing, and a clipped circular press ripple via
-/// `material.surface` (`ripple_overlay` and `attach_press`).
+/// `FastEffects` container/ink/outline color cross-fading, springy pressed corner-radius
+/// morphing, and a clipped circular press ripple via `material.surface` (`sample_ripple`,
+/// `paint_ripple`, and `attach_press`).
 ///
 /// Route `material.surface.PressAction<A>` through `s.press.route(move act)` in `on`:
 /// activation automatically clears the active press while preserving ripple fade-out.
@@ -902,8 +952,8 @@ pub fn press_toggle_button<Msg, A: std.Clone>(
     let font = spec.size.text_style_for(ty).font_aligned(.Center)
     let radius = spec.size.toggle_radius_for(spec.shape, checked, sh)
     let pressed_r = spec.size.pressed_radius_for(sh)
-    let rc = resolve_toggle_colors(c, spec.variant, checked, m.outline_w, spec.disabled)
     if spec.disabled {
+        let rc = resolve_toggle_colors(c, spec.variant, checked, m.outline_w, true)
         draw_disabled_button(
             mut v, key, label, font, m, radius, rc,
             spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, true, checked,
@@ -911,6 +961,10 @@ pub fn press_toggle_button<Msg, A: std.Clone>(
         )
         return
     }
+    let off = resolve_toggle_colors(c, spec.variant, false, m.outline_w, false)
+    let on = resolve_toggle_colors(c, spec.variant, true, m.outline_w, false)
+    let fx = sample_toggle_fx(mut v, key, checked, mo)
+    let rc = blend_button_colors(off, on, fx)
     draw_pressable_button(
         mut v, key, label, font, m, radius, pressed_r, rc, c.is_dark(), mo,
         spec.icon, spec.icon_only, spec.fill, spec.min_touch_target, true, checked,

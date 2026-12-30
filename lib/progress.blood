@@ -35,6 +35,9 @@ pub const LOADING_SHAPES: [material.shape.Preset; 7] = [
 
 /// Default width (pt) for linear progress indicators (Compose `LinearIndicatorWidth`).
 pub const LINEAR_PROGRESS_WIDTH: f32 = 240.0
+/// Duration (ms) of one full indeterminate linear progress cycle, pinned to
+/// `androidx.compose.material3:material3:1.4.0` (`ProgressIndicator.kt`: `1750 ms`).
+pub const LINEAR_INDETERMINATE_MS: u64 = 1750u64
 /// Default flat linear progress track thickness (pt).
 pub const LINEAR_TRACK_HEIGHT: f32 = 4.0
 /// Thick expressive linear progress track thickness (pt).
@@ -56,6 +59,10 @@ pub const LINEAR_WAVY_HEIGHT_THICK: f32 = 14.0
 
 /// Default diameter (pt) for flat M3E circular progress indicators (`40 × 40` pt).
 pub const CIRCULAR_PROGRESS_SIZE: f32 = 40.0
+/// Duration (ms) of one full indeterminate circular progress cycle, pinned to
+/// `androidx.compose.material3:material3:1.4.0` (`ProgressIndicator.kt`: `6000 ms`,
+/// `1080°` global rotation + `4 × 90°` quadrant bursts = exact `4 * TAU`).
+pub const CIRCULAR_INDETERMINATE_MS: u64 = 6000u64
 /// Default diameter (pt) for expressive wavy M3E circular progress indicators (`48 × 48` pt).
 pub const CIRCULAR_WAVY_SIZE: f32 = 48.0
 /// Default stroke thickness (pt) for circular progress indicators.
@@ -158,63 +165,94 @@ priv fn loading_spring_ease(frac: f32) -> f32 {
     raw * LOADING_SPRING_NORM
 }
 
+/// Evaluates a cubic-Bézier easing curve `(0,0) -> (x1,y1) -> (x2,y2) -> (1,1)` at
+/// normalized time `x` in `[0.0, 1.0]` via safeguarded Newton-bisection (zero heap allocs).
 @budget(max_heap_allocs: 0)
-priv fn ease_in_out_cubic(t: f32) -> f32 {
-    let u = clamp_progress(t)
-    if u < 0.5 {
-        4.0 * u * u * u
-    } else {
-        let k = -2.0 * u + 2.0
-        1.0 - (k * k * k) * 0.5
+priv fn cubic_bezier_ease(x: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+    let cx = clamp_progress(x)
+    if cx <= 0.0 { return 0.0 }
+    if cx >= 1.0 { return 1.0 }
+    let ax = 1.0 - 3.0 * x2 + 3.0 * x1
+    let bx = 3.0 * x2 - 6.0 * x1
+    let cx_c = 3.0 * x1
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    let t: f32 = cx
+    for _ in 0u64..10u64 {
+        let bx_val = ((ax * t + bx) * t + cx_c) * t
+        let err = bx_val - cx
+        if std.f32.abs(err) < 1.0e-6 { break }
+        if err < 0.0 { lo = t } else { hi = t }
+        let d = (3.0 * ax * t + 2.0 * bx) * t + cx_c
+        let cand = if d > 1.0e-6 { t - err / d } else { (lo + hi) * 0.5 }
+        t = if cand > lo && cand < hi { cand } else { (lo + hi) * 0.5 }
     }
+    let ay = 1.0 - 3.0 * y2 + 3.0 * y1
+    let by = 3.0 * y2 - 6.0 * y1
+    let cy_c = 3.0 * y1
+    clamp_progress(((ay * t + by) * t + cy_c) * t)
 }
 
+/// Converts monotonic `elapsed_ms` into a repeating cycle phase in `[0.0, 1.0)` for `period_ms`
+/// (e.g., `LINEAR_INDETERMINATE_MS` or `CIRCULAR_INDETERMINATE_MS`). Returns `0.0` when `period_ms == 0`.
 @budget(max_heap_allocs: 0)
-priv fn ease_out_cubic(t: f32) -> f32 {
-    let inv = 1.0 - clamp_progress(t)
-    1.0 - inv * inv * inv
+pub fn progress_phase_ms(elapsed_ms: u64, period_ms: u64) -> f32 {
+    if period_ms == 0u64 { return 0.0 }
+    (elapsed_ms % period_ms).to_f32() / period_ms.to_f32()
 }
 
-/// Computes the two normalized `[start, end]` active spans in `[0.0, 1.0]` for M3
-/// indeterminate linear progress at cycle `phase` (1800 ms canonical two-bar sweep).
+/// Computes the two normalized `[start, end]` active spans in `[0.0, 1.0]` for M3E
+/// indeterminate linear progress at cycle `phase`, pinned to
+/// `androidx.compose.material3:material3:1.4.0` (`ProgressIndicator.kt`, `1750 ms`):
+/// all 4 keyframes use `EasingEmphasizedAccelerateCubicBezier = CubicBezier(0.3, 0.0, 0.8, 0.15)`:
+/// - `FirstLineHead`: `0..1000 ms` (`0.0..1.0`)
+/// - `FirstLineTail`: `250..1250 ms` (`0.0..1.0`)
+/// - `SecondLineHead`: `650..1500 ms` (`0.0..1.0`)
+/// - `SecondLineTail`: `900..1750 ms` (`0.0..1.0`)
 @budget(max_heap_allocs: 0)
 pub fn linear_indeterminate_spans(phase: f32) -> ((f32, f32), (f32, f32)) {
-    let p = wrap_unit(phase)
-    // Primary bar: head 0.0..0.417 (0..750ms), tail 0.185..0.657 (333..1183ms).
-    let h1 = ease_in_out_cubic(p / 0.417)
-    let t1 = ease_in_out_cubic((p - 0.185) / (0.657 - 0.185))
-    // Secondary bar: head 0.556..0.870 (1000..1567ms), tail 0.704..1.000 (1267..1800ms).
-    let h2 = ease_out_cubic((p - 0.556) / (0.870 - 0.556))
-    let t2 = ease_out_cubic((p - 0.704) / (1.0 - 0.704))
+    let ms = wrap_unit(phase) * LINEAR_INDETERMINATE_MS.to_f32()
+    let h1 = cubic_bezier_ease(ms / 1000.0, 0.3, 0.0, 0.8, 0.15)
+    let t1 = cubic_bezier_ease((ms - 250.0) / 1000.0, 0.3, 0.0, 0.8, 0.15)
+    let h2 = cubic_bezier_ease((ms - 650.0) / 850.0, 0.3, 0.0, 0.8, 0.15)
+    let t2 = cubic_bezier_ease((ms - 900.0) / 850.0, 0.3, 0.0, 0.8, 0.15)
     let s1: (f32, f32) = if h1 > t1 + 1.0e-4 { (t1, h1) } else { (0.0, 0.0) }
     let s2: (f32, f32) = if h2 > t2 + 1.0e-4 { (t2, h2) } else { (0.0, 0.0) }
     (s1, s2)
 }
 
-/// Computes `(start_rad, sweep_rad)` for M3 indeterminate circular progress at cycle `phase`.
+/// Computes `(start_rad, sweep_rad)` for M3E indeterminate circular progress at cycle `phase`,
+/// pinned verbatim to `androidx.compose.material3:material3:1.4.0` + `animation-core:1.8.1`
+/// (`ProgressIndicator.kt:677`, `6000 ms`):
+/// - Starts at `0°` (`0.0 rad` at `t = 0 ms`).
+/// - `globalRotation`: `0° -> 1080°` (`3 * TAU`) linear over `0..6000 ms`.
+/// - `additionalRotation`: `0° -> 360°` (`1 * TAU`) via four linear `90°` quadrant bursts at
+///   `0..300`, `1500..1800`, `3000..3300`, `4500..4800 ms` (holding across the remaining
+///   `1200 ms` of each `1500 ms` quadrant).
+/// - `progress`: linear `0.10` (`36°`) -> `0.87` (`313.2°`) over `0..3000 ms`, then
+///   `0.87 -> 0.10` over `3000..6000 ms` using `EasingStandardCubicBezier(0.2, 0.0, 0.0, 1.0)`.
 ///
-/// Expands from `18°` (`0.05 * TAU`) to `270°` (`0.75 * TAU`) and contracts back while rotating
-/// continuously by `1.30 * TAU`, completing an exact `2.0 * TAU` revolution per `[0.0, 1.0)`
-/// cycle so both `start_rad` (mod `TAU`) and `sweep_rad` are strictly continuous across
-/// `0.99999 -> 0.0` for both flat and wavy circular indicators.
+/// Total rotation per cycle is `1080° + 360° = 1440° = 4 * TAU`, guaranteeing exact
+/// continuity across every keyframe boundary and across `0.999999 -> 0.0`.
 @budget(max_heap_allocs: 0)
 pub fn circular_indeterminate_arc(phase: f32) -> (f32, f32) {
     let p = wrap_unit(phase)
-    let min_sweep: f32 = 0.05 * TAU // 18 deg
-    let extra_sweep: f32 = 0.70 * TAU // +252 deg -> max 270 deg
-    // 1.30 * TAU continuous rotation + 0.70 * TAU tail advance = exact 2.0 * TAU per cycle.
-    let base_rot = p * (1.30 * TAU)
-    if p < 0.5 {
-        let k = ease_in_out_cubic(p * 2.0)
-        let sweep = min_sweep + extra_sweep * k
-        let start = -HALF_PI + base_rot
-        (start, sweep)
+    let ms = p * CIRCULAR_INDETERMINATE_MS.to_f32()
+    let global_rot = p * (3.0 * TAU)
+
+    let q_f = ms / 1500.0
+    let q_floor = std.f32.floor(q_f)
+    let q = q_floor.to_u64() % 4u64
+    let q_ms = ms - q_floor * 1500.0
+    let burst = if q_ms < 300.0 { q_ms / 300.0 } else { 1.0 }
+    let additional_rot = (q.to_f32() + burst) * HALF_PI
+
+    let prog = if ms < 3000.0 {
+        0.10 + 0.77 * (ms / 3000.0)
     } else {
-        let k = ease_in_out_cubic((p - 0.5) * 2.0)
-        let sweep = min_sweep + extra_sweep * (1.0 - k)
-        let start = -HALF_PI + base_rot + extra_sweep * k
-        (start, sweep)
+        0.87 - 0.77 * cubic_bezier_ease((ms - 3000.0) / 3000.0, 0.2, 0.0, 0.0, 1.0)
     }
+    (global_rot + additional_rot, prog * TAU)
 }
 
 // ---------------------------------------------------------------------------
@@ -309,8 +347,12 @@ pub struct LoadingIndicatorSpec {
     pub container_color: Option<ui.Color> = .None
     /// Optional deterministic cycle phase override (`0.0..7.0`, wrapping modulo 7).
     /// Integer `k` renders exact shape `k % 7`; fractional part morphs smoothly toward `(k + 1) % 7`
-    /// with synchronized quarter-turn rotation. When `.None`, uses `state.elapsed_ms`.
+    /// with synchronized quarter-turn rotation. Takes precedence over `elapsed_ms`.
     pub phase: Option<f32> = .None
+    /// Optional wall-clock elapsed time override in milliseconds (e.g. derived from `v.now_ns`),
+    /// preserving the exact Compose `650 ms` spring-eased morphs and `4666 ms` global spin without
+    /// mutating `state` during `draw`. When `.None`, uses `state.elapsed_ms`.
+    pub elapsed_ms: Option<u64> = .None
     /// Accessible screen-reader label (defaults to `"Loading"` when empty).
     pub label: str = ""
 }
@@ -452,7 +494,11 @@ priv fn stroke_rotated_morph_portable(
 }
 
 @budget(max_heap_allocs: 0)
-priv fn resolve_loading_frame(state: LoadingIndicatorState, phase_opt: Option<f32>) -> (u64, f32, f32) {
+priv fn resolve_loading_frame(
+    state: LoadingIndicatorState,
+    phase_opt: Option<f32>,
+    elapsed_override: Option<u64>,
+) -> (u64, f32, f32) {
     let count = state.morphs.len()
     if count == 0u64 { return (0u64, 0.0, 0.0) }
     match phase_opt {
@@ -467,9 +513,13 @@ priv fn resolve_loading_frame(state: LoadingIndicatorState, phase_opt: Option<f3
             (step, frac, angle)
         }
         .None => {
-            let step = state.step_index() % count
-            let morph_t = state.morph_progress()
-            let angle = state.rotation_rad()
+            let ms = elapsed_override ?? state.elapsed_ms
+            let step = (ms / LOADING_MORPH_MS) % count
+            let rem = ms % LOADING_MORPH_MS
+            let morph_t = loading_spring_ease(rem.to_f32() / LOADING_MORPH_MS.to_f32())
+            let global_frac = (ms % LOADING_ROTATION_MS).to_f32() / LOADING_ROTATION_MS.to_f32()
+            let step_idx = (ms / LOADING_MORPH_MS) % 4u64
+            let angle = global_frac * TAU + (step_idx.to_f32() + morph_t) * HALF_PI
             (step, morph_t, angle)
         }
     }
@@ -501,7 +551,7 @@ pub fn loading_indicator_with<Msg>(
     } else {
         ui.StyleId.none()
     }
-    let (step, morph_t, angle_rad) = resolve_loading_frame(state, spec.phase)
+    let (step, morph_t, angle_rad) = resolve_loading_frame(state, spec.phase, spec.elapsed_ms)
     let lbl = if spec.label.is_empty() { "Loading" } else { spec.label }
 
     let local_art_rect = ui.Rect.new(0.0, 0.0, active_size, active_size)
@@ -838,6 +888,28 @@ priv fn paint_linear(
     }
 }
 
+/// Smoothly interpolates determinate progress changes via a scoped `DefaultSpatial`
+/// `v.spring("prog_v", ...)` without inserting an extra layout node (initializes to `target`
+/// on frame 0 so single-frame static draws see exact `target`, while multi-frame updates glide).
+priv fn spring_progress_mode<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    mode: ProgressMode,
+) -> ProgressMode needs { material.Theme } {
+    match mode {
+        .Determinate(raw) => {
+            let target = clamp_progress(raw)
+            let mo = material.Theme.motion()
+            let cur: f32 = target
+            v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+                cur = sv.spring("prog_v", target, mo.token(.DefaultSpatial))
+            }
+            .Determinate(clamp_progress(cur))
+        }
+        .Indeterminate { phase } => .Indeterminate { phase }
+    }
+}
+
 /// Emits a flat M3E Linear Progress Indicator configured by `spec` (RTL-aware, zero warm allocs).
 pub fn linear_progress_with<Msg>(
     mut v: ui.View<Msg>,
@@ -853,12 +925,13 @@ pub fn linear_progress_with<Msg>(
     let track_ink = spec.track_color ?? c.secondary_container
     let rtl = v.rtl()
     let stop = spec.stop_indicator
+    let painted_mode = spring_progress_mode(mut v, key, mode)
 
     v.canvas_static(key, ui.Size { w, h: sw }) { mut ctx =>
         paint_linear(
             mut ctx, w, sw, sw, gap, stop, false,
             LINEAR_WAVY_WAVELENGTH, 0.0, 0.0,
-            mode, active_ink, track_ink, rtl,
+            painted_mode, active_ink, track_ink, rtl,
         )
     }
     attach_progress_a11y(mut v, mode, spec.label)
@@ -895,12 +968,13 @@ pub fn linear_wavy_progress_with<Msg>(
     let rtl = v.rtl()
     let stop = spec.stop_indicator
     let wp = spec.wave_phase
+    let painted_mode = spring_progress_mode(mut v, key, mode)
 
     v.canvas_static(key, ui.Size { w, h }) { mut ctx =>
         paint_linear(
             mut ctx, w, h, sw, gap, stop, true,
             wl, amp, wp,
-            mode, active_ink, track_ink, rtl,
+            painted_mode, active_ink, track_ink, rtl,
         )
     }
     attach_progress_a11y(mut v, mode, spec.label)
@@ -1102,12 +1176,13 @@ pub fn circular_progress_with<Msg>(
     let gap = clean_nonneg(spec.gap)
     let active_ink = spec.active_color ?? c.primary
     let track_ink = spec.track_color ?? c.secondary_container
+    let painted_mode = spring_progress_mode(mut v, key, mode)
 
     v.canvas_static(key, ui.Size { w: size, h: size }) { mut ctx =>
         paint_circular(
             mut ctx, size, sw, gap, false,
             CIRCULAR_WAVY_WAVELENGTH, 0.0, 0.0,
-            mode, active_ink, track_ink,
+            painted_mode, active_ink, track_ink,
         )
     }
     attach_progress_a11y(mut v, mode, spec.label)
@@ -1141,12 +1216,13 @@ pub fn circular_wavy_progress_with<Msg>(
     let active_ink = spec.active_color ?? c.primary
     let track_ink = spec.track_color ?? c.secondary_container
     let wp = spec.wave_phase
+    let painted_mode = spring_progress_mode(mut v, key, mode)
 
     v.canvas_static(key, ui.Size { w: size, h: size }) { mut ctx =>
         paint_circular(
             mut ctx, size, sw, gap, true,
             wl, amp, wp,
-            mode, active_ink, track_ink,
+            painted_mode, active_ink, track_ink,
         )
     }
     attach_progress_a11y(mut v, mode, spec.label)

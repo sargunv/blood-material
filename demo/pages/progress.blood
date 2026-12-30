@@ -29,6 +29,7 @@ pub fn draw_page_progress(
     })
 
     let pct_i = (s.progress_value * 100.0 + 0.5).to_u64()
+    let live_ms = s.progress_elapsed_ms(v.now_ns)
     let hdr_sub = if is_compact {
         "Morphing loader & flat/wavy progress."
     } else if is_narrow {
@@ -46,7 +47,7 @@ pub fn draw_page_progress(
                     if s.progress_animating { "Pause" } else { "Animate" },
                     s.progress_animating,
                     material.ToggleButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Motion) },
-                    s.press, wrap_interact, .ToggleProgressAnim,
+                    s.press, wrap_interact, .ToggleProgressAnim { now_ns: v.now_ns },
                 )
                 material.press_button(
                     mut v, "prog_step", if is_compact { "Step" } else { "Step morph" },
@@ -64,7 +65,7 @@ pub fn draw_page_progress(
                     if s.progress_animating { "Pause" } else { "Animate" },
                     s.progress_animating,
                     material.ToggleButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Motion) },
-                    s.press, wrap_interact, .ToggleProgressAnim,
+                    s.press, wrap_interact, .ToggleProgressAnim { now_ns: v.now_ns },
                 )
                 material.press_button(
                     mut v, "prog_step", "Step morph",
@@ -77,7 +78,7 @@ pub fn draw_page_progress(
 
     // 1. M3E Loading Indicator (7-Shape Morphing Polygon & Contained)
     material.surface.surface(mut v, "loader_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
-        let cur_preset = material.LoadingIndicatorState.shape_at(s.loading_state.step_index())
+        let cur_preset = material.LoadingIndicatorState.shape_at((live_ms / 650u64) % material.LOADING_SHAPE_COUNT)
         v.col("lc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
             let lc_title = if is_compact { "M3E Loading Indicator" } else { "M3E Loading Indicator (7-Shape Cycle)" }
             let lc_sub = if is_narrow {
@@ -98,13 +99,19 @@ pub fn draw_page_progress(
                 }
                 material.surface.surface(mut v, "li_t1", ui.Box { w: .Fill, h: .Fixed { pt: 112.0 }, pad: ui.Insets.all(12.0) }, tile_spec) { mut v, move _tfg =>
                     v.col("c", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-                        material.loading_indicator(mut v, "li_std", s.loading_state)
+                        material.loading_indicator_with(
+                            mut v, "li_std", s.loading_state,
+                            material.LoadingIndicatorSpec { elapsed_ms: .Some(live_ms) },
+                        )
                         v.text_box("l", "Standard (48 pt)", .Fill, .Hug, tile_lbl_st)
                     }
                 }
                 material.surface.surface(mut v, "li_t2", ui.Box { w: .Fill, h: .Fixed { pt: 112.0 }, pad: ui.Insets.all(12.0) }, tile_spec) { mut v, move _tfg =>
                     v.col("c", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-                        material.contained_loading_indicator(mut v, "li_cont", s.loading_state)
+                        material.loading_indicator_with(
+                            mut v, "li_cont", s.loading_state,
+                            material.LoadingIndicatorSpec { contained: true, elapsed_ms: .Some(live_ms) },
+                        )
                         v.text_box("l", "Contained (48 pt)", .Fill, .Hug, tile_lbl_st)
                     }
                 }
@@ -112,7 +119,7 @@ pub fn draw_page_progress(
                     v.col("c", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
                         material.loading_indicator_with(
                             mut v, "li_lg", s.loading_state,
-                            material.LoadingIndicatorSpec { size: 64.0, contained: true, label: "Large loading" },
+                            material.LoadingIndicatorSpec { size: 64.0, contained: true, elapsed_ms: .Some(live_ms), label: "Large loading" },
                         )
                         v.text_box("l", "Contained (64 pt)", .Fill, .Hug, tile_lbl_st)
                     }
@@ -163,7 +170,8 @@ pub fn draw_page_progress(
             }
 
             let det_mode = material.ProgressMode.Determinate(s.progress_value)
-            let ind_mode = material.ProgressMode.Indeterminate { phase: s.progress_phase }
+            let lin_ind = material.ProgressMode.Indeterminate { phase: Model.linear_indeterminate_phase_at(live_ms) }
+            let wp = Model.wave_phase_at(live_ms)
 
             v.col("lin_det_flat", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
                 v.text_box("l", if is_compact { "Flat (4 pt)" } else { "Determinate Flat (4 pt)" }, .Fill, .Hug, lbl_st)
@@ -171,7 +179,7 @@ pub fn draw_page_progress(
             }
             v.col("lin_det_wavy", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
                 v.text_box("l", if is_compact { "Expressive Wavy (4 pt)" } else { "Determinate Expressive Wavy (4 pt)" }, .Fill, .Hug, lbl_st)
-                material.linear_wavy_progress(mut v, "lp_wavy_det", det_mode, s.progress_phase, track_w)
+                material.linear_wavy_progress(mut v, "lp_wavy_det", det_mode, wp, track_w)
             }
             v.col("lin_det_thick", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
                 v.text_box("l", if is_compact { "Wavy Thick (8 pt)" } else { "Determinate Wavy Thick (8 pt)" }, .Fill, .Hug, lbl_st)
@@ -180,13 +188,13 @@ pub fn draw_page_progress(
                     material.LinearProgressSpec {
                         width: track_w
                         stroke_width: material.LINEAR_TRACK_HEIGHT_THICK
-                        wave_phase: s.progress_phase
+                        wave_phase: wp
                     },
                 )
             }
             v.col("lin_ind_wavy", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
                 v.text_box("l", if is_compact { "Indeterminate Wavy" } else { "Indeterminate Expressive Wavy" }, .Fill, .Hug, lbl_st)
-                material.linear_wavy_progress(mut v, "lp_wavy_ind", ind_mode, s.progress_phase, track_w)
+                material.linear_wavy_progress(mut v, "lp_wavy_ind", lin_ind, wp, track_w)
             }
         }
     }
@@ -194,7 +202,8 @@ pub fn draw_page_progress(
     // 3. Circular Progress Indicators (Flat & Expressive Wavy)
     material.surface.surface(mut v, "circ_card", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
         let det_mode = material.ProgressMode.Determinate(s.progress_value)
-        let ind_mode = material.ProgressMode.Indeterminate { phase: s.progress_phase }
+        let circ_ind = material.ProgressMode.Indeterminate { phase: Model.circular_indeterminate_phase_at(live_ms) }
+        let wp = Model.wave_phase_at(live_ms)
         v.col("cc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
             let circ_title = if is_compact { "Circular Progress" } else { "Circular Progress · Flat & Expressive Wavy" }
             let circ_sub = if is_narrow {
@@ -221,19 +230,19 @@ pub fn draw_page_progress(
                 }
                 material.surface.surface(mut v, "cp_t2", ui.Box { w: .Fill, h: .Fixed { pt: 104.0 }, pad: ui.Insets.all(10.0) }, tile_spec) { mut v, move _tfg =>
                     v.col("c", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-                        material.circular_wavy_progress(mut v, "cp_wavy_det", det_mode, s.progress_phase)
+                        material.circular_wavy_progress(mut v, "cp_wavy_det", det_mode, wp)
                         v.text_box("l", "Wavy ${pct_i}%", .Fill, .Hug, tile_lbl_st)
                     }
                 }
                 material.surface.surface(mut v, "cp_t3", ui.Box { w: .Fill, h: .Fixed { pt: 104.0 }, pad: ui.Insets.all(10.0) }, tile_spec) { mut v, move _tfg =>
                     v.col("c", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-                        material.circular_progress(mut v, "cp_ind", ind_mode)
+                        material.circular_progress(mut v, "cp_ind", circ_ind)
                         v.text_box("l", "Indet. Flat", .Fill, .Hug, tile_lbl_st)
                     }
                 }
                 material.surface.surface(mut v, "cp_t4", ui.Box { w: .Fill, h: .Fixed { pt: 104.0 }, pad: ui.Insets.all(10.0) }, tile_spec) { mut v, move _tfg =>
                     v.col("c", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-                        material.circular_wavy_progress(mut v, "cp_wavy_ind", ind_mode, s.progress_phase)
+                        material.circular_wavy_progress(mut v, "cp_wavy_ind", circ_ind, wp)
                         v.text_box("l", "Indet. Wavy", .Fill, .Hug, tile_lbl_st)
                     }
                 }

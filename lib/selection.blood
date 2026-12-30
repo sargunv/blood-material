@@ -44,6 +44,7 @@ pub const RADIO_DOT_SIZE: f32 = 10.0
 /// bounds stay strictly inside the `52 × 32` track even during spring overshoot.
 priv const SWITCH_HALO_BASE: f32 = 28.0
 priv const SWITCH_HALO_SCALE: f32 = SELECTION_STATE_LAYER / SWITCH_HALO_BASE
+priv const RIPPLE_START_RATIO: f32 = 0.30
 priv const RIPPLE_MIN_ALPHA: f32 = 0.002
 priv const ROW_GAP: f32 = 12.0
 
@@ -293,9 +294,25 @@ priv fn close_circle_halo<Msg>(mut v: ui.View<Msg>, move hg: HaloGroups) {
     v.end(move halo)
 }
 
+/// Smoothly blends `a` toward `b` in encoded sRGB while preserving bit-exact endpoints.
+@inline
+@budget(max_heap_allocs: 0)
+priv fn mix_color(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    if !(t > 0.001) { return a }
+    if t >= 0.999 { return b }
+    ui.Color.mix_srgb(a, b, t)
+}
+
 // ---------------------------------------------------------------------------
 // 4. Material 3 Expressive Switch
 // ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct SwitchMotion {
+    thumb_t: f32
+    thumb_d: f32
+    fx_t: f32
+}
 
 priv struct SwitchColors {
     track_bg: ui.Color
@@ -311,6 +328,7 @@ priv struct SwitchColors {
 priv fn resolve_switch_colors(
     c: material.color.ColorScheme,
     checked: bool,
+    fx_t: f32,
     disabled: bool,
 ) -> SwitchColors {
     if disabled {
@@ -335,26 +353,22 @@ priv fn resolve_switch_colors(
             state_layer: ui.Color.clear()
         }
     }
-    if checked {
-        SwitchColors {
-            track_bg: c.primary
-            track_border: .None
-            track_border_w: 0.0
-            thumb_bg: c.on_primary
-            thumb_hover: .Some(c.primary_container)
-            icon_fg: c.on_primary_container
-            state_layer: c.primary
-        }
+    let u = std.num.clamp<f32>(fx_t, 0.0, 1.0)
+    let (track_border, track_border_w): (Option<ui.Color>, f32) = if u >= 0.999 {
+        (.None, 0.0)
+    } else if !(u > 0.001) {
+        (.Some(c.outline), SWITCH_BORDER_W)
     } else {
-        SwitchColors {
-            track_bg: c.surface_container_highest
-            track_border: .Some(c.outline)
-            track_border_w: SWITCH_BORDER_W
-            thumb_bg: c.outline
-            thumb_hover: .Some(c.on_surface_variant)
-            icon_fg: c.surface_container_highest
-            state_layer: c.on_surface
-        }
+        (.Some(ui.Color.mix_srgb(c.outline, c.outline.with_alpha(0.0), u)), SWITCH_BORDER_W)
+    }
+    SwitchColors {
+        track_bg: mix_color(c.surface_container_highest, c.primary, u)
+        track_border
+        track_border_w
+        thumb_bg: mix_color(c.outline, c.on_primary, u)
+        thumb_hover: .Some(mix_color(c.on_surface_variant, c.primary_container, u))
+        icon_fg: mix_color(c.surface_container_highest, c.on_primary_container, u)
+        state_layer: mix_color(c.on_surface, c.primary, u)
     }
 }
 
@@ -373,17 +387,24 @@ priv fn sample_switch_springs<Msg>(
     pressed: bool,
     spec: SwitchStyle,
     mo: material.motion.MotionScheme,
-) -> (f32, f32) {
+) -> SwitchMotion {
     let target_t: f32 = if checked { 1.0 } else { 0.0 }
     let target_d: f32 = switch_thumb_diameter(spec, checked, pressed)
     let thumb_t: f32 = target_t
     let thumb_d: f32 = target_d
-    let tok = mo.token(.FastSpatial)
+    let fx_t: f32 = target_t
+    let spatial = mo.token(.FastSpatial)
+    let effects = mo.token(.FastEffects)
     v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
-        thumb_t = sv.spring("thumb_t", target_t, tok)
-        thumb_d = sv.spring("thumb_d", target_d, tok)
+        thumb_t = sv.spring("thumb_t", target_t, spatial)
+        thumb_d = sv.spring("thumb_d", target_d, spatial)
+        fx_t = sv.spring("sw_fx", target_t, effects)
     }
-    (thumb_t, std.num.clamp<f32>(thumb_d, 12.0, 30.0))
+    SwitchMotion {
+        thumb_t
+        thumb_d: std.num.clamp<f32>(thumb_d, 12.0, 30.0)
+        fx_t: std.num.clamp<f32>(fx_t, 0.0, 1.0)
+    }
 }
 
 /// Emits the decorative `52 × hit_h` M3 Switch visual (track + `40` pt thumb-centered
@@ -450,13 +471,16 @@ priv fn draw_switch_visual<Msg>(
     })
 
     let show_ripple = pressable && !spec.disabled && press.has_ripple(owner)
-        && ripple.alpha > RIPPLE_MIN_ALPHA && ripple.radius > 0.001
+        && ripple.alpha > RIPPLE_MIN_ALPHA
     let ripple_st = if show_ripple {
         let progress = std.num.clamp<f32>(ripple.radius, 0.0, 1.0)
+        let max_r = SELECTION_STATE_LAYER * 0.5
+        let start_r = std.num.min<f32>(RIPPLE_START_RATIO * SELECTION_STATE_LAYER, max_r)
+        let cur_r = start_r + (max_r - start_r) * progress
         v.style(ui.Style {
             bg: .Some(sc.state_layer.with_alpha(ripple.alpha))
             corners: .Circle
-            scale: SWITCH_HALO_SCALE * progress
+            scale: (2.0 * cur_r) / SWITCH_HALO_BASE
             anchor_x: 0.5
             anchor_y: 0.5
         })
@@ -528,8 +552,8 @@ pub fn switch<Msg>(
     let id = v.scope_id().child(key)
     let rtl = v.rtl()
     let hit_h = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SWITCH_TRACK_H }
-    let (thumb_t, thumb_d) = sample_switch_springs(mut v, key, checked, false, spec, mo)
-    let sc = resolve_switch_colors(c, checked, spec.disabled)
+    let sm = sample_switch_springs(mut v, key, checked, false, spec, mo)
+    let sc = resolve_switch_colors(c, checked, sm.fx_t, spec.disabled)
     {
         let g: ui.Group = v.open_stack(key, ui.Box {
             w: .Fixed { pt: SWITCH_TRACK_W }
@@ -537,7 +561,7 @@ pub fn switch<Msg>(
         })
         defer v.end(move g)
         draw_switch_visual(
-            mut v, id, checked, spec, hit_h, thumb_t, thumb_d, rtl, sc,
+            mut v, id, checked, spec, hit_h, sm.thumb_t, sm.thumb_d, rtl, sc,
             false, material.surface.Press {}, material.surface.RippleState {},
         )
     }
@@ -565,8 +589,8 @@ pub fn press_switch<Msg, A: std.Clone>(
     let eff_press = if spec.disabled { material.surface.Press {} } else { press }
     let pressed = !spec.disabled && eff_press.is_pressed(id)
     let ripple = material.surface.sample_ripple(mut v, key, eff_press)
-    let (thumb_t, thumb_d) = sample_switch_springs(mut v, key, checked, pressed, spec, mo)
-    let sc = resolve_switch_colors(c, checked, spec.disabled)
+    let sm = sample_switch_springs(mut v, key, checked, pressed, spec, mo)
+    let sc = resolve_switch_colors(c, checked, sm.fx_t, spec.disabled)
     {
         let g: ui.Group = v.open_stack(key, ui.Box {
             w: .Fixed { pt: SWITCH_TRACK_W }
@@ -574,7 +598,7 @@ pub fn press_switch<Msg, A: std.Clone>(
         })
         defer v.end(move g)
         draw_switch_visual(
-            mut v, id, checked, spec, hit_h, thumb_t, thumb_d, rtl, sc,
+            mut v, id, checked, spec, hit_h, sm.thumb_t, sm.thumb_d, rtl, sc,
             !spec.disabled, eff_press, ripple,
         )
     }
@@ -604,8 +628,8 @@ pub fn switch_row<Msg>(
     let ty = Theme.typography()
     let id = v.scope_id().child(key)
     let rtl = v.rtl()
-    let (thumb_t, thumb_d) = sample_switch_springs(mut v, key, checked, false, spec, mo)
-    let sc = resolve_switch_colors(c, checked, spec.disabled)
+    let sm = sample_switch_springs(mut v, key, checked, false, spec, mo)
+    let sc = resolve_switch_colors(c, checked, sm.fx_t, spec.disabled)
     {
         let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
         defer v.end(move g)
@@ -617,7 +641,7 @@ pub fn switch_row<Msg>(
         defer v.end(move cg)
         v.decorative()
         draw_switch_visual(
-            mut v, id, checked, spec, MIN_TOUCH_TARGET, thumb_t, thumb_d, rtl, sc,
+            mut v, id, checked, spec, MIN_TOUCH_TARGET, sm.thumb_t, sm.thumb_d, rtl, sc,
             false, material.surface.Press {}, material.surface.RippleState {},
         )
     }
@@ -646,8 +670,8 @@ pub fn press_switch_row<Msg, A: std.Clone>(
     let eff_press = if spec.disabled { material.surface.Press {} } else { press }
     let pressed = !spec.disabled && eff_press.is_pressed(id)
     let ripple = material.surface.sample_ripple(mut v, key, eff_press)
-    let (thumb_t, thumb_d) = sample_switch_springs(mut v, key, checked, pressed, spec, mo)
-    let sc = resolve_switch_colors(c, checked, spec.disabled)
+    let sm = sample_switch_springs(mut v, key, checked, pressed, spec, mo)
+    let sc = resolve_switch_colors(c, checked, sm.fx_t, spec.disabled)
     {
         let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
         defer v.end(move g)
@@ -659,7 +683,7 @@ pub fn press_switch_row<Msg, A: std.Clone>(
         defer v.end(move cg)
         v.decorative()
         draw_switch_visual(
-            mut v, id, checked, spec, MIN_TOUCH_TARGET, thumb_t, thumb_d, rtl, sc,
+            mut v, id, checked, spec, MIN_TOUCH_TARGET, sm.thumb_t, sm.thumb_d, rtl, sc,
             !spec.disabled, eff_press, ripple,
         )
     }
@@ -677,6 +701,13 @@ pub fn press_switch_row<Msg, A: std.Clone>(
 // 5. Material 3 Expressive Checkbox
 // ---------------------------------------------------------------------------
 
+@derive(Copy)
+priv struct CheckboxMotion {
+    fill_t: f32
+    mark_t: f32
+    dash_t: f32
+}
+
 priv struct CheckboxColors {
     bg: ui.Color
     border: Option<ui.Color>
@@ -690,11 +721,12 @@ priv struct CheckboxColors {
 priv fn resolve_checkbox_colors(
     c: material.color.ColorScheme,
     state: CheckState,
+    fill_t: f32,
     error: bool,
     disabled: bool,
 ) -> CheckboxColors {
-    let active = !(state is .Unchecked)
     if disabled {
+        let active = !(state is .Unchecked)
         let dis = material.surface.disabled_content(c)
         if active {
             return CheckboxColors {
@@ -711,48 +743,39 @@ priv fn resolve_checkbox_colors(
             border: .Some(dis)
             hover_border: .None
             border_w: CHECKBOX_BORDER_W
-            mark_fg: ui.Color.clear()
+            mark_fg: c.surface
             state_layer: ui.Color.clear()
         }
     }
-    if error {
-        if active {
-            return CheckboxColors {
-                bg: c.error
-                border: .None
-                hover_border: .None
-                border_w: 0.0
-                mark_fg: c.on_error
-                state_layer: c.error
-            }
-        }
-        return CheckboxColors {
-            bg: ui.Color.clear()
-            border: .Some(c.error)
-            hover_border: .Some(c.error)
-            border_w: CHECKBOX_BORDER_W
-            mark_fg: ui.Color.clear()
-            state_layer: c.error
-        }
-    }
-    if active {
-        CheckboxColors {
-            bg: c.primary
-            border: .None
-            hover_border: .None
-            border_w: 0.0
-            mark_fg: c.on_primary
-            state_layer: c.primary
-        }
+    let u = std.num.clamp<f32>(fill_t, 0.0, 1.0)
+    let off_border = if error { c.error } else { c.on_surface_variant }
+    let off_hover = if error { c.error } else { c.on_surface }
+    let on_fill = if error { c.error } else { c.primary }
+    let mark_fg = if error { c.on_error } else { c.on_primary }
+    let off_sl = if error { c.error } else { c.on_surface }
+    let on_sl = if error { c.error } else { c.primary }
+
+    let bg = if !(u > 0.001) {
+        ui.Color.clear()
+    } else if u >= 0.999 {
+        on_fill
     } else {
-        CheckboxColors {
-            bg: ui.Color.clear()
-            border: .Some(c.on_surface_variant)
-            hover_border: .Some(c.on_surface)
-            border_w: CHECKBOX_BORDER_W
-            mark_fg: ui.Color.clear()
-            state_layer: c.on_surface
-        }
+        ui.Color.mix_srgb(on_fill.with_alpha(0.0), on_fill, u)
+    }
+    let (border, hover_border, border_w): (Option<ui.Color>, Option<ui.Color>, f32) = if u >= 0.999 {
+        (.None, .None, 0.0)
+    } else if !(u > 0.001) {
+        (.Some(off_border), .Some(off_hover), CHECKBOX_BORDER_W)
+    } else {
+        (.Some(ui.Color.mix_srgb(off_border, on_fill, u)), .None, CHECKBOX_BORDER_W)
+    }
+    CheckboxColors {
+        bg
+        border
+        hover_border
+        border_w
+        mark_fg
+        state_layer: mix_color(off_sl, on_sl, u)
     }
 }
 
@@ -780,33 +803,74 @@ priv fn attach_checkbox_a11y<Msg>(
     }
 }
 
-priv fn sample_checkbox_spring<Msg>(
+priv fn sample_checkbox_springs<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     state: CheckState,
     mo: material.motion.MotionScheme,
-) -> f32 {
-    let target: f32 = if state is .Unchecked { 0.0 } else { 1.0 }
-    let s: f32 = target
+) -> CheckboxMotion {
+    let active = !(state is .Unchecked)
+    let target_fill: f32 = if active { 1.0 } else { 0.0 }
+    let target_dash: f32 = if state is .Indeterminate { 1.0 } else { 0.0 }
+    let fill_t: f32 = target_fill
+    let mark_t: f32 = target_fill
+    let dash_t: f32 = target_dash
+    let fill_tok = mo.token(.DefaultEffects)
+    let mark_tok = mo.token(.FastSpatial)
     v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
-        s = sv.spring("mark_s", target, mo.token(.FastEffects))
+        fill_t = sv.spring("cb_fill", target_fill, fill_tok)
+        mark_t = sv.spring("cb_mark", target_fill, mark_tok)
+        dash_t = sv.spring("cb_dash", target_dash, mark_tok)
     }
-    std.num.clamp<f32>(s, 0.0, 1.0)
+    CheckboxMotion {
+        fill_t: std.num.clamp<f32>(fill_t, 0.0, 1.0)
+        mark_t: std.num.clamp<f32>(mark_t, 0.0, 1.0)
+        dash_t: std.num.clamp<f32>(dash_t, 0.0, 1.0)
+    }
 }
 
+/// Paints the progressive Compose-style Checkbox polyline (`Check` <-> `Indeterminate` morph
+/// by `dash_t`, arc-length trimmed left-to-right by `mark_t`).
 @budget(max_heap_allocs: 0)
-priv fn paint_checkbox_mark(mut c: ui.canvas.Ctx, state: CheckState, ink: ui.Color) {
+priv fn paint_checkbox_mark(mut c: ui.canvas.Ctx, mark_t: f32, dash_t: f32, ink: ui.Color) {
     if !std.f32.is_finite(ink.a) || !(ink.a > 0.0) { return }
+    let m = std.num.clamp<f32>(mark_t, 0.0, 1.0)
+    if !(m > 0.01) { return }
+    let d = std.num.clamp<f32>(dash_t, 0.0, 1.0)
+
+    // Interpolate 3 vertices between Checkmark (4.0,9.2)->(7.5,12.7)->(14.2,5.5)
+    // and Indeterminate Dash (4.0,9.0)->(9.0,9.0)->(14.0,9.0).
+    let x0: f32 = 4.0
+    let y0: f32 = 9.2 + (9.0 - 9.2) * d
+    let x1: f32 = 7.5 + (9.0 - 7.5) * d
+    let y1: f32 = 12.7 + (9.0 - 12.7) * d
+    let x2: f32 = 14.2 + (14.0 - 14.2) * d
+    let y2: f32 = 5.5 + (9.0 - 5.5) * d
+
+    let dx1 = x1 - x0
+    let dy1 = y1 - y0
+    let len1 = std.f32.sqrt(dx1 * dx1 + dy1 * dy1)
+    let dx2 = x2 - x1
+    let dy2 = y2 - y1
+    let len2 = std.f32.sqrt(dx2 * dx2 + dy2 * dy2)
+    let total = len1 + len2
+    if !(total > 0.001) { return }
+
+    let draw_len = total * m
+    if !(draw_len > 0.05) { return }
     let st = ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }
-    match state {
-        .Checked => {
-            c.line(ui.canvas.Pt.new(4.0, 9.2), ui.canvas.Pt.new(7.5, 12.7), st)
-            c.line(ui.canvas.Pt.new(7.5, 12.7), ui.canvas.Pt.new(14.2, 5.5), st)
-        }
-        .Indeterminate => {
-            c.line(ui.canvas.Pt.new(4.0, 9.0), ui.canvas.Pt.new(14.0, 9.0), st)
-        }
-        .Unchecked => {}
+    let p0 = ui.canvas.Pt.new(x0, y0)
+    if draw_len <= len1 {
+        let u = std.num.clamp<f32>(draw_len / len1, 0.0, 1.0)
+        c.line(p0, ui.canvas.Pt.new(x0 + dx1 * u, y0 + dy1 * u), st)
+        return
+    }
+    let p1 = ui.canvas.Pt.new(x1, y1)
+    c.line(p0, p1, st)
+    let rem = draw_len - len1
+    if rem > 0.05 && len2 > 0.001 {
+        let u = std.num.clamp<f32>(rem / len2, 0.0, 1.0)
+        c.line(p1, ui.canvas.Pt.new(x1 + dx2 * u, y1 + dy2 * u), st)
     }
 }
 
@@ -816,7 +880,7 @@ priv fn draw_checkbox_visual<Msg>(
     state: CheckState,
     spec: CheckboxStyle,
     hit_size: f32,
-    mark_s: f32,
+    cm: CheckboxMotion,
     cc: CheckboxColors,
     pressable: bool,
     press: material.surface.Press,
@@ -831,14 +895,11 @@ priv fn draw_checkbox_visual<Msg>(
         border_w: cc.border_w
         radius: CHECKBOX_RADIUS
         corners: .Rounded
-        inherit_hover: !spec.disabled && (state is .Unchecked)
+        inherit_hover: !spec.disabled && (state is .Unchecked) && !(cm.fill_t > 0.001)
     })
-    let show_mark = !(state is .Unchecked) && mark_s > 0.01
-    let mark_wrap_st = if show_mark {
-        v.style(ui.Style { scale: mark_s, opacity: mark_s, anchor_x: 0.5, anchor_y: 0.5 })
-    } else {
-        ui.StyleId.none()
-    }
+    let show_mark = cm.mark_t > 0.01
+    let mark_t = cm.mark_t
+    let dash_t = cm.dash_t
     let ink = cc.mark_fg
     let hg: HaloGroups = open_circle_halo(
         mut v, owner, cc.state_layer, spec.disabled, pressable,
@@ -851,19 +912,18 @@ priv fn draw_checkbox_visual<Msg>(
         style: box_st
     }) { mut v =>
         if show_mark {
-            v.stack("mark_wrap", ui.Box { w: .Fill, h: .Fill, style: mark_wrap_st }) { mut v =>
-                v.canvas_static("mark", ui.Size { w: CHECKBOX_SIZE, h: CHECKBOX_SIZE }) { mut c =>
-                    paint_checkbox_mark(mut c, state, ink)
-                }
-                v.decorative()
+            v.canvas_static("mark", ui.Size { w: CHECKBOX_SIZE, h: CHECKBOX_SIZE }) { mut c =>
+                paint_checkbox_mark(mut c, mark_t, dash_t, ink)
             }
+            v.decorative()
         }
     }
 }
 
 /// Emits a themed M3E Checkbox (`18 × 18` container with `2` pt radius centered inside a
 /// `40 × 40` circular state layer and `48 × 48` default touch target) supporting `Unchecked`,
-/// `Checked`, and `Indeterminate` states, error styling, and disabled tokens.
+/// `Checked`, and `Indeterminate` states, smooth color cross-fades, progressive path-draw +
+/// morph animation, error styling, and disabled tokens.
 pub fn checkbox<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -876,8 +936,8 @@ pub fn checkbox<Msg>(
     let mo = Theme.motion()
     let id = v.scope_id().child(key)
     let hit = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SELECTION_STATE_LAYER }
-    let mark_s = sample_checkbox_spring(mut v, key, state, mo)
-    let cc = resolve_checkbox_colors(c, state, spec.error, spec.disabled)
+    let cm = sample_checkbox_springs(mut v, key, state, mo)
+    let cc = resolve_checkbox_colors(c, state, cm.fill_t, spec.error, spec.disabled)
     {
         let g: ui.Group = v.open_row(key, ui.Box {
             w: .Fixed { pt: hit }
@@ -887,7 +947,7 @@ pub fn checkbox<Msg>(
         })
         defer v.end(move g)
         draw_checkbox_visual(
-            mut v, id, state, spec, hit, mark_s, cc,
+            mut v, id, state, spec, hit, cm, cc,
             false, material.surface.Press {}, material.surface.RippleState {}, false,
         )
     }
@@ -913,8 +973,8 @@ pub fn press_checkbox<Msg, A: std.Clone>(
     let hit = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SELECTION_STATE_LAYER }
     let eff_press = if spec.disabled { material.surface.Press {} } else { press }
     let ripple = material.surface.sample_ripple(mut v, key, eff_press)
-    let mark_s = sample_checkbox_spring(mut v, key, state, mo)
-    let cc = resolve_checkbox_colors(c, state, spec.error, spec.disabled)
+    let cm = sample_checkbox_springs(mut v, key, state, mo)
+    let cc = resolve_checkbox_colors(c, state, cm.fill_t, spec.error, spec.disabled)
     {
         let g: ui.Group = v.open_row(key, ui.Box {
             w: .Fixed { pt: hit }
@@ -924,7 +984,7 @@ pub fn press_checkbox<Msg, A: std.Clone>(
         })
         defer v.end(move g)
         draw_checkbox_visual(
-            mut v, id, state, spec, hit, mark_s, cc,
+            mut v, id, state, spec, hit, cm, cc,
             !spec.disabled, eff_press, ripple, false,
         )
     }
@@ -953,8 +1013,8 @@ pub fn checkbox_row<Msg>(
     let mo = Theme.motion()
     let ty = Theme.typography()
     let id = v.scope_id().child(key)
-    let mark_s = sample_checkbox_spring(mut v, key, state, mo)
-    let cc = resolve_checkbox_colors(c, state, spec.error, spec.disabled)
+    let cm = sample_checkbox_springs(mut v, key, state, mo)
+    let cc = resolve_checkbox_colors(c, state, cm.fill_t, spec.error, spec.disabled)
     {
         let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
         defer v.end(move g)
@@ -968,7 +1028,7 @@ pub fn checkbox_row<Msg>(
             defer v.end(move cg)
             v.decorative()
             draw_checkbox_visual(
-                mut v, id, state, spec, MIN_TOUCH_TARGET, mark_s, cc,
+                mut v, id, state, spec, MIN_TOUCH_TARGET, cm, cc,
                 false, material.surface.Press {}, material.surface.RippleState {}, true,
             )
         }
@@ -997,8 +1057,8 @@ pub fn press_checkbox_row<Msg, A: std.Clone>(
     let id = v.scope_id().child(key)
     let eff_press = if spec.disabled { material.surface.Press {} } else { press }
     let ripple = material.surface.sample_ripple(mut v, key, eff_press)
-    let mark_s = sample_checkbox_spring(mut v, key, state, mo)
-    let cc = resolve_checkbox_colors(c, state, spec.error, spec.disabled)
+    let cm = sample_checkbox_springs(mut v, key, state, mo)
+    let cc = resolve_checkbox_colors(c, state, cm.fill_t, spec.error, spec.disabled)
     {
         let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
         defer v.end(move g)
@@ -1012,7 +1072,7 @@ pub fn press_checkbox_row<Msg, A: std.Clone>(
             defer v.end(move cg)
             v.decorative()
             draw_checkbox_visual(
-                mut v, id, state, spec, MIN_TOUCH_TARGET, mark_s, cc,
+                mut v, id, state, spec, MIN_TOUCH_TARGET, cm, cc,
                 !spec.disabled, eff_press, ripple, true,
             )
         }
@@ -1032,6 +1092,12 @@ pub fn press_checkbox_row<Msg, A: std.Clone>(
 // 6. Material 3 Expressive Radio Button
 // ---------------------------------------------------------------------------
 
+@derive(Copy)
+priv struct RadioMotion {
+    dot_d: f32
+    fx_t: f32
+}
+
 priv struct RadioColors {
     ring: ui.Color
     hover_ring: Option<ui.Color>
@@ -1042,7 +1108,7 @@ priv struct RadioColors {
 @budget(max_heap_allocs: 0)
 priv fn resolve_radio_colors(
     c: material.color.ColorScheme,
-    selected: bool,
+    fx_t: f32,
     disabled: bool,
 ) -> RadioColors {
     if disabled {
@@ -1054,20 +1120,12 @@ priv fn resolve_radio_colors(
             state_layer: ui.Color.clear()
         }
     }
-    if selected {
-        RadioColors {
-            ring: c.primary
-            hover_ring: .Some(c.primary)
-            dot: c.primary
-            state_layer: c.primary
-        }
-    } else {
-        RadioColors {
-            ring: c.on_surface_variant
-            hover_ring: .Some(c.on_surface)
-            dot: c.primary
-            state_layer: c.on_surface
-        }
+    let u = std.num.clamp<f32>(fx_t, 0.0, 1.0)
+    RadioColors {
+        ring: mix_color(c.on_surface_variant, c.primary, u)
+        hover_ring: .Some(mix_color(c.on_surface, c.primary, u))
+        dot: c.primary
+        state_layer: mix_color(c.on_surface, c.primary, u)
     }
 }
 
@@ -1081,19 +1139,27 @@ priv fn attach_radio_a11y<Msg>(mut v: ui.View<Msg>, label: str, selected: bool, 
     v.describe(flags, "")
 }
 
-priv fn sample_radio_spring<Msg>(
+priv fn sample_radio_springs<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     selected: bool,
     mo: material.motion.MotionScheme,
-) -> f32 {
-    let target: f32 = if selected { RADIO_DOT_SIZE } else { 0.0 }
-    let d: f32 = target
+) -> RadioMotion {
+    let target_d: f32 = if selected { RADIO_DOT_SIZE } else { 0.0 }
+    let target_fx: f32 = if selected { 1.0 } else { 0.0 }
+    let d: f32 = target_d
+    let fx_t: f32 = target_fx
+    let spatial = mo.token(.FastSpatial)
+    let effects = mo.token(.FastEffects)
     v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
-        d = sv.spring("dot_d", target, mo.token(.FastSpatial))
+        d = sv.spring("dot_d", target_d, spatial)
+        fx_t = sv.spring("rd_fx", target_fx, effects)
     }
     // Clamp below the 16 pt inner bore of the 20 pt / 2 pt-stroke ring during expressive overshoot.
-    std.num.clamp<f32>(d, 0.0, 12.0)
+    RadioMotion {
+        dot_d: std.num.clamp<f32>(d, 0.0, 12.0)
+        fx_t: std.num.clamp<f32>(fx_t, 0.0, 1.0)
+    }
 }
 
 priv fn draw_radio_visual<Msg>(
@@ -1160,8 +1226,8 @@ pub fn radio_button<Msg>(
     let mo = Theme.motion()
     let id = v.scope_id().child(key)
     let hit = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SELECTION_STATE_LAYER }
-    let dot_d = sample_radio_spring(mut v, key, selected, mo)
-    let rc = resolve_radio_colors(c, selected, spec.disabled)
+    let rm = sample_radio_springs(mut v, key, selected, mo)
+    let rc = resolve_radio_colors(c, rm.fx_t, spec.disabled)
     {
         let g: ui.Group = v.open_row(key, ui.Box {
             w: .Fixed { pt: hit }
@@ -1171,7 +1237,7 @@ pub fn radio_button<Msg>(
         })
         defer v.end(move g)
         draw_radio_visual(
-            mut v, id, spec, hit, dot_d, rc,
+            mut v, id, spec, hit, rm.dot_d, rc,
             false, material.surface.Press {}, material.surface.RippleState {}, false,
         )
     }
@@ -1197,8 +1263,8 @@ pub fn press_radio_button<Msg, A: std.Clone>(
     let hit = if spec.min_touch_target { MIN_TOUCH_TARGET } else { SELECTION_STATE_LAYER }
     let eff_press = if spec.disabled { material.surface.Press {} } else { press }
     let ripple = material.surface.sample_ripple(mut v, key, eff_press)
-    let dot_d = sample_radio_spring(mut v, key, selected, mo)
-    let rc = resolve_radio_colors(c, selected, spec.disabled)
+    let rm = sample_radio_springs(mut v, key, selected, mo)
+    let rc = resolve_radio_colors(c, rm.fx_t, spec.disabled)
     {
         let g: ui.Group = v.open_row(key, ui.Box {
             w: .Fixed { pt: hit }
@@ -1208,7 +1274,7 @@ pub fn press_radio_button<Msg, A: std.Clone>(
         })
         defer v.end(move g)
         draw_radio_visual(
-            mut v, id, spec, hit, dot_d, rc,
+            mut v, id, spec, hit, rm.dot_d, rc,
             !spec.disabled, eff_press, ripple, false,
         )
     }
@@ -1237,8 +1303,8 @@ pub fn radio_row<Msg>(
     let mo = Theme.motion()
     let ty = Theme.typography()
     let id = v.scope_id().child(key)
-    let dot_d = sample_radio_spring(mut v, key, selected, mo)
-    let rc = resolve_radio_colors(c, selected, spec.disabled)
+    let rm = sample_radio_springs(mut v, key, selected, mo)
+    let rc = resolve_radio_colors(c, rm.fx_t, spec.disabled)
     {
         let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
         defer v.end(move g)
@@ -1252,7 +1318,7 @@ pub fn radio_row<Msg>(
             defer v.end(move cg)
             v.decorative()
             draw_radio_visual(
-                mut v, id, spec, MIN_TOUCH_TARGET, dot_d, rc,
+                mut v, id, spec, MIN_TOUCH_TARGET, rm.dot_d, rc,
                 false, material.surface.Press {}, material.surface.RippleState {}, true,
             )
         }
@@ -1281,8 +1347,8 @@ pub fn press_radio_row<Msg, A: std.Clone>(
     let id = v.scope_id().child(key)
     let eff_press = if spec.disabled { material.surface.Press {} } else { press }
     let ripple = material.surface.sample_ripple(mut v, key, eff_press)
-    let dot_d = sample_radio_spring(mut v, key, selected, mo)
-    let rc = resolve_radio_colors(c, selected, spec.disabled)
+    let rm = sample_radio_springs(mut v, key, selected, mo)
+    let rc = resolve_radio_colors(c, rm.fx_t, spec.disabled)
     {
         let g: ui.Group = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: ROW_GAP, align: .Center })
         defer v.end(move g)
@@ -1296,7 +1362,7 @@ pub fn press_radio_row<Msg, A: std.Clone>(
             defer v.end(move cg)
             v.decorative()
             draw_radio_visual(
-                mut v, id, spec, MIN_TOUCH_TARGET, dot_d, rc,
+                mut v, id, spec, MIN_TOUCH_TARGET, rm.dot_d, rc,
                 !spec.disabled, eff_press, ripple, true,
             )
         }

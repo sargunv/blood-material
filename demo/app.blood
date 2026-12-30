@@ -233,7 +233,7 @@ pub enum Action {
     ToggleFabLowered
     ToggleExtendedFab
     FabMenu { ev: material.FabMenuEvent }
-    ToggleProgressAnim
+    ToggleProgressAnim { now_ns: u64 }
     StepProgress
     ProgressTick { gen: u64 }
     SetProgressValue { pct: u64 }
@@ -418,9 +418,11 @@ pub struct Model {
     pub last_fab_menu: u64 = 99u64
     pub loading_state: material.LoadingIndicatorState = material.LoadingIndicatorState.new()
     pub progress_value: f32 = 0.68
-    pub progress_phase: f32 = 0.25
     pub progress_animating: bool = false
+    pub progress_base_ms: u64 = 0u64
+    pub progress_start_ns: u64 = 0u64
     pub progress_timer_gen: u64 = 0u64
+    pub progress_tick_count: u64 = 0u64
     pub sel_switches: [bool; 3] = [true, true, false]
     pub sel_checks: [bool; 3] = [true, true, false]
     pub sel_check_error: bool = false
@@ -462,6 +464,42 @@ priv fn Model.recompute_scheme(mut s: Model) {
 
 pub fn Model.active_shape_index(s: Model) -> u64 {
     if s.morph_forward { s.shape_b } else { s.shape_a }
+}
+
+/// Current wall-clock elapsed milliseconds for Progress & Loading animations at frame time `now_ns`.
+@budget(max_heap_allocs: 0)
+pub fn Model.progress_elapsed_ms(s: Model, now_ns: u64) -> u64 {
+    if s.progress_animating && now_ns >= s.progress_start_ns {
+        s.progress_base_ms + (now_ns - s.progress_start_ns) / 1_000_000u64
+    } else {
+        s.progress_base_ms
+    }
+}
+
+/// Real-time linear indeterminate phase `[0.0, 1.0)` derived from `elapsed_ms` modulo
+/// `material.LINEAR_INDETERMINATE_MS` (with a 25% resting offset for paused display).
+@budget(max_heap_allocs: 0)
+pub fn Model.linear_indeterminate_phase_at(elapsed_ms: u64) -> f32 {
+    material.progress_phase_ms(
+        elapsed_ms + material.LINEAR_INDETERMINATE_MS / 4u64,
+        material.LINEAR_INDETERMINATE_MS,
+    )
+}
+
+/// Real-time circular indeterminate phase `[0.0, 1.0)` derived from `elapsed_ms` modulo
+/// `material.CIRCULAR_INDETERMINATE_MS` (with a 25% resting offset for paused display).
+@budget(max_heap_allocs: 0)
+pub fn Model.circular_indeterminate_phase_at(elapsed_ms: u64) -> f32 {
+    material.progress_phase_ms(
+        elapsed_ms + material.CIRCULAR_INDETERMINATE_MS / 4u64,
+        material.CIRCULAR_INDETERMINATE_MS,
+    )
+}
+
+/// Real-time wave phase `[0.0, 1.0)` for expressive wavy progress tracks (`1000 ms` wavelength).
+@budget(max_heap_allocs: 0)
+pub fn Model.wave_phase_at(elapsed_ms: u64) -> f32 {
+    material.progress_phase_ms(elapsed_ms + 250u64, 1000u64)
 }
 
 priv fn Model.morph_to(mut s: Model, next_index: u64) {
@@ -695,10 +733,12 @@ priv fn draw_navigation(
     match nav_kind {
         .Bar => {
             let bar_pages = Page.bar_pages()
+            // 5 pt top/bottom inset keeps the 2 pt outset + 1.5 pt focus ring strictly inside
+            // the 80 pt bottom bar and viewport without clipping beneath the footer.
             v.row("bar_items", ui.Box {
                 w: .Fill
                 h: .Fill
-                pad: ui.Insets.xy(8.0, 0.0)
+                pad: ui.Insets.xy(8.0, 5.0)
                 gap: 4.0
                 align: .Center
             }) { mut v =>
@@ -745,10 +785,12 @@ priv fn draw_navigation(
                 v.spacer("brand_sp", .Fixed { pt: 0.0 }, .Fixed { pt: 6.0 })
 
                 // Primary page links in a scrollable container so short windows (e.g. 680x320)
-                // can reach all 7 destinations cleanly.
+                // can reach all destinations cleanly; 4 pt inner inset keeps 1.5 pt + 2 pt outset
+                // focus rings completely unclipped by the scroll viewport.
                 v.scroll("rail_items", ui.Box {
                     w: .Fill
                     h: .Fill
+                    pad: ui.Insets.all(4.0)
                     gap: 6.0
                     align: if expanded { .Start } else { .Center }
                 }) { mut v =>
@@ -1436,24 +1478,28 @@ priv fn apply_action(mut s: Model, action: Action, mut cmds: ui.Cmds<Msg>) {
                 }
             }
         }
-        .ToggleProgressAnim => {
-            s.progress_animating = !s.progress_animating
-            s.progress_timer_gen += 1u64
-            if s.progress_animating && s.page is .Progress {
-                cmds.after(std.time.millis(33), .Direct(.ProgressTick { gen: s.progress_timer_gen }))
+        .ToggleProgressAnim { now_ns } => {
+            let eff_ns = std.num.max<u64>(now_ns, std.num.max<u64>(s.press.down_ns, s.press.release_ns))
+            if s.progress_animating {
+                s.progress_base_ms = s.progress_elapsed_ms(eff_ns)
+                s.progress_animating = false
+                s.progress_timer_gen += 1u64
+            } else {
+                s.progress_animating = true
+                s.progress_start_ns = eff_ns
+                s.progress_timer_gen += 1u64
+                if s.page is .Progress {
+                    cmds.after(std.time.millis(16), .Direct(.ProgressTick { gen: s.progress_timer_gen }))
+                }
             }
         }
         .StepProgress => {
-            s.loading_state.advance(325u64)
-            s.progress_phase += 0.125
-            if s.progress_phase >= 1.0 { s.progress_phase -= 1.0 }
+            s.progress_base_ms += 325u64
         }
         .ProgressTick { gen } => {
             if s.progress_animating && s.page is .Progress && gen == s.progress_timer_gen {
-                s.loading_state.advance(33u64)
-                s.progress_phase += 0.025
-                if s.progress_phase >= 1.0 { s.progress_phase -= 1.0 }
-                cmds.after(std.time.millis(33), .Direct(.ProgressTick { gen }))
+                s.progress_tick_count += 1u64
+                cmds.after(std.time.millis(16), .Direct(.ProgressTick { gen }))
             }
         }
         .SetProgressValue { pct } => {

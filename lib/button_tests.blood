@@ -17,7 +17,6 @@ fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
     .Interact(move act)
 }
 
-@derive(Copy)
 struct Harness {
     dark: bool = true
     checked_round: bool = false
@@ -295,13 +294,21 @@ test "toggle buttons morph radius and expose Button role with SELECTABLE/SELECTE
     let tg_dis_out_off = toggles.child("tg_dis_out_off")
     let dis_filled = root.child("variants").child("dis_filled")
 
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let pt_tonal = root.child("pressable").child("pt_tonal")
+    let off_bg = material.surface.surface_at(scheme, .Level2)
+    let off_fg = scheme.on_surface_variant
+
     let .Some(r_ix0) = w.slab.shown.find(tg_round.child("pill")) else { assert false; return }
     assert w.slab.shown.style[r_ix0].radius == 20.0
+    assert w.slab.shown.style[r_ix0].bg == .Some(off_bg)
+    assert w.slab.shown.style[r_ix0].color == .Some(off_fg)
     let .Some(sem0) = w.a11y.node(tg_round) else { assert false; return }
     assert sem0.role is .Button
     assert (sem0.flags & ui.SELECTABLE) != 0u8 && (sem0.flags & ui.SELECTED) == 0u8
 
-    // Activate toggle -> radius target morphs Round (20) -> Square (12), springs mid-flight, and settles.
+    // Activate toggle -> radius target morphs Round (20) -> Square (12) and FastEffects
+    // cross-fades container/ink colors smoothly instead of snapping in 1 frame.
     w.input_with(mut s, .Activate { id: tg_round }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     assert s.checked_round
@@ -309,28 +316,62 @@ test "toggle buttons morph radius and expose Button role with SELECTABLE/SELECTE
     assert sem1.role is .Button
     assert (sem1.flags & ui.SELECTABLE) != 0u8 && (sem1.flags & ui.SELECTED) != 0u8
 
-    // Mid-flight after 32ms: presented radius is actively springing between 20 and 12.
+    // Mid-flight after 32ms: presented radius is springing and bg/fg are blended intermediates
+    // for both stateless toggle_button (Filled) and press_toggle_button (Tonal).
     w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     let .Some(r_mid) = w.slab.shown.find(tg_round.child("pill")) else { assert false; return }
     assert w.slab.shown.style[r_mid].radius < 20.0
+    let .Some(mid_bg) = w.slab.shown.style[r_mid].bg else { assert false; return }
+    let .Some(mid_fg) = w.slab.shown.style[r_mid].color else { assert false; return }
+    assert mid_bg != off_bg && mid_bg != scheme.primary
+    assert mid_fg != off_fg && mid_fg != scheme.on_primary
 
-    // Settled after 800ms: presented radius lands at 12.0.
+    let .Some(pt_mid) = w.slab.shown.find(pt_tonal.child("pill")) else { assert false; return }
+    let .Some(pt_mid_bg) = w.slab.shown.style[pt_mid].bg else { assert false; return }
+    let .Some(pt_mid_fg) = w.slab.shown.style[pt_mid].color else { assert false; return }
+    assert pt_mid_bg != scheme.secondary_container && pt_mid_bg != scheme.secondary
+    assert pt_mid_fg != scheme.on_secondary_container && pt_mid_fg != scheme.on_secondary
+
+    // Settled after 800ms: presented radius lands at 12.0 and colors settle to exact checked tokens.
     w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     let .Some(r_ix1) = w.slab.shown.find(tg_round.child("pill")) else { assert false; return }
     assert std.f32.abs(w.slab.shown.style[r_ix1].radius - 12.0) < 0.05
+    assert w.slab.shown.style[r_ix1].bg == .Some(scheme.primary)
+    assert w.slab.shown.style[r_ix1].color == .Some(scheme.on_primary)
 
-    // Square toggle starts checked (Round 20) -> unchecking morphs to Square (12).
+    let .Some(pt_end) = w.slab.shown.find(pt_tonal.child("pill")) else { assert false; return }
+    assert w.slab.shown.style[pt_end].bg == .Some(scheme.secondary)
+    assert w.slab.shown.style[pt_end].color == .Some(scheme.on_secondary)
+
+    // Square Outlined toggle starts checked (inverse_surface, Round 20) -> unchecking cross-fades
+    // bg alpha, border alpha, and border_w cleanly mid-flight (32ms) and settles to Square (12).
     let .Some(sq_ix0) = w.slab.shown.find(tg_square.child("pill")) else { assert false; return }
     assert std.f32.abs(w.slab.shown.style[sq_ix0].radius - 20.0) < 0.05
+    assert w.slab.shown.style[sq_ix0].bg == .Some(scheme.inverse_surface)
+    assert w.slab.shown.style[sq_ix0].border_w == 0.0
     w.input_with(mut s, .Activate { id: tg_square }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 832_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(sq_mid) = w.slab.shown.find(tg_square.child("pill")) else { assert false; return }
+    let .Some(sq_mid_bg) = w.slab.shown.style[sq_mid].bg else { assert false; return }
+    let .Some(sq_mid_bd) = w.slab.shown.style[sq_mid].border else { assert false; return }
+    assert sq_mid_bg.a > 0.0 && sq_mid_bg.a < 1.0
+    assert sq_mid_bg.r == scheme.inverse_surface.r
+    assert sq_mid_bd.a > 0.0 && sq_mid_bd.a < 1.0
+    assert sq_mid_bd.r == scheme.outline_variant.r
+    assert w.slab.shown.style[sq_mid].border_w > 0.0 && w.slab.shown.style[sq_mid].border_w < 1.0
+
     w.input_with(mut s, .Tick { now_ns: 1_600_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     assert !s.checked_square
     let .Some(sq_ix1) = w.slab.shown.find(tg_square.child("pill")) else { assert false; return }
     assert std.f32.abs(w.slab.shown.style[sq_ix1].radius - 12.0) < 0.05
+    assert w.slab.shown.style[sq_ix1].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[sq_ix1].border == .Some(scheme.outline_variant)
+    assert w.slab.shown.style[sq_ix1].border_w == 1.0
 
     // Disabled buttons keep Role.Button, drop clicks & Activate, and expose ui.DISABLED.
     let .Some(dis_r) = rect_of(w.slab.shown, dis_filled) else { assert false; return }
@@ -611,6 +652,7 @@ test "warm-frame button draw allocates zero heap memory" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
     let before = std.perf.heap_allocs()
+    s.checked_round = true
     for i in 1u64..=10u64 {
         w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_harness, on_harness)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)

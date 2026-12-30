@@ -6,11 +6,18 @@ priv struct WasmState {
     surface: ui.web.Surface<Msg>
 }
 
+priv fn sync_shell_theme(mut s: WasmState) {
+    s.surface.shell.core.theme = if s.model.brightness is .Light { .Light } else { .Dark }
+}
+
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    let model = Model.new()
+    let surface = ui.web.Surface.open<Msg>(width, height, reduced)
+    surface.shell.core.theme = if model.brightness is .Light { .Light } else { .Dark }
     std.hot.box_new<WasmState>(WasmState {
-        model: Model.new()
-        surface: ui.web.Surface.open<Msg>(width, height, reduced)
+        model: move model
+        surface: move surface
     })
 }
 
@@ -25,7 +32,22 @@ pub fn step_surface(
 ) -> u32 {
     let .Some(s) = std.hot.try_box_take<WasmState>(handle) else { return 0u32 }
     defer { std.hot.box_put<WasmState>(handle, move s) }
+    sync_shell_theme(mut s)
+    let before = s.model.brightness
+    let was_anim = s.model.progress_animating
+    let elapsed_before = s.model.progress_elapsed_ms(now_ns)
     let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw, on)
+    if !was_anim && s.model.progress_animating {
+        s.model.progress_start_ns = now_ns
+    } else if was_anim && !s.model.progress_animating {
+        s.model.progress_base_ms = elapsed_before
+    }
+    if s.model.brightness != before {
+        sync_shell_theme(mut s)
+        s.surface.win.pending = s.surface.win.pending.join(ui.engine.FrameKind.Paint)
+        let h2 = s.surface.step_with(mut s.model, now_ns, ui.engine.EV_TICK, 0u32, 0i32, 0i32, draw, on)
+        return ui.web.write_header(h2, mut header)
+    }
     ui.web.write_header(h, mut header)
 }
 
@@ -35,7 +57,10 @@ pub fn edit_surface(
 ) -> bool {
     let .Some(s) = std.hot.try_box_take<WasmState>(handle) else { return false }
     defer { std.hot.box_put<WasmState>(handle, move s) }
-    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, draw, on)
+    sync_shell_theme(mut s)
+    let ok = s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, draw, on)
+    sync_shell_theme(mut s)
+    ok
 }
 
 @export("read_surface_text")

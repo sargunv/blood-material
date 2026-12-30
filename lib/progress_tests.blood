@@ -9,7 +9,7 @@ struct Harness {
     dark: bool = true
     loading: material.LoadingIndicatorState = material.LoadingIndicatorState.new()
     progress: f32 = 0.5
-    phase: f32 = 0.25
+    phase: f32 = 0.35
     wave_phase: f32 = 0.3
 }
 
@@ -216,6 +216,15 @@ test "M3E progress tokens, clamping, wavy amplitude envelope, and indeterminate 
     assert material.LOADING_SHAPES[5u64] == .Cookie4
     assert material.LOADING_SHAPES[6u64] == .Oval
 
+    assert material.LINEAR_INDETERMINATE_MS == 1750u64
+    assert material.CIRCULAR_INDETERMINATE_MS == 6000u64
+    assert material.progress_phase_ms(0u64, material.LINEAR_INDETERMINATE_MS) == 0.0
+    assert approx(material.progress_phase_ms(875u64, material.LINEAR_INDETERMINATE_MS), 0.5, 1.0e-6)
+    assert material.progress_phase_ms(1750u64, material.LINEAR_INDETERMINATE_MS) == 0.0
+    assert approx(material.progress_phase_ms(1500u64, material.CIRCULAR_INDETERMINATE_MS), 0.25, 1.0e-6)
+    assert material.progress_phase_ms(6000u64, material.CIRCULAR_INDETERMINATE_MS) == 0.0
+    assert material.progress_phase_ms(100u64, 0u64) == 0.0
+
     assert material.LINEAR_TRACK_HEIGHT == 4.0
     assert material.LINEAR_TRACK_HEIGHT_THICK == 8.0
     assert material.LINEAR_TRACK_GAP == 4.0
@@ -267,17 +276,101 @@ test "M3E progress tokens, clamping, wavy amplitude envelope, and indeterminate 
     }
     assert saw_bar1 && saw_bar2
 
-    // Indeterminate circular arc sweeps smoothly between ~18° and ~270°.
+    // Indeterminate circular arc sweeps smoothly between 36° (0.10*TAU) and 313.2° (0.87*TAU) over 6000ms.
     let min_seen: f32 = 10.0
     let max_seen: f32 = 0.0
-    for i in 0u64..20u64 {
-        let (a0, sw) = material.circular_indeterminate_arc(i.to_f32() / 20.0)
+    for i in 0u64..40u64 {
+        let (a0, sw) = material.circular_indeterminate_arc(i.to_f32() / 40.0)
         assert std.f32.is_finite(a0) && std.f32.is_finite(sw)
-        assert sw >= 0.30 && sw <= 4.75
+        assert sw >= 0.62 && sw <= 5.48
         if sw < min_seen { min_seen = sw }
         if sw > max_seen { max_seen = sw }
     }
-    assert min_seen < 0.5 && max_seen > 4.0
+    assert min_seen < 0.70 && max_seen > 5.40
+}
+
+test "exact Compose M3 1.4.0 linear (1750ms) and circular (6000ms) keyframes and boundary continuity" {
+    let lin_ms = material.LINEAR_INDETERMINATE_MS.to_f32()
+    // 1. Exact Compose M3 1.4.0 linear indeterminate keyframes over 1750ms (EmphasizedAccelerate 0.3, 0.0, 0.8, 0.15):
+    // At 500ms: FirstLineHead at x=0.5 (~0.1534), FirstLineTail at x=0.25 (~0.0365), SecondLine inactive.
+    let ((a0_500, a1_500), (b0_500, b1_500)) = material.linear_indeterminate_spans(500.0 / lin_ms)
+    assert approx(a1_500, 0.1534, 0.004)
+    assert a0_500 > 0.02 && a0_500 < 0.05
+    assert b0_500 == 0.0 && b1_500 == 0.0
+
+    // At 1000ms: FirstLineHead reaches 1.0, FirstLineTail at x=0.75 (~0.408), SecondLine active (head 350/850, tail 100/850).
+    let ((a0_1000, a1_1000), (b0_1000, b1_1000)) = material.linear_indeterminate_spans(1000.0 / lin_ms)
+    assert approx(a1_1000, 1.0, 1.0e-4)
+    assert approx(a0_1000, 0.408, 0.01)
+    assert b0_1000 > 0.002 && b0_1000 < 0.02
+    assert b1_1000 > 0.08 && b1_1000 < 0.13
+
+    // At 1250ms: FirstLine finished (h1=t1=1.0), SecondLineHead at 600/850 (~0.347), SecondLineTail at 350/850 (~0.097).
+    let ((a0_1250, a1_1250), (b0_1250, b1_1250)) = material.linear_indeterminate_spans(1250.0 / lin_ms)
+    assert a0_1250 == 0.0 && a1_1250 == 0.0
+    assert b1_1250 > 0.30 && b1_1250 < 0.40
+    assert b0_1250 > 0.08 && b0_1250 < 0.13
+
+    // At 1500ms: SecondLineHead reaches 1.0, SecondLineTail at 600/850 (~0.347).
+    let ((a0_1500, a1_1500), (b0_1500, b1_1500)) = material.linear_indeterminate_spans(1500.0 / lin_ms)
+    assert a0_1500 == 0.0 && a1_1500 == 0.0
+    assert approx(b1_1500, 1.0, 1.0e-4)
+    assert b0_1500 > 0.30 && b0_1500 < 0.40
+
+    // 2. Exact Compose M3 1.4.0 + animation-core 1.8.1 circular indeterminate progression over 6000ms:
+    let tau = 6.2831853
+    let deg = tau / 360.0
+    let circ_ms = material.CIRCULAR_INDETERMINATE_MS.to_f32()
+
+    // At 0ms: start = 0° (0.0 rad), sweep = 36.0° (0.10 * TAU).
+    let (a_0, sw_0) = material.circular_indeterminate_arc(0.0)
+    assert approx(a_0, 0.0, 1.0e-5)
+    assert approx(sw_0, 36.0 * deg, 1.0e-4)
+
+    // At 150ms (mid linear burst 0): global = 27.0°, additional = 45.0° -> start = 72.0°.
+    let (a_150, _) = material.circular_indeterminate_arc(150.0 / circ_ms)
+    assert approx(a_150, 72.0 * deg, 0.001)
+
+    // At 300ms (end of burst 0): global = 54.0°, additional = 90.0° -> start = 144.0°.
+    let (a_300, sw_300) = material.circular_indeterminate_arc(300.0 / circ_ms)
+    assert approx(a_300, 144.0 * deg, 0.001)
+    assert approx(sw_300, (0.10 + 0.077) * tau, 0.001)
+
+    // At 1500ms (end of hold 0, linear mid-rise): global = 270°, additional = 90° -> start = 360°, sweep = 174.60°.
+    let (a_1500, sw_1500) = material.circular_indeterminate_arc(1500.0 / circ_ms)
+    assert approx(a_1500, 360.0 * deg, 0.001)
+    assert approx(sw_1500, 174.60 * deg, 0.001)
+
+    // At 3000ms (peak progress): global = 540°, additional = 180° -> start = 720°, sweep = 313.20°.
+    let (a_3000, sw_3000) = material.circular_indeterminate_arc(3000.0 / circ_ms)
+    assert approx(a_3000, 720.0 * deg, 0.002)
+    assert approx(sw_3000, 313.20 * deg, 0.002)
+
+    // At 4500ms (mid StandardCubicBezier descent): global = 810°, additional = 270° -> start = 1080°, sweep = 69.86°.
+    let (a_4500, sw_4500) = material.circular_indeterminate_arc(4500.0 / circ_ms)
+    assert approx(a_4500, 1080.0 * deg, 0.002)
+    assert approx(sw_4500, 69.86 * deg, 0.005)
+
+    // At 4800ms (end of burst 3): global = 864°, additional = 360° -> start = 1224°.
+    let (a_4800, sw_4800) = material.circular_indeterminate_arc(4800.0 / circ_ms)
+    assert approx(a_4800, 1224.0 * deg, 0.002)
+    assert sw_4800 > 36.0 * deg && sw_4800 < 69.86 * deg
+
+    // Strict < 0.01° (0.0001745 rad) continuity across all 8 keyframe boundaries and 0.999999 -> 0.0.
+    let deg_001 = 0.0001745
+    let boundaries_ms: [f32; 7] = [300.0, 1500.0, 1800.0, 3000.0, 3300.0, 4500.0, 4800.0]
+    for b_ms in boundaries_ms {
+        let bl = (b_ms - 0.001) / circ_ms
+        let br = (b_ms + 0.001) / circ_ms
+        let (al, swl) = material.circular_indeterminate_arc(bl)
+        let (ar, swr) = material.circular_indeterminate_arc(br)
+        assert angle_diff_mod_tau(al, ar) < deg_001
+        assert std.f32.abs(swl - swr) < deg_001
+    }
+    let (aw0, sww0) = material.circular_indeterminate_arc(0.999999)
+    let (aw1, sww1) = material.circular_indeterminate_arc(0.0)
+    assert angle_diff_mod_tau(aw0, aw1) < deg_001
+    assert std.f32.abs(sww0 - sww1) < deg_001
 }
 
 // ---------------------------------------------------------------------------
@@ -339,6 +432,24 @@ test "LoadingIndicatorState cycles all 7 M3E shapes with bounded triangles, 0 dr
         assert sm_strokes >= 5u64 && sm_drop == 0u32
         assert xl_strokes >= 5u64 && xl_drop == 0u32
     }
+
+    // Wall-clock `elapsed_ms` override renders without mutating `LoadingIndicatorState` and drops 0 strokes.
+    w.invalidate()
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}) { s, mut v =>
+        provide { material.Theme.BaselineDark } {
+            v.col("r", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                material.loading_indicator_with(mut v, "live", s.loading, material.LoadingIndicatorSpec {
+                    contained: true
+                    elapsed_ms: .Some(1625u64)
+                })
+            }
+        }
+    }
+    assert_all_canvases_clean(w)
+    assert tris_count_and_bounds(w, ui.key("r").child("live"), 48.0, 48.0) >= 16u64
+    let (live_strokes, live_drop) = canvas_strokes_for(w, ui.key("r").child("live").child("art"))
+    assert live_strokes >= 5u64 && live_drop == 0u32
+    assert h.loading.elapsed_ms == 0u64
 }
 
 // ---------------------------------------------------------------------------
@@ -653,11 +764,11 @@ test "indeterminate circular flat and wavy indicators wrap continuously across p
     assert angle_diff_mod_tau(a_end, a_start) < 0.002
     assert std.f32.abs(sw_end - sw_start) < 0.002
 
-    // Also verify smooth continuity across the midpoint 0.49999 -> 0.50001 and every fine step.
-    let (a_mid_l, sw_mid_l) = material.circular_indeterminate_arc(0.49999)
-    let (a_mid_r, sw_mid_r) = material.circular_indeterminate_arc(0.50001)
-    assert angle_diff_mod_tau(a_mid_l, a_mid_r) < 0.002
-    assert std.f32.abs(sw_mid_l - sw_mid_r) < 0.002
+    // Also verify smooth continuity across the midpoint 3000ms boundary (0.4999998 -> 0.5000002).
+    let (a_mid_l, sw_mid_l) = material.circular_indeterminate_arc(0.4999998)
+    let (a_mid_r, sw_mid_r) = material.circular_indeterminate_arc(0.5000002)
+    assert angle_diff_mod_tau(a_mid_l, a_mid_r) < 0.0005
+    assert std.f32.abs(sw_mid_l - sw_mid_r) < 0.0005
 
     // Render both flat and wavy indeterminate circular indicators at 0.99999 and 0.0 and compare strokes.
     let s_end = Harness { phase: 0.99999, wave_phase: 0.2 }
@@ -724,23 +835,114 @@ test "indeterminate circular flat and wavy indicators wrap continuously across p
     }
 }
 
+priv fn draw_det_glide(s: Harness, mut v: ui.View<Msg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+        v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+            material.linear_progress(mut v, "lin", .Determinate(s.progress), 200.0)
+            material.linear_wavy_progress(mut v, "wlin", .Determinate(s.progress), 0.0, 200.0)
+            v.row("cr", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                material.circular_progress(mut v, "circ", .Determinate(s.progress))
+                material.circular_wavy_progress(mut v, "wcirc", .Determinate(s.progress), 0.0)
+            }
+        }
+    }
+}
+
+priv fn circular_active_sweep(w: ui.Scene<Msg>, id: ui.Id) -> f32 {
+    let decl = w.slab.v.decl
+    for rec in decl.canvases {
+        if decl.id[rec.node.to_u64()] == id {
+            // Active arc is emitted last (after optional track arc).
+            let last = rec.to.to_u64() - 1u64
+            let c = std.simd.f32x4.to_array(decl.strokes[last].ctrl)
+            return c[3u64] - c[2u64]
+        }
+    }
+    0.0
+}
+
+test "determinate linear, circular, and wavy indicators glide smoothly via DefaultSpatial spring on 0.35 -> 0.68" {
+    let s = Harness { progress: 0.35 }
+    let w = ui.Scene.open<Msg>(256, 360.0, 200.0)
+    let sh = ui.FakeShell {}
+
+    // Frame 0 initializes exactly at 0.35 (bar end = 0.35 * 200 = 70pt -> centerline x1 = 68pt).
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_det_glide)
+    let root = ui.key("root")
+    let lin_id = root.child("lin")
+    let wlin_id = root.child("wlin")
+    let circ_id = root.child("cr").child("circ")
+    let wcirc_id = root.child("cr").child("wcirc")
+
+    let (_, lin_x0) = stroke_x_range_for(w, lin_id, true)
+    let circ_sw0 = circular_active_sweep(w, circ_id)
+    assert approx(lin_x0, 68.0, 0.5)
+    assert approx(circ_sw0, 0.35 * 6.2831853, 0.02)
+
+    // Target jumps 0.35 -> 0.68; invalidate so draw picks up target, then advance 48ms mid-flight.
+    s.progress = 0.68
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_det_glide)
+    assert w.wants_frame()
+    w.input_with(mut s, .Tick { now_ns: 48_000_000u64 }, draw_det_glide, on_noop)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_det_glide)
+    assert_all_canvases_clean(w)
+
+    let (_, lin_xm) = stroke_x_range_for(w, lin_id, true)
+    let circ_swm = circular_active_sweep(w, circ_id)
+    // Mid-flight must have moved visibly past 0.35 (68pt) while not yet snapped to 0.68 (134pt).
+    assert lin_xm > 74.0 && lin_xm < 130.0
+    assert circ_swm > 0.38 * 6.2831853 && circ_swm < 0.66 * 6.2831853
+    // Wavy linear & wavy circular also glide smoothly mid-flight with 0 dropped strokes.
+    let (wlin_cnt, wlin_drop) = canvas_strokes_for(w, wlin_id)
+    let (wcirc_cnt, wcirc_drop) = canvas_strokes_for(w, wcirc_id)
+    assert wlin_cnt > 8u64 && wlin_drop == 0u32
+    assert wcirc_cnt > 8u64 && wcirc_drop == 0u32
+    // Wavy linear active wave endpoint (stroke before track & stop dot) is strictly intermediate too.
+    let wlin_end_x: f32 = 0.0
+    for rec in w.slab.v.decl.canvases {
+        if w.slab.v.decl.id[rec.node.to_u64()] == wlin_id {
+            let last_wave = rec.to.to_u64() - 3u64
+            wlin_end_x = std.simd.f32x4.to_array(w.slab.v.decl.strokes[last_wave].end_w)[0u64]
+        }
+    }
+    assert wlin_end_x > 74.0 && wlin_end_x < 130.0
+    // A11y announces the target percentage immediately without spamming intermediate values.
+    assert w.a11y.speak(lin_id) == "Progress, group, 68%"
+    assert w.a11y.speak(circ_id) == "Progress, group, 68%"
+
+    // Settle after 650ms -> arrives accurately at 0.68 (134pt centerline, 0.68 * TAU sweep).
+    w.input_with(mut s, .Tick { now_ns: 650_000_000u64 }, draw_det_glide, on_noop)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_det_glide)
+    let (_, lin_x1) = stroke_x_range_for(w, lin_id, true)
+    let circ_sw1 = circular_active_sweep(w, circ_id)
+    assert approx(lin_x1, 134.0, 1.0)
+    assert approx(circ_sw1, 0.68 * 6.2831853, 0.03)
+}
+
 // ---------------------------------------------------------------------------
 // 5. Warm-Frame Zero Heap Allocation Test
 // ---------------------------------------------------------------------------
 
 test "warm-frame draw of all loading, linear, circular, and wavy indicators allocates zero heap memory" {
-    let s = Harness {}
+    let s = Harness { progress: 0.92, phase: 0.125 }
     let w = ui.Scene.open<Msg>(512, 640.0, 480.0)
     let sh = ui.FakeShell {}
+    // Warm up buffer high-water marks across full wavy arcs and a loading step transition.
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_full_suite)
+    s.progress = 0.5
+    w.invalidate()
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_full_suite)
 
     let before = std.perf.heap_allocs()
     for i in 1u64..=12u64 {
         s.loading.advance(16u64)
-        s.progress = (i.to_f32() * 0.08)
+        s.progress = 0.20 + (i.to_f32() * 0.05)
         s.phase = (i.to_f32() * 0.07)
         s.wave_phase = (i.to_f32() * 0.11)
+        w.invalidate()
         w.input_with(mut s, .Tick { now_ns: i * 16_000_000u64 }, draw_full_suite, on_noop)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_full_suite)
     }

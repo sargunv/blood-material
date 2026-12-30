@@ -69,10 +69,57 @@ pub struct Shadow {
     pub alpha: f32 = 0.0
 }
 
+/// Material 3 two-layer elevation shadow pair combining a tight directional `key` shadow
+/// and a broader, softer `ambient` shadow.
+@derive(Copy, Eq, Hash, Show)
+pub struct ShadowPair {
+    pub key: Shadow = Shadow {}
+    pub ambient: Shadow = Shadow {}
+}
+
 /// No shadow (`blur = 0`, `dy = 0`, `alpha = 0`).
 @budget(max_heap_allocs: 0)
 pub fn Shadow.none() -> Shadow {
     Shadow {}
+}
+
+/// No two-layer shadow (`key = Shadow.none()`, `ambient = Shadow.none()`).
+@budget(max_heap_allocs: 0)
+pub fn ShadowPair.none() -> ShadowPair {
+    ShadowPair {}
+}
+
+/// Returns Material 3 key + ambient shadow parameters for `level` and theme polarity.
+///
+/// The `key` layer provides crisp directional grounding (tighter blur, higher opacity)
+/// while the `ambient` layer provides wide, soft atmospheric lift (larger blur and offset,
+/// softer opacity). Dark mode raises alpha slightly so depth separation stays legible over
+/// dark tonal surfaces.
+@budget(max_heap_allocs: 0)
+pub fn Shadow.pair_for_level(level: Elevation, dark: bool) -> ShadowPair {
+    match level {
+        .Level0 => ShadowPair.none()
+        .Level1 => ShadowPair {
+            key: Shadow { blur: 2.0, dy: 1.0, alpha: if dark { 0.34 } else { 0.24 } }
+            ambient: Shadow { blur: 4.0, dy: 1.5, alpha: if dark { 0.20 } else { 0.13 } }
+        }
+        .Level2 => ShadowPair {
+            key: Shadow { blur: 3.0, dy: 1.5, alpha: if dark { 0.36 } else { 0.26 } }
+            ambient: Shadow { blur: 7.0, dy: 3.0, alpha: if dark { 0.22 } else { 0.14 } }
+        }
+        .Level3 => ShadowPair {
+            key: Shadow { blur: 4.0, dy: 2.0, alpha: if dark { 0.38 } else { 0.28 } }
+            ambient: Shadow { blur: 10.0, dy: 4.5, alpha: if dark { 0.24 } else { 0.15 } }
+        }
+        .Level4 => ShadowPair {
+            key: Shadow { blur: 5.0, dy: 3.0, alpha: if dark { 0.40 } else { 0.30 } }
+            ambient: Shadow { blur: 14.0, dy: 6.5, alpha: if dark { 0.26 } else { 0.16 } }
+        }
+        .Level5 => ShadowPair {
+            key: Shadow { blur: 7.0, dy: 4.0, alpha: if dark { 0.42 } else { 0.32 } }
+            ambient: Shadow { blur: 18.0, dy: 8.5, alpha: if dark { 0.28 } else { 0.18 } }
+        }
+    }
 }
 
 /// Returns the portable Material 3 drop shadow approximation for `level` and theme polarity.
@@ -211,8 +258,20 @@ pub const DISABLED_CONTENT_ALPHA: f32 = 0.38
 
 priv const RIPPLE_BASE_DIAM: f32 = 4.0
 priv const RIPPLE_MIN_ALPHA: f32 = 0.002
+/// Material 3 / Compose `GetRippleStartRadius` fraction of `max(width, height)`.
+priv const RIPPLE_START_RADIUS_FRAC: f32 = 0.30
+/// Minimum active radius spring progress before quick-tap release opacity begins fading out.
+priv const RIPPLE_HOLD_THRESHOLD: f32 = 0.72
+/// Liveness threshold on the press-gate spring (`ripple_p`) keeping a released ripple expanding.
+priv const RIPPLE_LIVE_MIN: f32 = 0.001
 /// Critically damped M3 ripple expansion stiffness (~200–225 ms to 90%, matching Compose `RippleAnimation`).
 priv const RIPPLE_EXPAND_STIFFNESS: f32 = 380.0
+/// Natural frequency `sqrt(RIPPLE_EXPAND_STIFFNESS)` for analytical closed-form expansion.
+priv const RIPPLE_EXPAND_OMEGA: f32 = 19.493589
+/// Minimum quick-tap expansion hold window in ns (~135 ms, where analytical `rip_r >= 0.72`).
+priv const RIPPLE_HOLD_NS: u64 = 135_000_000u64
+/// Post-hold fade-out settling ceiling in ns (~450 ms, comfortably past `SlowEffects`'s ~206 ms fade).
+priv const RIPPLE_MAX_FADE_NS: u64 = 450_000_000u64
 
 /// Material 3 interactive state classification (only one state layer applies at a time).
 @derive(Copy, Eq, Hash, Show)
@@ -270,8 +329,8 @@ pub fn disabled_content(scheme: material.color.ColorScheme) -> ui.Color {
 /// Low-level pointer press lifecycle event recorded by interactive surfaces and buttons.
 @derive(Copy, Eq)
 pub enum PressEvent {
-    Down { id: ui.Id, x: f32, y: f32, w: f32, h: f32 }
-    Release { id: ui.Id }
+    Down { id: ui.Id, x: f32, y: f32, w: f32, h: f32, time_ns: u64 = 0u64 }
+    Release { id: ui.Id, time_ns: u64 = 0u64 }
 }
 
 /// Unified message envelope pairing pointer press/ripple tracking with activation `A`.
@@ -296,6 +355,9 @@ pub struct Press {
     pub y: f32 = 0.0
     pub w: f32 = 0.0
     pub h: f32 = 0.0
+    pub seq: u64 = 0u64
+    pub down_ns: u64 = 0u64
+    pub release_ns: u64 = 0u64
 }
 
 @inline
@@ -327,17 +389,23 @@ pub fn Press.route<A>(mut p: Press, move ev: PressAction<A>) -> Option<A> {
 @budget(max_heap_allocs: 0)
 pub fn Press.apply(mut p: Press, ev: PressEvent) {
     match ev {
-        .Down { id, x, y, w, h } => {
+        .Down { id, x, y, w, h, time_ns } => {
             p.active = id
             p.ripple = id
             p.x = clean_nonneg(x)
             p.y = clean_nonneg(y)
             p.w = clean_nonneg(w)
             p.h = clean_nonneg(h)
+            p.seq = p.seq.wrapping_add(1u64)
+            p.down_ns = time_ns
+            p.release_ns = 0u64
         }
-        .Release { id } => {
+        .Release { id, time_ns } => {
             if p.active == id {
                 p.active = ui.NO_KEY
+                if time_ns > 0u64 {
+                    p.release_ns = time_ns
+                }
             }
         }
     }
@@ -362,6 +430,16 @@ pub fn Press.has_ripple(p: Press, id: ui.Id) -> bool {
     !id.is_none() && p.ripple == id
 }
 
+/// Computes the Material 3 / Compose `GetRippleStartRadius` starting radius
+/// (`0.30 * max(w, h)`). Returns `0.0` for degenerate or non-finite inputs.
+@budget(max_heap_allocs: 0)
+pub fn ripple_start_radius(w: f32, h: f32) -> f32 {
+    let bw = clean_nonneg(w)
+    let bh = clean_nonneg(h)
+    if !(bw > 0.0 && bh > 0.0) { return 0.0 }
+    RIPPLE_START_RADIUS_FRAC * std.num.max<f32>(bw, bh)
+}
+
 /// Computes the circular ripple radius needed to cover a box of size `(w, h)` from `(x, y)`
 /// with a 5% corner margin. Returns `0.0` for degenerate or non-finite inputs.
 @budget(max_heap_allocs: 0)
@@ -381,53 +459,158 @@ pub fn ripple_max_radius(x: f32, y: f32, w: f32, h: f32) -> f32 {
 ///
 /// Sample via `sample_ripple(mut v, key, press)` before building the container's `ui.Style`
 /// so callers can check `ripple.active` to keep `hover_bg` suppressed to base `bg` throughout
-/// both press hold and post-release fade-out (preserving M3's single-state-layer invariant).
-/// Then emit the clipped visual inside the container via `paint_ripple(mut v, id, press, ripple, color)`.
+/// press, quick-tap hold, and post-release fade-out (preserving M3's single-state-layer
+/// invariant). Then emit the clipped visual inside the container via
+/// `paint_ripple(mut v, id, press, ripple, color)`.
 @derive(Copy, Eq)
 pub struct RippleState {
     pub alpha: f32 = 0.0
     pub radius: f32 = 0.0
-    /// True while pointer-pressed OR while the ripple fade-out is still visibly painting
-    /// (`press.has_ripple(id) && alpha > RIPPLE_MIN_ALPHA`).
+    /// True while pointer-pressed, holding quick-tap expansion, or visibly fading out.
     pub active: bool = false
 }
 
-/// Advances the ripple alpha and radius springs for `key` under the current scope
-/// (`id = v.scope_id().child(key)`) without emitting layout nodes, returning the sampled
-/// `RippleState` for this frame.
+priv fn sample_ripple_tracks<Msg>(
+    mut v: ui.View<Msg>,
+    id: ui.Id,
+    press: Press,
+) -> RippleState needs { material.Theme } {
+    let mo = material.Theme.motion()
+    let pressed = press.is_pressed(id)
+    let owns_ripple = press.has_ripple(id)
+    let slot = press.seq & 3u64
+    let instant_motion = v.springs.pref is ui.MotionPref.Reduced | ui.MotionPref.Instant
+    let use_analytical = owns_ripple && press.down_ns > 0u64 && v.now_ns >= press.down_ns
+    let fast_snap = motion.Spring { duration: 0.01, bounce: 0.0 }
+    // Size `hold_exit` comfortably past `hold (~150 ms) + SlowEffects fade (~300 ms)` so
+    // normal 60 FPS fade-outs always finish naturally on `SlowEffects` while `live == true`,
+    // while large frame hitches / tab resumes drop `live` to `false` and settle immediately.
+    let hold_exit = motion.Spring {
+        duration: std.num.max<f32>(mo.slow_effects.duration * 2.0, 0.45)
+        bounce: 0.0
+    }
+    // Track `press.seq` (bounded to `0..63` for exact `f32` representation) for the legacy
+    // `down_ns == 0` fallback so same-timestamp `Down + Release` at `t == 0` blooms + fades,
+    // while offsetting by `0.0002` (< `RIPPLE_LIVE_MIN`) when `!owns_ripple` or analytical
+    // so `Track.aim` snaps quickly without leaving a stale tail across drag suppression.
+    let seq_base = (press.seq & 63u64).to_f32()
+    let seq_target = if owns_ripple && !use_analytical { seq_base } else { seq_base + 0.0002 }
+    let seq_spring = if owns_ripple && !use_analytical { hold_exit } else { fast_snap }
+    let seq_token = motion.Token { enter: seq_spring, exit: seq_spring }
+    let prev_seq = v.spring("ripple_seq", seq_target, seq_token)
+    let seq_live = owns_ripple && !use_analytical && std.f32.abs(prev_seq - seq_target) > RIPPLE_LIVE_MIN
+
+    // `ripple_p` distinguishes a released hold (`1.0 -> 0.0` on `hold_exit`) from an idle or
+    // suppressed control (`-0.01`, which snaps back in `< 15 ms` on `!owns_ripple` and never
+    // rises above `0.0` when ownership returns without a new press).
+    let gate_target: f32 = if pressed { 1.0 } else if owns_ripple { 0.0 } else { -0.01 }
+    let gate_token = motion.Token {
+        enter: fast_snap
+        exit: if owns_ripple { hold_exit } else { fast_snap }
+    }
+    let radius_token = motion.Token {
+        enter: material.motion.spring(1.0, RIPPLE_EXPAND_STIFFNESS)
+        exit: fast_snap
+    }
+    let p_live = v.spring("ripple_p", gate_target, gate_token)
+
+    // Keep fallback radius slots unconditionally alive (0 warm-frame allocs across path switches);
+    // in the analytical path (`down_ns > 0`), radius progress is computed closed-form directly
+    // from `v.now_ns - press.down_ns` so unlimited rapid re-presses have zero slot collisions.
+    let fb_live = !use_analytical && (pressed || (owns_ripple && (p_live > RIPPLE_LIVE_MIN || seq_live)))
+    let r0 = v.spring("ripple_r0", if fb_live && slot == 0u64 { 1.0 } else { 0.0 }, radius_token)
+    let r1 = v.spring("ripple_r1", if fb_live && slot == 1u64 { 1.0 } else { 0.0 }, radius_token)
+    let r2 = v.spring("ripple_r2", if fb_live && slot == 2u64 { 1.0 } else { 0.0 }, radius_token)
+    let r3 = v.spring("ripple_r3", if fb_live && slot == 3u64 { 1.0 } else { 0.0 }, radius_token)
+
+    let live: bool = false
+    let rip_r: f32 = 0.0
+    if use_analytical {
+        if instant_motion {
+            live = pressed
+            rip_r = if pressed { 1.0 } else { 0.0 }
+        } else {
+            let elapsed_ns = v.now_ns.saturating_sub(press.down_ns)
+            let elapsed_s = elapsed_ns.to_f32() * 1.0e-9
+            let u = RIPPLE_EXPAND_OMEGA * elapsed_s
+            rip_r = if u > 12.0 { 1.0 } else { 1.0 - (1.0 + u) * std.f32.exp(-u) }
+            if pressed {
+                live = true
+            } else if press.release_ns > 0u64 {
+                let hold_end_ns = std.u64.saturating_add(press.down_ns, RIPPLE_HOLD_NS)
+                let fade_start_ns = if press.release_ns > hold_end_ns { press.release_ns } else { hold_end_ns }
+                let fade_done = v.now_ns >= fade_start_ns
+                    && v.now_ns.saturating_sub(fade_start_ns) >= RIPPLE_MAX_FADE_NS
+                live = !fade_done
+            } else {
+                live = p_live > RIPPLE_LIVE_MIN
+                    || elapsed_ns < std.u64.saturating_add(RIPPLE_HOLD_NS, RIPPLE_MAX_FADE_NS)
+            }
+        }
+    } else {
+        live = fb_live
+        rip_r = match slot {
+            0u64 => r0
+            1u64 => r1
+            2u64 => r2
+            _ => r3
+        }
+    }
+
+    let hold = !pressed && !instant_motion && live && rip_r < RIPPLE_HOLD_THRESHOLD
+    let alpha_token = motion.Token {
+        enter: mo.fast_effects
+        exit: if live { mo.slow_effects } else { fast_snap }
+    }
+    let rip_a = v.spring(
+        "ripple_a",
+        if pressed || hold { PRESSED_ALPHA } else { 0.0 },
+        alpha_token,
+    )
+    let eff_a: f32 = if live { rip_a } else { 0.0 }
+    let visible = live && eff_a > RIPPLE_MIN_ALPHA
+    let active = pressed || hold || visible
+
+    // Keep `pkg/ui`'s frame scheduler awake while analytical radius expansion is still
+    // advancing after `ripple_a` settles at `PRESSED_ALPHA`, then snap idle (`Wakeup.Idle`).
+    let needs_wake = use_analytical && !instant_motion && active && (rip_r < 0.999 || hold)
+    let wake_target: f32 = if needs_wake { 1.0 + (press.seq & 1u64).to_f32() } else { 0.0 }
+    let wake_spring = if needs_wake { hold_exit } else { fast_snap }
+    let wake_token = motion.Token { enter: wake_spring, exit: wake_spring }
+    let _ = v.spring("ripple_wake", wake_target, wake_token)
+
+    RippleState { alpha: eff_a, radius: rip_r, active }
+}
+
+/// Advances the ripple state for `key` under the current scope (`id = v.scope_id().child(key)`)
+/// without emitting layout nodes, returning the sampled `RippleState` for this frame.
 ///
-/// Calibrated to Material 3 / Compose `RippleAnimation` timings using idiomatic `v.spring`
-/// tracks: critically damped radius expansion (~225 ms), fast fade-in (`FastEffects`, ~75 ms),
-/// and slower fade-out (`SlowEffects`, ~150 ms). Must be called unconditionally on every frame
-/// so spring tracks stay alive without jumping.
+/// Calibrated to Material 3 / Compose `RippleAnimation` timings: when `press.down_ns > 0`
+/// (every real pointer/host event recorded via `ev.time_ns`), radius expansion is evaluated
+/// analytically in closed form (`1 - (1 + ωt)e^(-ωt)`, `ω = sqrt(380)`) directly from
+/// `v.now_ns - press.down_ns` so unlimited rapid re-presses and same-timestamp `Down + Release`
+/// taps restart cleanly with zero slot reuse, paired with a wake spring while expanding,
+/// `FastEffects` fade-in (~75 ms), quick-tap opacity hold until `>= 72%` expansion, and
+/// `SlowEffects` fade-out (~150 ms). For zero-timestamp synthetic inputs (`press.down_ns == 0`),
+/// falls back seamlessly to the unconditionally live 4-slot spring tracker (`"ripple_r0".."ripple_r3"`).
+/// Must be called unconditionally on every frame so spring tracks stay alive with zero warm allocations.
 pub fn sample_ripple<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     press: Press,
 ) -> RippleState needs { material.Theme } {
-    let mo = material.Theme.motion()
     let id = v.scope_id().child(key)
-    let pressed = press.is_pressed(id)
-    let alpha_token = motion.Token { enter: mo.fast_effects, exit: mo.slow_effects }
-    let radius_token = motion.Token {
-        enter: material.motion.spring(1.0, RIPPLE_EXPAND_STIFFNESS)
-        exit: mo.fast_effects
-    }
-    let rip_a: f32 = 0.0
-    let rip_r: f32 = 0.0
-    let active: bool = false
+    let out = RippleState {}
     v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
-        rip_a = sv.spring("ripple_a", if pressed { PRESSED_ALPHA } else { 0.0 }, alpha_token)
-        let fading = press.has_ripple(id) && rip_a > RIPPLE_MIN_ALPHA
-        rip_r = sv.spring("ripple_r", if pressed || fading { 1.0 } else { 0.0 }, radius_token)
-        active = pressed || (fading && rip_r > 0.001)
+        out = sample_ripple_tracks(mut sv, id, press)
     }
-    RippleState { alpha: rip_a, radius: rip_r, active }
+    out
 }
 
 /// Paints a previously sampled `RippleState` as a portable clipped circular press ripple
-/// (`QuadInst` with `corners: .Circle` scaled outward from `(press.x, press.y)` toward the
-/// container center) inside a `clip_children: true` container `id`.
+/// (`QuadInst` with `corners: .Circle` expanding from Compose's M3 start radius
+/// `0.30 * max(w, h)` outward from `(press.x, press.y)` toward the container center) inside
+/// a `clip_children: true` container `id`.
 ///
 /// Forces `direction: .LeftToRight` on the decorative positioning wrapper so physical pointer
 /// coordinates `(press.x, press.y)` stay physical under both LTR and RTL ancestors.
@@ -447,7 +630,9 @@ pub fn paint_ripple<Msg>(
     if !(min_side > 0.0) { return }
     let progress = std.num.clamp<f32>(ripple.radius, 0.0, 1.0)
     let max_r = ripple_max_radius(press.x, press.y, bw, bh)
-    let cur_r = max_r * progress
+    if !(max_r > 0.0) { return }
+    let start_r = std.num.min<f32>(ripple_start_radius(bw, bh), max_r)
+    let cur_r = start_r + (max_r - start_r) * progress
     if !(cur_r > 0.5) { return }
 
     // Migrate the ripple center smoothly from the press origin toward the container center
@@ -492,17 +677,8 @@ pub fn ripple_overlay<Msg>(
     press: Press,
     color: ui.Color,
 ) needs { material.Theme } {
-    let mo = material.Theme.motion()
-    let pressed = press.is_pressed(id)
-    let alpha_token = motion.Token { enter: mo.fast_effects, exit: mo.slow_effects }
-    let rip_a = v.spring("ripple_a", if pressed { PRESSED_ALPHA } else { 0.0 }, alpha_token)
-    let active = pressed || (press.has_ripple(id) && rip_a > RIPPLE_MIN_ALPHA)
-    let radius_token = motion.Token {
-        enter: material.motion.spring(1.0, RIPPLE_EXPAND_STIFFNESS)
-        exit: mo.fast_effects
-    }
-    let rip_r = v.spring("ripple_r", if active { 1.0 } else { 0.0 }, radius_token)
-    paint_ripple(mut v, id, press, RippleState { alpha: rip_a, radius: rip_r, active }, color)
+    let ripple = sample_ripple_tracks(mut v, id, press)
+    paint_ripple(mut v, id, press, ripple, color)
 }
 
 /// Attaches masked pointer press/release/cancel routing to the just-declared container `id`,
@@ -523,16 +699,17 @@ pub fn attach_press<Msg, A: std.Clone>(
                 y: e.y
                 w: e.rect.w
                 h: e.rect.h
+                time_ns: e.time_ns
             })))
             .Up { button: .Left } => {
                 let inside = e.x >= 0.0 && e.x <= e.rect.w && e.y >= 0.0 && e.y <= e.rect.h
                 if inside {
                     .Send(on_action(.Activate(action.clone())))
                 } else {
-                    .Send(on_action(.Press(.Release { id })))
+                    .Send(on_action(.Press(.Release { id, time_ns: e.time_ns })))
                 }
             }
-            .Cancel => .Send(on_action(.Press(.Release { id })))
+            .Cancel => .Send(on_action(.Press(.Release { id, time_ns: e.time_ns })))
             _ => .Pass
         }
     }
@@ -595,6 +772,7 @@ pub struct ResolvedSurface {
     pub border: Option<ui.Color>
     pub border_w: f32
     pub shadow: Shadow
+    pub shadows: ShadowPair = ShadowPair.none()
 }
 
 /// Resolves `spec` against `scheme` into concrete fill, content, state-layer, border,
@@ -615,6 +793,7 @@ pub fn SurfaceSpec.resolve(spec: SurfaceSpec, scheme: material.color.ColorScheme
             border: dis_border
             border_w: bw
             shadow: Shadow.none()
+            shadows: ShadowPair.none()
         }
     }
     let fg = spec.content_color ?? content_color_for(scheme, base_bg)
@@ -624,7 +803,9 @@ pub fn SurfaceSpec.resolve(spec: SurfaceSpec, scheme: material.color.ColorScheme
     } else {
         .None
     }
-    let shadow = Shadow.for_level(spec.shadow, scheme.is_dark())
+    let dark = scheme.is_dark()
+    let shadow = Shadow.for_level(spec.shadow, dark)
+    let shadows = Shadow.pair_for_level(spec.shadow, dark)
     ResolvedSurface {
         bg: base_bg
         content_color: fg
@@ -632,6 +813,7 @@ pub fn SurfaceSpec.resolve(spec: SurfaceSpec, scheme: material.color.ColorScheme
         border
         border_w: bw
         shadow
+        shadows
     }
 }
 
@@ -643,10 +825,11 @@ priv fn base_style_of<Msg>(v: ui.View<Msg>, box: ui.Box) -> ui.Style from {} {
     }
 }
 
-/// Emits a Material 3 container surface with tonal/custom background, optional drop shadow,
-/// shape, and border. Defaults `Style.transition` to `.Inherit` (respecting `spec.transition`
-/// or `box.style`'s transition when explicitly provided) so static containers do not
-/// accidentally opt into FLIP X/Y layout sliding.
+/// Emits a Material 3 container surface with tonal/custom background, optional two-layer
+/// Key + Ambient drop shadows (when `spec.shadow != .Level0`), shape, and border. Defaults
+/// `Style.transition` to `.Inherit` (respecting `spec.transition` or `box.style`'s transition
+/// when explicitly provided) so static containers do not accidentally opt into FLIP X/Y
+/// layout sliding.
 ///
 /// Resolves `content_color` automatically via `content_color_for(Theme.colors(), bg)` (unless
 /// overridden in `spec.content_color`) and passes it to `body(mut v, move fg)`. To propagate
@@ -667,9 +850,68 @@ pub fn surface<Msg>(
     } else {
         base.transition
     }
+    let fg = rs.content_color
+    if rs.shadows.ambient.alpha > 0.0 {
+        let amb_st = spec.shape.apply(rs.shadows.ambient.apply(ui.Style {
+            bg: .None
+            hover_bg: .None
+            pressed_bg: .None
+            border_w: 0.0
+            border: .None
+            pad: ui.Insets.zero()
+            clip_children: false
+            transition
+            ..base
+        }))
+        let inner_pad = if box.pad.specified {
+            box.pad
+        } else if base.pad.specified {
+            base.pad
+        } else {
+            ui.Insets.unset()
+        }
+        let face_st = spec.shape.apply(rs.shadows.key.apply(ui.Style {
+            bg: .Some(rs.bg)
+            color: .Some(fg)
+            font: base.font
+            border_w: rs.border_w
+            border: rs.border
+            pad: ui.Insets.zero()
+            clip_children: spec.clip || base.clip_children
+            transition
+        }))
+        let amb_id = v.style(amb_st)
+        let face_id = v.style(face_st)
+        let outer_box = ui.Box {
+            style: amb_id
+            pad: ui.Insets.unset()
+            ..box
+        }
+        let inner_w: ui.Sizing = if box.w is .Hug { .Hug } else { .Fill }
+        let inner_h: ui.Sizing = if box.h is .Hug { .Hug } else { .Fill }
+        let face_box = ui.Box {
+            w: inner_w
+            h: inner_h
+            min_w: box.min_w
+            max_w: box.max_w
+            min_h: box.min_h
+            max_h: box.max_h
+            gap: box.gap
+            align: box.align
+            justify: box.justify
+            pad: inner_pad
+            style: face_id
+        }
+        let og: ui.Group = v.open_stack(key, outer_box)
+        defer v.end(move og)
+        let ig: ui.Group = v.open_stack("face", face_box)
+        defer v.end(move ig)
+        body(mut v, move fg)
+        return
+    }
     let styled = spec.shape.apply(rs.shadow.apply(ui.Style {
         bg: .Some(rs.bg)
-        color: .Some(rs.content_color)
+        color: .Some(fg)
         border_w: rs.border_w
         border: rs.border
         clip_children: spec.clip || base.clip_children
@@ -678,7 +920,6 @@ pub fn surface<Msg>(
     }))
     let st_id = v.style(styled)
     let out_box = ui.Box { style: st_id, ..box }
-    let fg = rs.content_color
     let g: ui.Group = v.open_stack(key, out_box)
     defer v.end(move g)
     body(mut v, move fg)
@@ -765,9 +1006,9 @@ pub fn interactive_surface<Msg, A: std.Clone>(
 
     let id = v.scope_id().child(key)
     // Sample ripple springs unconditionally on every frame so tracks never jump across
-    // `dragged` transitions; pass an empty `Press` while dragged so the springs settle to 0
-    // and never paint a 10% ripple on top of the 16% dragged state layer.
-    let ripple = sample_ripple(mut v, key, if spec.dragged { Press {} } else { press })
+    // `dragged` transitions; preserve `seq` while dragged (clearing `active`/`ripple`) so
+    // the springs settle to 0 without re-triggering `seq_live` when drag ends.
+    let ripple = sample_ripple(mut v, key, if spec.dragged { Press { seq: press.seq } } else { press })
 
     // Preserve M3's single-state-layer invariant:
     // - Dragged: single 16% state layer (no hover/focus/ripple stacking).
@@ -804,6 +1045,70 @@ pub fn interactive_surface<Msg, A: std.Clone>(
     } else {
         ui.Insets.unset()
     }
+    let sl_color = rs.state_layer_color
+
+    if rs.shadows.ambient.alpha > 0.0 {
+        let amb_st = spec.shape.apply(rs.shadows.ambient.apply(ui.Style {
+            bg: .None
+            hover_bg: .None
+            pressed_bg: .None
+            border_w: 0.0
+            border: .None
+            pad: ui.Insets.zero()
+            clip_children: false
+            transition
+            focus_for: id
+            ..base
+        }))
+        let face_st = spec.shape.apply(rs.shadows.key.apply(ui.Style {
+            bg: .Some(fill_bg)
+            hover_bg
+            pressed_bg
+            color: .Some(fg)
+            font: base.font
+            border_w: rs.border_w
+            border: rs.border
+            pad: ui.Insets.zero()
+            clip_children: true
+            inherit_hover: true
+            transition
+        }))
+        let amb_id = v.style(amb_st)
+        let face_id = v.style(face_st)
+        let outer_box = ui.Box {
+            style: amb_id
+            pad: ui.Insets.unset()
+            ..box
+        }
+        let inner_w: ui.Sizing = if box.w is .Hug { .Hug } else { .Fill }
+        let inner_h: ui.Sizing = if box.h is .Hug { .Hug } else { .Fill }
+        let face_box = ui.Box {
+            w: inner_w
+            h: inner_h
+            min_w: box.min_w
+            max_w: box.max_w
+            min_h: box.min_h
+            max_h: box.max_h
+            gap: box.gap
+            align: box.align
+            justify: box.justify
+            style: face_id
+        }
+        {
+            let og: ui.Group = v.open_stack(key, outer_box)
+            defer v.end(move og)
+            let ig: ui.Group = v.open_stack("face", face_box)
+            defer v.end(move ig)
+            if !spec.dragged {
+                paint_ripple(mut v, id, press, ripple, sl_color)
+            }
+            emit_padded_body(mut v, box, content_pad, fg, body)
+        }
+        v.on_click(on_action(.Activate(action.clone())))
+        attach_press(mut v, id, on_action, move action)
+        return
+    }
+
     let styled = spec.shape.apply(rs.shadow.apply(ui.Style {
         bg: .Some(fill_bg)
         hover_bg
@@ -823,7 +1128,6 @@ pub fn interactive_surface<Msg, A: std.Clone>(
         pad: ui.Insets.unset()
         ..box
     }
-    let sl_color = rs.state_layer_color
 
     {
         let g: ui.Group = v.open_stack(key, outer_box)

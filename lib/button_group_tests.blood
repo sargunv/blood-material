@@ -28,7 +28,6 @@ fn wrap_standard(move act: material.surface.PressAction<u64>) -> Msg {
     }
 }
 
-@derive(Copy)
 struct Harness {
     dark: bool = true
     single_ix: u64 = 0
@@ -766,6 +765,99 @@ test "33-item standard group (> STD_BALANCE_CAP) preserves 48pt targets and < 0.
         assert std.f32.abs(sum_w - total_rest) < 0.01
         assert std.f32.abs(prow.w - row0.w) < 0.01
     }
+}
+
+test "connected and standard group toggles cross-fade bg, fg, and border smoothly via FastEffects" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 900.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let root = ui.key("root")
+
+    // 1. Connected Tonal (press_connected_button_group): item 0 starts checked, item 1 starts unchecked.
+    let c0 = material.button_group_item_id(root.child("conn_single"), 0u64)
+    let c0_pill = c0.child("pill")
+    let .Some(c0_ix0) = w.slab.shown.find(c0_pill) else { assert false; return }
+    assert w.slab.shown.style[c0_ix0].bg == .Some(scheme.secondary)
+    let c1 = material.button_group_item_id(root.child("conn_single"), 1u64)
+    let c1_pill = c1.child("pill")
+    let .Some(c1_ix0) = w.slab.shown.find(c1_pill) else { assert false; return }
+    assert w.slab.shown.style[c1_ix0].bg == .Some(scheme.secondary_container)
+    assert w.slab.shown.style[c1_ix0].color == .Some(scheme.on_secondary_container)
+
+    // 2. Connected Outlined (connected_button_group): item 1 starts unchecked (clear bg, outline_variant border).
+    let m1 = material.button_group_item_id(root.child("conn_multi"), 1u64)
+    let m1_pill = m1.child("pill")
+    let .Some(m1_ix0) = w.slab.shown.find(m1_pill) else { assert false; return }
+    assert w.slab.shown.style[m1_ix0].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[m1_ix0].border == .Some(scheme.outline_variant)
+    assert w.slab.shown.style[m1_ix0].border_w == 1.0
+
+    // 3. Standard Filled toggle (press_standard_button_group): item 0 starts unchecked (surface_container).
+    let s0 = material.button_group_item_id(root.child("std_group"), 0u64)
+    let .Some(s0_ix0) = w.slab.shown.find(s0) else { assert false; return }
+    let std_off_bg = material.surface.surface_at(scheme, .Level2)
+    assert w.slab.shown.style[s0_ix0].bg == .Some(std_off_bg)
+    assert w.slab.shown.style[s0_ix0].color == .Some(scheme.on_surface_variant)
+
+    // Toggle all three simultaneously.
+    w.input_with(mut s, .Activate { id: c1 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: m1 }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: s0 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Mid-flight at 32ms (~59% along FastEffects): bg, fg, and Outlined border are genuinely blended!
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(c0_mid) = w.slab.shown.find(c0_pill) else { assert false; return }
+    let .Some(c0_bg_m) = w.slab.shown.style[c0_mid].bg else { assert false; return }
+    let .Some(c0_fg_m) = w.slab.shown.style[c0_mid].color else { assert false; return }
+    assert c0_bg_m != scheme.secondary && c0_bg_m != scheme.secondary_container
+    assert c0_fg_m != scheme.on_secondary && c0_fg_m != scheme.on_secondary_container
+
+    let .Some(c1_mid) = w.slab.shown.find(c1_pill) else { assert false; return }
+    let .Some(c1_bg_m) = w.slab.shown.style[c1_mid].bg else { assert false; return }
+    let .Some(c1_fg_m) = w.slab.shown.style[c1_mid].color else { assert false; return }
+    assert c1_bg_m != scheme.secondary_container && c1_bg_m != scheme.secondary
+    assert c1_fg_m != scheme.on_secondary_container && c1_fg_m != scheme.on_secondary
+
+    let .Some(m1_mid) = w.slab.shown.find(m1_pill) else { assert false; return }
+    let .Some(m1_bg_m) = w.slab.shown.style[m1_mid].bg else { assert false; return }
+    let .Some(m1_fg_m) = w.slab.shown.style[m1_mid].color else { assert false; return }
+    let .Some(m1_bd_m) = w.slab.shown.style[m1_mid].border else { assert false; return }
+    assert m1_bg_m.a > 0.1 && m1_bg_m.a < 0.9
+    assert m1_fg_m != scheme.on_surface_variant && m1_fg_m != scheme.inverse_on_surface
+    assert m1_bd_m.a > 0.1 && m1_bd_m.a < 0.9
+
+    let .Some(s0_mid) = w.slab.shown.find(s0) else { assert false; return }
+    let .Some(s0_bg_m) = w.slab.shown.style[s0_mid].bg else { assert false; return }
+    let .Some(s0_fg_m) = w.slab.shown.style[s0_mid].color else { assert false; return }
+    assert s0_bg_m != std_off_bg && s0_bg_m != scheme.primary
+    assert s0_fg_m != scheme.on_surface_variant && s0_fg_m != scheme.on_primary
+
+    // Settled at 350ms: all three land on exact checked tokens (and Outlined clears border_w).
+    w.input_with(mut s, .Tick { now_ns: 350_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let .Some(c0_end) = w.slab.shown.find(c0_pill) else { assert false; return }
+    assert w.slab.shown.style[c0_end].bg == .Some(scheme.secondary_container)
+    assert w.slab.shown.style[c0_end].color == .Some(scheme.on_secondary_container)
+
+    let .Some(c1_end) = w.slab.shown.find(c1_pill) else { assert false; return }
+    assert w.slab.shown.style[c1_end].bg == .Some(scheme.secondary)
+    assert w.slab.shown.style[c1_end].color == .Some(scheme.on_secondary)
+
+    let .Some(m1_end) = w.slab.shown.find(m1_pill) else { assert false; return }
+    assert w.slab.shown.style[m1_end].bg == .Some(scheme.inverse_surface)
+    assert w.slab.shown.style[m1_end].color == .Some(scheme.inverse_on_surface)
+    assert w.slab.shown.style[m1_end].border_w == 0.0
+
+    let .Some(s0_end) = w.slab.shown.find(s0) else { assert false; return }
+    assert w.slab.shown.style[s0_end].bg == .Some(scheme.primary)
+    assert w.slab.shown.style[s0_end].color == .Some(scheme.on_primary)
 }
 
 test "warm-frame connected and standard button groups allocate zero heap memory" {

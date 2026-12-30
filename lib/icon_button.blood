@@ -378,6 +378,25 @@ priv fn resolve_icon_toggle_colors(
 }
 
 @budget(max_heap_allocs: 0)
+priv fn blend_icon_button_colors(
+    off: IconButtonColors,
+    on: IconButtonColors,
+    t: f32,
+) -> IconButtonColors {
+    let u = std.num.clamp<f32>(t, 0.0, 1.0)
+    if u <= 0.001 { return off }
+    if u >= 0.999 { return on }
+    let bw = off.border_w + (on.border_w - off.border_w) * u
+    IconButtonColors {
+        bg: mix_toggle_color(off.bg, on.bg, u)
+        fg: mix_toggle_color(off.fg, on.fg, u)
+        state_layer: mix_toggle_color(off.state_layer, on.state_layer, u)
+        border: mix_toggle_color(off.border, on.border, u)
+        border_w: if bw > 0.01 { bw } else { 0.0 }
+    }
+}
+
+@budget(max_heap_allocs: 0)
 priv fn icon_button_a11y_flags(is_toggle: bool, checked: bool, disabled: bool) -> u8 {
     let dis: u8 = if disabled { ui.DISABLED } else { 0u8 }
     let tog: u8 = if is_toggle {
@@ -720,7 +739,8 @@ pub fn outlined_icon_button<Msg>(
 }
 
 /// Emits a themed M3E Icon Toggle button that morphs its corner radius (`Round <-> Square`),
-/// swaps colors, and optionally switches to `spec.selected_icon` when `checked` is `true`.
+/// cross-fades container, ink, and outline colors smoothly via `FastEffects`, and optionally
+/// switches to `spec.selected_icon` when `checked` is `true`.
 pub fn icon_toggle_button<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -736,12 +756,16 @@ pub fn icon_toggle_button<Msg>(
     let m = spec.size.metrics()
     let geo = compute_icon_button_geometry(spec.size, spec.width, spec.min_touch_target)
     let radius = spec.size.toggle_radius_for(spec.width, spec.shape, checked, sh)
-    let rc = resolve_icon_toggle_colors(c, spec.variant, checked, m.outline_w, spec.disabled)
     let eff_icon = if checked { spec.selected_icon ?? icon } else { icon }
     if spec.disabled {
+        let rc = resolve_icon_toggle_colors(c, spec.variant, checked, m.outline_w, true)
         draw_disabled_icon_button(mut v, key, eff_icon, label, geo, m.icon_size, radius, rc, true, checked, move msg)
         return
     }
+    let off = resolve_icon_toggle_colors(c, spec.variant, false, m.outline_w, false)
+    let on = resolve_icon_toggle_colors(c, spec.variant, true, m.outline_w, false)
+    let fx = sample_toggle_fx(mut v, key, checked, mo)
+    let rc = blend_icon_button_colors(off, on, fx)
     draw_stateless_icon_button(mut v, key, eff_icon, label, geo, m.icon_size, radius, rc, mo, true, checked, move msg)
 }
 
@@ -782,8 +806,9 @@ pub fn press_icon_button<Msg, A: std.Clone>(
 }
 
 /// Emits an expressive M3E icon toggle button combining `Round <-> Square` checked morphing,
-/// optional `selected_icon` swap, springy pressed corner-radius morphing, and a clipped
-/// circular press ripple via `material.surface.{sample_ripple,paint_ripple,attach_press}`.
+/// `FastEffects` container/ink/outline color cross-fading, optional `selected_icon` swap,
+/// springy pressed corner-radius morphing, and a clipped circular press ripple via
+/// `material.surface.{sample_ripple,paint_ripple,attach_press}`.
 ///
 /// Route `material.surface.PressAction<A>` through `s.press.route(move act)` in `on`:
 /// activation automatically clears the active press while preserving ripple fade-out.
@@ -805,15 +830,19 @@ pub fn press_icon_toggle_button<Msg, A: std.Clone>(
     let geo = compute_icon_button_geometry(spec.size, spec.width, spec.min_touch_target)
     let radius = spec.size.toggle_radius_for(spec.width, spec.shape, checked, sh)
     let pressed_r = spec.size.pressed_radius_for(spec.width, sh)
-    let rc = resolve_icon_toggle_colors(c, spec.variant, checked, m.outline_w, spec.disabled)
     let eff_icon = if checked { spec.selected_icon ?? icon } else { icon }
     if spec.disabled {
+        let rc = resolve_icon_toggle_colors(c, spec.variant, checked, m.outline_w, true)
         draw_disabled_icon_button(
             mut v, key, eff_icon, label, geo, m.icon_size, radius, rc, true, checked,
             on_action(.Activate(move action)),
         )
         return
     }
+    let off = resolve_icon_toggle_colors(c, spec.variant, false, m.outline_w, false)
+    let on = resolve_icon_toggle_colors(c, spec.variant, true, m.outline_w, false)
+    let fx = sample_toggle_fx(mut v, key, checked, mo)
+    let rc = blend_icon_button_colors(off, on, fx)
     draw_pressable_icon_button(
         mut v, key, eff_icon, label, geo, m.icon_size, radius, pressed_r, rc, mo, true, checked,
         press, on_action, move action,

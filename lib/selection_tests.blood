@@ -18,7 +18,6 @@ fn wrap_interact(move act: material.surface.PressAction<Action>) -> Msg {
     .Interact(move act)
 }
 
-@derive(Copy)
 struct Harness {
     dark: bool = true
     sw_plain: bool = false
@@ -407,11 +406,20 @@ test "Switch springs thumb position and size (16 -> 24 -> 28 pressed), enforces 
     assert sem1.role is .Switch && (sem1.flags & ui.CHECKED) != 0u8
     assert w.a11y.speak(sw_plain) == "Wi-Fi, switch, checked"
 
-    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    w.input_with(mut s, .Tick { now_ns: 24_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     let .Some(th_mid) = rect_of(w.slab.shown, sw_plain.child("thumb_wrap").child("thumb")) else { assert false; return }
     let cx_mid = (th_mid.x + th_mid.w * 0.5) - trk0.x
     assert cx_mid > 16.5 && th_mid.w > 16.5
+    // Switch track fill, border fade, and thumb fill cross-fade mid-transition (FastEffects).
+    let .Some(trk_mid_ix) = w.slab.shown.find(sw_plain.child("track_wrap").child("track")) else { assert false; return }
+    let .Some(th_mid_ix) = w.slab.shown.find(sw_plain.child("thumb_wrap").child("thumb")) else { assert false; return }
+    let trk_mid_bg = w.slab.shown.style[trk_mid_ix].bg
+    assert trk_mid_bg != .Some(scheme.surface_container_highest) && trk_mid_bg != .Some(scheme.primary)
+    let .Some(trk_mid_bd) = w.slab.shown.style[trk_mid_ix].border else { assert false; return }
+    assert trk_mid_bd.a > 0.0 && trk_mid_bd.a < 1.0
+    let th_mid_bg = w.slab.shown.style[th_mid_ix].bg
+    assert th_mid_bg != .Some(scheme.outline) && th_mid_bg != .Some(scheme.on_primary)
 
     w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
@@ -422,14 +430,26 @@ test "Switch springs thumb position and size (16 -> 24 -> 28 pressed), enforces 
     assert w.slab.shown.style[trk1_ix].bg == .Some(scheme.primary)
     assert w.slab.shown.style[trk1_ix].border_w == 0.0
 
-    // press_switch expands thumb to 28 pt while held, shows 40 pt thumb-centered ripple,
-    // suppresses halo hover_bg during press & post-release fade-out, then restores hover_bg.
+    // press_switch expands thumb to 28 pt while held, starts ripple at M3 0.30 * 40 radius (24 pt
+    // diameter) by 16 ms, reaches <= 40.5 pt at peak, suppresses halo hover_bg during press &
+    // post-release fade-out, then restores hover_bg.
     let .Some(swp_r) = rect_of(w.slab.shown, sw_press) else { assert false; return }
     let px = swp_r.x + swp_r.w * 0.5
     let py = swp_r.y + swp_r.h * 0.5
     w.input_with(mut s, .Down { x: px, y: py }, draw_harness, on_harness)
     assert s.press.is_pressed(sw_press)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // At 16 ms into press: Switch thumb halo ripple diameter is already >= 24.0 pt (not a tiny dot).
+    w.input_with(mut s, .Tick { now_ns: 816_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let rip_id = sw_press.child("ripple_wrap").child("ripple")
+    let .Some(rip_16_ix) = w.slab.shown.find(rip_id) else { assert false; return }
+    let rip_diam_16 = w.slab.shown.presented[rip_16_ix].w
+    assert rip_diam_16 >= 24.0 && rip_diam_16 <= 40.5
+    assert std.f32.abs(rip_diam_16 - 28.0 * w.slab.shown.style[rip_16_ix].scale) < 0.05
+
+    // At peak (settled held): thumb is 28 pt and ripple reaches 40 pt (<= 40.5 pt).
     w.input_with(mut s, .Tick { now_ns: 1_500_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
@@ -437,7 +457,9 @@ test "Switch springs thumb position and size (16 -> 24 -> 28 pressed), enforces 
     assert std.f32.abs(th_p.w - 28.0) < 0.1
     let .Some(halo_p_ix) = w.slab.shown.find(sw_press.child("halo_wrap").child("halo")) else { assert false; return }
     assert w.slab.shown.style[halo_p_ix].hover_bg == .Some(ui.Color.clear())
-    assert w.slab.shown.find(sw_press.child("ripple_wrap").child("ripple")) is .Some(_)
+    let .Some(rip_peak_ix) = w.slab.shown.find(rip_id) else { assert false; return }
+    let rip_diam_peak = w.slab.shown.presented[rip_peak_ix].w
+    assert rip_diam_peak >= 39.5 && rip_diam_peak <= 40.5
     let active_findings = ui.lint_layout(w, ui.LayoutLintConfig {
         viewport: ui.Rect.new(0.0, 0.0, 920.0, 560.0)
         theme: .Dark
@@ -501,13 +523,13 @@ test "Checkbox supports all 3 states, mixed a11y, error, disabled, 48x48 touch m
     let cb_dis_mixed = cbs.child("cb_dis_mixed")
 
     // Unchecked checkbox has no mark node and Role.Switch unchecked.
-    assert w.slab.shown.find(cb_plain.child("halo").child("center").child("box").child("mark_wrap")) is .None
+    assert w.slab.shown.find(cb_plain.child("halo").child("center").child("box").child("mark")) is .None
     let .Some(sem_u) = w.a11y.node(cb_plain) else { assert false; return }
     assert sem_u.role is .Switch && (sem_u.flags & ui.CHECKED) == 0u8
 
     // Indeterminate checkbox emits mark strokes and exposes Role.Switch + value "mixed"
     // (which ui.web maps to role="checkbox" aria-checked="mixed").
-    assert w.slab.shown.find(cb_mixed.child("halo").child("center").child("box").child("mark_wrap").child("mark")) is .Some(_)
+    assert w.slab.shown.find(cb_mixed.child("halo").child("center").child("box").child("mark")) is .Some(_)
     let .Some(sem_m) = w.a11y.node(cb_mixed) else { assert false; return }
     assert sem_m.role is .Switch && (sem_m.flags & ui.CHECKED) == 0u8
     assert w.a11y.speak(cb_mixed).contains("mixed")
@@ -545,7 +567,7 @@ test "Checkbox supports all 3 states, mixed a11y, error, disabled, 48x48 touch m
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     w.input_with(mut s, .Tick { now_ns: 400_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
-    assert w.slab.shown.find(halo_id.child("center").child("box").child("mark_wrap").child("mark")) is .Some(_)
+    assert w.slab.shown.find(halo_id.child("center").child("box").child("mark")) is .Some(_)
     let .Some(sem_c) = w.a11y.node(cb_press) else { assert false; return }
     assert sem_c.role is .Switch && (sem_c.flags & ui.CHECKED) != 0u8
 }
@@ -581,17 +603,23 @@ test "Radio Button springs inner dot 0 -> 10 pt, enforces Button SELECTABLE/SELE
     assert s.radio_ix == 1u64
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
-    // Mid-flight dot is actively springing between 0 and 10 pt.
-    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_harness, on_harness)
+    // Mid-flight dot is actively springing between 0 and 10 pt and ring border blends on_surface_variant -> primary.
+    let scheme = material.color.ColorScheme.baseline_dark()
+    w.input_with(mut s, .Tick { now_ns: 56_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     let .Some(dot_mid) = rect_of(w.slab.shown, rd_1.child("halo").child("center").child("ring").child("dot")) else { assert false; return }
     assert dot_mid.w > 0.25 && dot_mid.w < 12.0
+    let .Some(ring_mid_ix) = w.slab.shown.find(rd_1.child("halo").child("center").child("ring")) else { assert false; return }
+    let ring_mid_bd = w.slab.shown.style[ring_mid_ix].border
+    assert ring_mid_bd != .Some(scheme.on_surface_variant) && ring_mid_bd != .Some(scheme.primary)
 
-    // Settled after 800ms: rd_1 dot is 10x10 pt and rd_0 dot has vanished.
+    // Settled after 800ms: rd_1 dot is 10x10 pt, ring border settles at primary, and rd_0 dot has vanished.
     w.input_with(mut s, .Tick { now_ns: 900_000_000u64 }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
     let .Some(dot_end) = rect_of(w.slab.shown, rd_1.child("halo").child("center").child("ring").child("dot")) else { assert false; return }
     assert std.f32.abs(dot_end.w - 10.0) < 0.05 && std.f32.abs(dot_end.h - 10.0) < 0.05
+    let .Some(ring_end_ix) = w.slab.shown.find(rd_1.child("halo").child("center").child("ring")) else { assert false; return }
+    assert w.slab.shown.style[ring_end_ix].border == .Some(scheme.primary)
     assert w.slab.shown.find(rd_0.child("halo").child("center").child("ring").child("dot")) is .None
 
     let .Some(sem1_after) = w.a11y.node(rd_1) else { assert false; return }
@@ -726,17 +754,209 @@ test "pressable selection rows activate from trailing label clicks and center in
     assert !s.sw_row
 }
 
-test "warm-frame selection controls draw allocates zero heap memory" {
+@derive(Copy)
+struct SoloCheckbox {
+    state: material.CheckState = .Unchecked
+}
+
+priv fn draw_solo_checkbox(s: SoloCheckbox, mut v: ui.View<material.CheckState>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0) })
+        v.col("solo", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+            material.checkbox(
+                mut v, "cb", "Solo checkbox", s.state,
+                material.CheckboxStyle {},
+                s.state.toggle(),
+            )
+        }
+    }
+}
+
+priv fn on_solo_checkbox(
+    mut s: SoloCheckbox,
+    move msg: material.CheckState,
+    move cmds: ui.Cmds<material.CheckState>,
+) -> ui.Cmds<material.CheckState> {
+    s.state = msg
+    move cmds
+}
+
+fn total_stroke_len(strokes: Vec<ui.engine.StrokeInst>) -> f32 {
+    let sum: f32 = 0.0
+    for st in strokes {
+        sum += std.simd.f32x4.to_array(st.end_w)[3u64]
+    }
+    sum
+}
+
+fn stroke_end_y(st: ui.engine.StrokeInst) -> f32 {
+    std.simd.f32x4.to_array(st.end_w)[1u64]
+}
+
+test "Checkbox animates container color cross-fade, progressive checkmark path-draw, uncheck retract, and Indeterminate -> Checked morph" {
+    let scheme = material.color.ColorScheme.baseline_dark()
+    let s = SoloCheckbox { state: .Unchecked }
+    let w = ui.Scene.open<material.CheckState>(128, 200.0, 120.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_checkbox)
+
+    let cb_id = ui.key("solo").child("cb")
+    let box_id = cb_id.child("halo").child("center").child("box")
+    let mark_id = box_id.child("mark")
+
+    // Initial Unchecked: 0 strokes, transparent bg, on_surface_variant outline.
+    assert w.slab.v.decl.strokes.len() == 0u64
+    let .Some(b0) = w.slab.shown.find(box_id) else { assert false; return }
+    assert w.slab.shown.style[b0].bg == .Some(ui.Color.clear())
+    assert w.slab.shown.style[b0].border == .Some(scheme.on_surface_variant)
+
+    // Activate Unchecked -> Checked: check early & mid progressive path-draw + container color cross-fade.
+    w.input_with(mut s, .Activate { id: cb_id }, draw_solo_checkbox, on_solo_checkbox)
+    assert s.state == .Checked
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_checkbox)
+
+    w.input_with(mut s, .Tick { now_ns: 16_000_000u64 }, draw_solo_checkbox, on_solo_checkbox)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_checkbox)
+    let len_16 = total_stroke_len(w.slab.v.decl.strokes)
+    assert len_16 > 0.0
+
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_solo_checkbox, on_solo_checkbox)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_checkbox)
+    let len_32 = total_stroke_len(w.slab.v.decl.strokes)
+    assert len_32 > len_16
+    let .Some(b_mid) = w.slab.shown.find(box_id) else { assert false; return }
+    let .Some(bg_mid) = w.slab.shown.style[b_mid].bg else { assert false; return }
+    let .Some(bd_mid) = w.slab.shown.style[b_mid].border else { assert false; return }
+    assert bg_mid.a > 0.0 && bg_mid.a < 1.0
+    assert bd_mid != scheme.on_surface_variant && bd_mid != scheme.primary
+    let mid_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 200.0, 120.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert mid_findings.len() == 0u64
+
+    // Settled Checked: full 2-segment checkmark (~14.78 pt), opaque primary fill, no border.
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_solo_checkbox, on_solo_checkbox)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_checkbox)
+    let len_full = total_stroke_len(w.slab.v.decl.strokes)
+    assert w.slab.v.decl.strokes.len() == 2u64
+    assert len_32 < len_full && len_full > 14.0
+    let .Some(b_on) = w.slab.shown.find(box_id) else { assert false; return }
+    assert w.slab.shown.style[b_on].bg == .Some(scheme.primary)
+    assert w.slab.shown.style[b_on].border_w == 0.0
+
+    // Activate Checked -> Unchecked: checkmark stays visible & retracts progressively instead of snapping off!
+    w.input_with(mut s, .Activate { id: cb_id }, draw_solo_checkbox, on_solo_checkbox)
+    assert s.state == .Unchecked
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_checkbox)
+    w.input_with(mut s, .Tick { now_ns: 832_000_000u64 }, draw_solo_checkbox, on_solo_checkbox)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_checkbox)
+    let len_retract = total_stroke_len(w.slab.v.decl.strokes)
+    assert w.slab.shown.find(mark_id) is .Some(_)
+    assert len_retract > 0.0 && len_retract < len_full
+    let .Some(b_ret) = w.slab.shown.find(box_id) else { assert false; return }
+    let .Some(bg_ret) = w.slab.shown.style[b_ret].bg else { assert false; return }
+    assert bg_ret.a > 0.0 && bg_ret.a < 1.0
+    let ret_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 200.0, 120.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert ret_findings.len() == 0u64
+
+    // Settled Unchecked: mark gone, 0 strokes, outline restored.
+    w.input_with(mut s, .Tick { now_ns: 1_800_000_000u64 }, draw_solo_checkbox, on_solo_checkbox)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_solo_checkbox)
+    assert w.slab.v.decl.strokes.len() == 0u64
+    assert w.slab.shown.find(mark_id) is .None
+
+    // Indeterminate -> Checked smooth polyline vertex morph.
+    let sm = SoloCheckbox { state: .Indeterminate }
+    let wm = ui.Scene.open<material.CheckState>(128, 200.0, 120.0)
+    let shm = ui.FakeShell {}
+    let _ = wm.step_with(sm, mut shm, ui.OutlineText {}, draw_solo_checkbox)
+    assert wm.slab.v.decl.strokes.len() == 2u64
+    // Settled Indeterminate: middle vertex (9.0, 9.0), end vertex (14.0, 9.0).
+    let y1_dash = stroke_end_y(wm.slab.v.decl.strokes[0u64])
+    let y2_dash = stroke_end_y(wm.slab.v.decl.strokes[1u64])
+    assert std.f32.abs(y1_dash - 9.0) < 0.05 && std.f32.abs(y2_dash - 9.0) < 0.05
+
+    wm.input_with(mut sm, .Activate { id: cb_id }, draw_solo_checkbox, on_solo_checkbox)
+    assert sm.state == .Checked
+    let _ = wm.step_with(sm, mut shm, ui.OutlineText {}, draw_solo_checkbox)
+    wm.input_with(mut sm, .Tick { now_ns: 32_000_000u64 }, draw_solo_checkbox, on_solo_checkbox)
+    let _ = wm.step_with(sm, mut shm, ui.OutlineText {}, draw_solo_checkbox)
+    assert wm.slab.v.decl.strokes.len() == 2u64
+    let y1_mid = stroke_end_y(wm.slab.v.decl.strokes[0u64])
+    let y2_mid = stroke_end_y(wm.slab.v.decl.strokes[1u64])
+    assert y1_mid > 9.1 && y1_mid < 12.6
+    assert y2_mid < 8.9 && y2_mid > 5.6
+
+    wm.input_with(mut sm, .Tick { now_ns: 800_000_000u64 }, draw_solo_checkbox, on_solo_checkbox)
+    let _ = wm.step_with(sm, mut shm, ui.OutlineText {}, draw_solo_checkbox)
+    let y1_chk = stroke_end_y(wm.slab.v.decl.strokes[0u64])
+    let y2_chk = stroke_end_y(wm.slab.v.decl.strokes[1u64])
+    assert std.f32.abs(y1_chk - 12.7) < 0.05 && std.f32.abs(y2_chk - 5.5) < 0.05
+}
+
+test "focus_for binds to owner id across Switch, Checkbox, and Radio standalone and row controls and clears when disabled" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(512, 920.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let root = ui.key("root")
+    let sw_plain = root.child("switches").child("sw_plain")
+    let sw_dis_off = root.child("switches").child("sw_dis_off")
+    let cb_plain = root.child("checkboxes").child("cb_plain")
+    let cb_dis_off = root.child("checkboxes").child("cb_dis_off")
+    let rd_0 = root.child("radios").child("rd_0")
+    let rd_dis_off = root.child("radios").child("rd_dis_off")
+    let row_sw = root.child("rows").child("row_sw")
+    let row_cb = root.child("rows").child("row_cb")
+    let row_rd = root.child("rows").child("row_rd")
+
+    let .Some(sw_ix) = w.slab.shown.find(sw_plain.child("track_wrap").child("track")) else { assert false; return }
+    let .Some(swd_ix) = w.slab.shown.find(sw_dis_off.child("track_wrap").child("track")) else { assert false; return }
+    let .Some(cb_ix) = w.slab.shown.find(cb_plain.child("halo")) else { assert false; return }
+    let .Some(cbd_ix) = w.slab.shown.find(cb_dis_off.child("halo")) else { assert false; return }
+    let .Some(rd_ix) = w.slab.shown.find(rd_0.child("halo")) else { assert false; return }
+    let .Some(rdd_ix) = w.slab.shown.find(rd_dis_off.child("halo")) else { assert false; return }
+    let .Some(rsw_ix) = w.slab.shown.find(row_sw.child("control").child("track_wrap").child("track")) else { assert false; return }
+    let .Some(rcb_ix) = w.slab.shown.find(row_cb.child("control").child("halo")) else { assert false; return }
+    let .Some(rrd_ix) = w.slab.shown.find(row_rd.child("control").child("halo")) else { assert false; return }
+
+    assert w.slab.shown.style[sw_ix].focus_for == sw_plain
+    assert w.slab.shown.style[swd_ix].focus_for == ui.NO_KEY
+    assert w.slab.shown.style[cb_ix].focus_for == cb_plain
+    assert w.slab.shown.style[cbd_ix].focus_for == ui.NO_KEY
+    assert w.slab.shown.style[rd_ix].focus_for == rd_0
+    assert w.slab.shown.style[rdd_ix].focus_for == ui.NO_KEY
+    assert w.slab.shown.style[rsw_ix].focus_for == row_sw
+    assert w.slab.shown.style[rcb_ix].focus_for == row_cb
+    assert w.slab.shown.style[rrd_ix].focus_for == row_rd
+}
+
+test "warm-frame selection controls draw allocates zero heap memory (settled and mid-transition)" {
     let s = Harness {
-        sw_plain: true
+        sw_plain: false
         sw_icons: true
-        cb_state: .Checked
+        cb_state: .Unchecked
         cb_mixed: .Indeterminate
-        radio_ix: 1u64
+        radio_ix: 0u64
     }
     let w = ui.Scene.open<Msg>(512, 920.0, 560.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Trigger Switch, Checkbox, and Radio animations before measuring warm mid-flight frames.
+    let root = ui.key("root")
+    w.input_with(mut s, .Activate { id: root.child("switches").child("sw_plain") }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: root.child("checkboxes").child("cb_plain") }, draw_harness, on_harness)
+    w.input_with(mut s, .Activate { id: root.child("radios").child("rd_1") }, draw_harness, on_harness)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
 
     let before = std.perf.heap_allocs()

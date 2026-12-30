@@ -313,6 +313,42 @@ priv fn resolve_group_colors(
     }
 }
 
+/// Resolves toggle colors with smooth `FastEffects` sRGB cross-fading (`tog_fx` in `[0, 1]`)
+/// between unchecked and checked states while snapping cleanly for disabled or push items.
+@budget(max_heap_allocs: 0)
+priv fn resolve_group_colors_animated(
+    c: material.color.ColorScheme,
+    variant: ToggleVariant,
+    is_toggle: bool,
+    checked: bool,
+    tog_fx: f32,
+    outline_w: f32,
+    disabled: bool,
+) -> GroupColors {
+    if disabled || !is_toggle {
+        return resolve_group_colors(c, variant, is_toggle, checked, outline_w, disabled)
+    }
+    let u = std.num.clamp<f32>(tog_fx, 0.0, 1.0)
+    if u <= 0.001 {
+        return resolve_group_colors(c, variant, true, false, outline_w, false)
+    }
+    if u >= 0.999 {
+        return resolve_group_colors(c, variant, true, true, outline_w, false)
+    }
+    let off = resolve_group_colors(c, variant, true, false, outline_w, false)
+    let on = resolve_group_colors(c, variant, true, true, outline_w, false)
+    let off_bg = if off.bg.a > 0.0 { off.bg } else { on.bg.with_alpha(0.0) }
+    let on_bg = if on.bg.a > 0.0 { on.bg } else { off.bg.with_alpha(0.0) }
+    let bg = ui.Color.mix_srgb(off_bg, on_bg, u)
+    let fg = ui.Color.mix_srgb(off.fg, on.fg, u)
+    let state_layer = ui.Color.mix_srgb(off.state_layer, on.state_layer, u)
+    let off_bd = if off.border_w > 0.0 { off.border } else { on.border.with_alpha(0.0) }
+    let on_bd = if on.border_w > 0.0 { on.border } else { off.border.with_alpha(0.0) }
+    let border = ui.Color.mix_srgb(off_bd, on_bd, u)
+    let border_w = if border.a > 0.002 { std.num.max<f32>(off.border_w, on.border_w) } else { 0.0 }
+    GroupColors { bg, fg, state_layer, border, border_w, elevation: on.elevation }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn group_a11y_flags(is_toggle: bool, checked: bool, disabled: bool) -> u8 {
     let dis: u8 = if disabled { ui.DISABLED } else { 0u8 }
@@ -622,9 +658,11 @@ pub fn connected_button_group<Msg>(
         )
         let cur_s: f32 = target_s
         let cur_e: f32 = target_e
+        let tog_fx: f32 = if item.checked { 1.0 } else { 0.0 }
         v.scope(ik, |move msg: Msg| -> Msg { move msg }) { mut sv =>
             cur_s = std.num.max<f32>(sv.spring("rs", target_s, mo.token(.FastSpatial)), 0.0)
             cur_e = std.num.max<f32>(sv.spring("re", target_e, mo.token(.FastSpatial)), 0.0)
+            tog_fx = sv.spring("tog_fx", if item.checked { 1.0 } else { 0.0 }, mo.token(.FastEffects))
         }
         let logical = material.shape.Shape.corners(
             material.shape.CornerSize.pt(cur_s),
@@ -633,7 +671,9 @@ pub fn connected_button_group<Msg>(
             material.shape.CornerSize.pt(cur_s),
         )
         let phys_shape = if rtl { logical.mirrored() } else { logical }
-        let rc = resolve_group_colors(c, spec.variant, true, item.checked, m.outline_w, item.disabled)
+        let rc = resolve_group_colors_animated(
+            c, spec.variant, true, item.checked, tog_fx, m.outline_w, item.disabled,
+        )
         let vis_w: ui.Sizing = if spec.fill { .Fill } else { .Fixed { pt: meas.vis_w } }
         let hit_w: ui.Sizing = if spec.fill { .Fill } else { .Fixed { pt: meas.hit_w } }
         let shape_w = std.num.max<f32>(meas.vis_w, m.height)
@@ -691,9 +731,11 @@ pub fn press_connected_button_group<Msg>(
         )
         let cur_s: f32 = target_s
         let cur_e: f32 = target_e
+        let tog_fx: f32 = if item.checked { 1.0 } else { 0.0 }
         v.scope(ik, |move msg: Msg| -> Msg { move msg }) { mut sv =>
             cur_s = std.num.max<f32>(sv.spring("rs", target_s, mo.token(.FastSpatial)), 0.0)
             cur_e = std.num.max<f32>(sv.spring("re", target_e, mo.token(.FastSpatial)), 0.0)
+            tog_fx = sv.spring("tog_fx", if item.checked { 1.0 } else { 0.0 }, mo.token(.FastEffects))
         }
         let logical = material.shape.Shape.corners(
             material.shape.CornerSize.pt(cur_s),
@@ -702,7 +744,9 @@ pub fn press_connected_button_group<Msg>(
             material.shape.CornerSize.pt(cur_s),
         )
         let phys_shape = if rtl { logical.mirrored() } else { logical }
-        let rc = resolve_group_colors(c, spec.variant, true, item.checked, m.outline_w, item.disabled)
+        let rc = resolve_group_colors_animated(
+            c, spec.variant, true, item.checked, tog_fx, m.outline_w, item.disabled,
+        )
         let vis_w: ui.Sizing = if spec.fill { .Fill } else { .Fixed { pt: meas.vis_w } }
         let hit_w: ui.Sizing = if spec.fill { .Fill } else { .Fixed { pt: meas.hit_w } }
         let shape_w = std.num.max<f32>(meas.vis_w, m.height)
@@ -881,13 +925,17 @@ pub fn standard_button_group<Msg>(
             spec.size.resting_radius_for(spec.shape, sh)
         }
         let cur_r: f32 = target_r
+        let tog_fx: f32 = if item.checked { 1.0 } else { 0.0 }
         if spec.toggle {
             v.scope(ik, |move msg: Msg| -> Msg { move msg }) { mut sv =>
                 cur_r = std.num.max<f32>(sv.spring("radius", target_r, mo.token(.FastSpatial)), 0.0)
+                tog_fx = sv.spring("tog_fx", if item.checked { 1.0 } else { 0.0 }, mo.token(.FastEffects))
             }
         }
         let phys_shape = material.shape.Shape.rounded(cur_r)
-        let rc = resolve_group_colors(c, spec.variant, spec.toggle, item.checked, m.outline_w, item.disabled)
+        let rc = resolve_group_colors_animated(
+            c, spec.variant, spec.toggle, item.checked, tog_fx, m.outline_w, item.disabled,
+        )
         let needs_wrap = spec.min_touch_target && (m.height < MIN_TOUCH_TARGET || meas.vis_w < MIN_TOUCH_TARGET)
         let vis_w: ui.Sizing = .Fixed { pt: meas.vis_w }
         let hit_w: ui.Sizing = .Fixed { pt: meas.hit_w }
@@ -990,6 +1038,7 @@ priv fn emit_press_standard_items<Msg>(
     mut min_hit: [f32],
     mut eff_hit: [f32],
     mut cur_radii: [f32],
+    mut cur_tog_fx: [f32],
 ) needs { Theme } {
     let n = items.len
     let dark = c.is_dark()
@@ -1010,9 +1059,13 @@ priv fn emit_press_standard_items<Msg>(
         let target_r = if pressed { pressed_r } else { resting_r }
         let cur_dw: f32 = 0.0
         let cur_r: f32 = target_r
+        let tog_fx: f32 = if item.checked { 1.0 } else { 0.0 }
         v.scope(ik, |move msg: Msg| -> Msg { move msg }) { mut sv =>
             cur_dw = sv.spring("expand", target_dw, mo.token(.FastSpatial))
             cur_r = std.num.max<f32>(sv.spring("radius", target_r, mo.token(.FastSpatial)), 0.0)
+            if spec.toggle {
+                tog_fx = sv.spring("tog_fx", if item.checked { 1.0 } else { 0.0 }, mo.token(.FastEffects))
+            }
         }
         let min_vis_w = meas.min_safe_w * 0.85
         let min_h_w = if spec.min_touch_target {
@@ -1024,6 +1077,7 @@ priv fn emit_press_standard_items<Msg>(
         min_hit[i] = min_h_w
         eff_hit[i] = std.num.max<f32>(meas.hit_w + cur_dw, min_h_w)
         cur_radii[i] = cur_r
+        cur_tog_fx[i] = tog_fx
     }
     balance_clamped_widths(n, base_hit, min_hit, mut eff_hit)
 
@@ -1041,7 +1095,9 @@ priv fn emit_press_standard_items<Msg>(
         let cur_r = cur_radii[i]
         let needs_wrap = spec.min_touch_target && (m.height < MIN_TOUCH_TARGET || meas.vis_w < MIN_TOUCH_TARGET)
         let phys_shape = material.shape.Shape.rounded(cur_r)
-        let rc = resolve_group_colors(c, spec.variant, spec.toggle, item.checked, m.outline_w, item.disabled)
+        let rc = resolve_group_colors_animated(
+            c, spec.variant, spec.toggle, item.checked, cur_tog_fx[i], m.outline_w, item.disabled,
+        )
         let bs = GroupBtnSpec {
             font, m, meas,
             vis_w: .Fixed { pt: eff_vis_w }, hit_w: .Fixed { pt: eff_hit_w },
@@ -1102,15 +1158,18 @@ pub fn press_standard_button_group<Msg>(
         let min_hit: [f32; 32] = [0.0; 32]
         let eff_hit: [f32; 32] = [0.0; 32]
         let cur_radii: [f32; 32] = [0.0; 32]
+        let cur_tog_fx: [f32; 32] = [0.0; 32]
         emit_press_standard_items(
             mut v, items, spec, c, mo, sh, font, m, ratio, peak_factor, pressed_r,
-            pressed_ix, press, on_action, mut base_hit, mut min_hit, mut eff_hit, mut cur_radii,
+            pressed_ix, press, on_action,
+            mut base_hit, mut min_hit, mut eff_hit, mut cur_radii, mut cur_tog_fx,
         )
     } else {
         let base_v = Vec.filled<f32>(n, 0.0)
         let min_v = Vec.filled<f32>(n, 0.0)
         let eff_v = Vec.filled<f32>(n, 0.0)
         let rad_v = Vec.filled<f32>(n, 0.0)
+        let fx_v = Vec.filled<f32>(n, 0.0)
         emit_press_standard_items(
             mut v, items, spec, c, mo, sh, font, m, ratio, peak_factor, pressed_r,
             pressed_ix, press, on_action,
@@ -1118,6 +1177,7 @@ pub fn press_standard_button_group<Msg>(
             mut min_v.items.slice_mut(0u64, n),
             mut eff_v.items.slice_mut(0u64, n),
             mut rad_v.items.slice_mut(0u64, n),
+            mut fx_v.items.slice_mut(0u64, n),
         )
     }
 }
