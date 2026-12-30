@@ -1,0 +1,1404 @@
+/// Material 3 Expressive Time Pickers (`Dial` & `Input`, 12-hour & 24-hour)
+/// built on Blood `pkg/ui`.
+///
+/// Mirrors `androidx.compose.material3:material3:1.4.0`
+/// (`TimePickerTokens.kt`, `TimeInputTokens.kt`, and `TimePicker.kt`):
+/// - Container: `surface_container_high`, `Level3` two-layer Key + Ambient shadows
+///   (`Shadow.pair_for_level`), `CornerExtraLarge` (`28` pt), `LabelMedium`
+///   `"Select time"` (Dial) / `"Enter time"` (Input) headline (`on_surface_variant`).
+/// - Header selector display: `96×80` pt (`114×80` 24h) Hour & Minute buttons
+///   (`DisplayLarge`, `primary_container`/`on_primary_container` active,
+///   `surface_container_highest`/`on_surface` inactive, `CornerSmall` `8` pt), `:`
+///   separator, `52×80` pt (`52×72` Input) vertical AM/PM selector
+///   (`tertiary_container`/`on_tertiary_container` active, `1` pt `outline` border).
+/// - **Dial Mode (`256` pt circular clock face `surface_container_highest`)**:
+///   - Renders the clock face circle, `8` pt `primary` center dot, `2` pt `primary`
+///     hand, and `48` pt `primary` selector handle strictly via `v.canvas_static` +
+///     `v.rect` (**ZERO `v.tris`** so Canvas 2D & WebGPU render identically!).
+///   - Places the 12 outer hour/minute labels (`OuterCircleToSizeRatio = 101.0 / 256.0`)
+///     and 12 inner 24h labels (`InnerCircleToSizeRatio = 69.0 / 256.0`) with
+///     `on_primary` on selected and `on_surface` on unselected.
+///   - Interactive `v.on_drag` + click-to-select on the dial (`atan2` angle -> nearest
+///     hour or 1-minute step, inner vs outer ring for 24h) + keyboard Arrow/Enter
+///     stepping + `v.describe_range` accessibility!
+/// - **Input Mode (`TimeInputTokens.kt`)**: `96×72` pt Hour & Minute `View.text_field`
+///   inputs (`DisplayMedium`, clamped `0..23`/`1..12` and `0..59`) + `52×72` pt AM/PM
+///   selector + Dial <-> Input mode toggle button.
+/// - Fits cleanly inside `320` px viewports (`256` pt dial + `12..16` pt pad <= `288..296` pt),
+///   zero `caps`, `Style.transition: .Inherit`, LTR & RTL, and zero warm-frame heap allocations.
+namespace material.time_picker
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Compose 1.4.0 TimePicker & TimeInput Tokens
+// ---------------------------------------------------------------------------
+
+/// Clock dial outer circular container diameter (`TimePickerTokens.ClockDialContainerSize = 256.0.dp`).
+pub const DIAL_SIZE: f32 = 256.0
+/// Clock dial center pivot dot diameter (`TimePickerTokens.ClockDialSelectorCenterContainerSize = 8.0.dp`).
+pub const DIAL_CENTER_DOT_SIZE: f32 = 8.0
+/// Clock dial selector handle diameter (`TimePickerTokens.ClockDialSelectorHandleContainerSize = 48.0.dp`).
+pub const DIAL_HANDLE_SIZE: f32 = 48.0
+/// Clock dial selector arm thickness (`TimePickerTokens.ClockDialSelectorTrackContainerWidth = 2.0.dp`).
+pub const DIAL_TRACK_WIDTH: f32 = 2.0
+/// Outer dial label ring radius fraction (`TimePicker.kt: OuterCircleToSizeRatio = 101.0 / 256.0`).
+pub const OUTER_CIRCLE_TO_SIZE_RATIO: f32 = 0.39453125
+/// Inner 24h dial label ring radius fraction (`TimePicker.kt: InnerCircleToSizeRatio = 69.0 / 256.0`).
+pub const INNER_CIRCLE_TO_SIZE_RATIO: f32 = 0.26953125
+/// Midpoint radius fraction separating the 24h inner (`12..23`) and outer (`00..11`) rings (`85.0 / 256.0`).
+pub const INNER_RING_THRESHOLD_RATIO: f32 = 0.33203125
+
+/// Container corner radius (`TimePickerTokens.ContainerShape = CornerExtraLarge = 28.0.dp`).
+pub const CONTAINER_RADIUS: f32 = 28.0
+/// Default maximum container width on wide viewports (`280` pt content + `24` pt horizontal pad × 2).
+pub const CONTAINER_MAX_WIDTH: f32 = 328.0
+/// 12h time selector box width (`TimePickerTokens.TimeSelectorContainerWidth = 96.0.dp`).
+pub const SELECTOR_WIDTH: f32 = 96.0
+/// 24h time selector box width (`TimePickerTokens.TimeSelector24HVerticalContainerWidth = 114.0.dp`).
+pub const SELECTOR_24H_WIDTH: f32 = 114.0
+/// Dial mode time selector box height (`TimePickerTokens.TimeSelectorContainerHeight = 80.0.dp`).
+pub const SELECTOR_HEIGHT: f32 = 80.0
+/// Time selector & period selector corner radius (`CornerSmall = 8.0.dp`).
+pub const SELECTOR_RADIUS: f32 = 8.0
+/// Colon `:` separator width (`TimePicker.kt: DisplaySeparatorWidth = 24.dp`).
+pub const SEPARATOR_WIDTH: f32 = 24.0
+
+/// Vertical AM/PM period selector width (`TimePickerTokens.PeriodSelectorVerticalContainerWidth = 52.0.dp`).
+pub const PERIOD_WIDTH: f32 = 52.0
+/// Dial mode vertical AM/PM period selector height (`TimePickerTokens.PeriodSelectorVerticalContainerHeight = 80.0.dp`).
+pub const PERIOD_HEIGHT: f32 = 80.0
+/// Input mode vertical AM/PM period selector height (`TimeInputTokens.PeriodSelectorContainerHeight = 72.0.dp`).
+pub const PERIOD_INPUT_HEIGHT: f32 = 72.0
+/// Period selector border & divider thickness (`TimePickerTokens.PeriodSelectorOutlineWidth = 1.0.dp`).
+pub const PERIOD_OUTLINE_WIDTH: f32 = 1.0
+
+/// Input mode time field width (`TimeInputTokens.TimeFieldContainerWidth = 96.0.dp`).
+pub const INPUT_FIELD_WIDTH: f32 = 96.0
+/// Input mode time field height (`TimeInputTokens.TimeFieldContainerHeight = 72.0.dp`).
+pub const INPUT_FIELD_HEIGHT: f32 = 72.0
+/// Input mode focused field border width (`TimeInputTokens.TimeFieldFocusOutlineWidth = 2.0.dp`).
+pub const INPUT_FOCUS_OUTLINE_WIDTH: f32 = 2.0
+
+/// Interactive footer icon button touch target (`48.0 × 48.0` pt).
+pub const ICON_BUTTON_HIT_SIZE: f32 = material.MIN_TOUCH_TARGET
+/// Visual circular pill inside `48×48` footer icon buttons (`40.0` pt).
+pub const ICON_BUTTON_VIS_SIZE: f32 = 40.0
+
+priv const ICON_BUTTON_RADIUS: f32 = 20.0
+priv const COMPACT_DIAL_SIZE: f32 = 220.0
+priv const COMPACT_PERIOD_WIDTH: f32 = 48.0
+priv const PERIOD_FOCUS_INSET: f32 = 4.0
+priv const DIAL_LABEL_BOX: f32 = 32.0
+priv const HALF_PI: f32 = 1.5707964
+priv const TAU: f32 = 6.2831853
+
+priv const OUTER_12H_LABELS: [str; 12] = [
+    "12", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11",
+]
+
+priv const OUTER_24H_LABELS: [str; 12] = [
+    "00", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11",
+]
+
+priv const INNER_24H_LABELS: [str; 12] = [
+    "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23",
+]
+
+priv const MINUTE_DIAL_LABELS: [str; 12] = [
+    "00", "05", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55",
+]
+
+priv const TWO_DIGIT_STRS: [str; 60] = [
+    "00", "01", "02", "03", "04", "05", "06", "07", "08", "09",
+    "10", "11", "12", "13", "14", "15", "16", "17", "18", "19",
+    "20", "21", "22", "23", "24", "25", "26", "27", "28", "29",
+    "30", "31", "32", "33", "34", "35", "36", "37", "38", "39",
+    "40", "41", "42", "43", "44", "45", "46", "47", "48", "49",
+    "50", "51", "52", "53", "54", "55", "56", "57", "58", "59",
+]
+
+// ---------------------------------------------------------------------------
+// 2. State, Modes, Events & Pure Zero-Alloc Time Math
+// ---------------------------------------------------------------------------
+
+/// Visual presentation mode for Material 3 TimePicker (`Dial` clock face vs `Input` text entry).
+@derive(Copy, Eq, Hash, Show)
+pub enum TimePickerMode {
+    Dial
+    Input
+}
+
+/// Active component being edited by the clock dial (`Hour` vs `Minute`).
+@derive(Copy, Eq, Hash, Show)
+pub enum TimeSelection {
+    Hour
+    Minute
+}
+
+/// Hoisted, `Copy` state for Material 3 TimePicker (`<= 32` B).
+@derive(Copy, Eq, Hash, Show)
+pub struct TimePickerState {
+    /// Hour in 24-hour range `0..=23`.
+    pub hour: u8 = 12u8
+    /// Minute in range `0..=59`.
+    pub minute: u8 = 0u8
+    /// When `true`, displays 24-hour inner/outer clock rings and hides the AM/PM selector.
+    pub is_24_hour: bool = false
+    /// Active selection unit (`Hour` or `Minute`).
+    pub selection: TimeSelection = .Hour
+    /// Active input mode (`Dial` or `Input`).
+    pub mode: TimePickerMode = .Dial
+}
+
+/// Discrete & continuous interaction events emitted by `time_picker` (`<= 32` B).
+@derive(Copy, Eq, Hash, Show)
+pub enum TimePickerEvent {
+    SelectHour(u8)
+    SelectMinute(u8)
+    SetPeriod { pm: bool }
+    SetSelection(TimeSelection)
+    SetMode(TimePickerMode)
+    DialPointer { dx: f32, dy: f32, inner_ring: bool, commit: bool }
+    Step(i32)
+}
+
+/// Constructs a normalized `TimePickerState` (`hour % 24`, `minute % 60`).
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.new(
+    hour: u8,
+    minute: u8,
+    is_24_hour: bool = false,
+) -> TimePickerState {
+    TimePickerState {
+        hour: hour % 24u8
+        minute: minute % 60u8
+        is_24_hour
+        selection: .Hour
+        mode: .Dial
+    }
+}
+
+/// Returns the hour formatted for display: `0..=23` in 24-hour mode, or `1..=12` in 12-hour mode.
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.display_hour(s: TimePickerState) -> u8 {
+    let h24 = s.hour % 24u8
+    if s.is_24_hour {
+        h24
+    } else {
+        let h12 = h24 % 12u8
+        if h12 == 0u8 { 12u8 } else { h12 }
+    }
+}
+
+/// True when `s.hour` is in the PM half of the day (`12..=23`).
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.is_pm(s: TimePickerState) -> bool {
+    (s.hour % 24u8) >= 12u8
+}
+
+/// Switches AM (`pm: false`, hours `0..=11`) or PM (`pm: true`, hours `12..=23`)
+/// while preserving the 12-hour clock face position.
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.set_period(mut s: TimePickerState, pm: bool) {
+    let h12 = s.hour % 12u8
+    s.hour = if pm { h12 + 12u8 } else { h12 }
+}
+
+/// True when the clock selector handle sits on the inner 24-hour ring (`12..=23`).
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.is_inner_ring(s: TimePickerState) -> bool {
+    s.is_24_hour && (s.selection is .Hour) && (s.hour % 24u8) >= 12u8
+}
+
+/// Returns the current clock hand angle in radians (`-HALF_PI` = 12 o'clock, increasing clockwise).
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.dial_angle(s: TimePickerState) -> f32 {
+    match s.selection {
+        .Hour => {
+            let h12 = (s.hour % 12u8).to_f32()
+            h12 * (TAU / 12.0) - HALF_PI
+        }
+        .Minute => {
+            let m = (s.minute % 60u8).to_f32()
+            m * (TAU / 60.0) - HALF_PI
+        }
+    }
+}
+
+/// Updates `s.hour` or `s.minute` from a pointer vector `(dx, dy)` relative to the dial center
+/// (`+x` right, `+y` down, so `(0, -R)` is 12 o'clock and `(+R, 0)` is 3 o'clock).
+///
+/// In 24-hour `Hour` mode, `inner_ring: false` selects `0..=11` (outer ring) and
+/// `inner_ring: true` selects `12..=23` (inner ring). In 12-hour `Hour` mode, preserves AM/PM.
+/// In `Minute` mode, snaps to the nearest minute (`0..=59`).
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.set_from_dial_angle(
+    mut s: TimePickerState,
+    dx: f32,
+    dy: f32,
+    inner_ring: bool,
+) {
+    if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return }
+    if dx == 0.0 && dy == 0.0 { return }
+    let cw = std.f32.rem_euclid(std.f32.atan2(dy, dx) + HALF_PI, TAU)
+    match s.selection {
+        .Hour => {
+            let raw = std.f32.round(cw / (TAU / 12.0)).to_i32()
+            let sector = ((raw % 12i32) + 12i32) % 12i32
+            if s.is_24_hour {
+                s.hour = if inner_ring { (sector + 12i32).to_u8() } else { sector.to_u8() }
+            } else {
+                let pm = s.is_pm()
+                s.hour = if pm { (sector + 12i32).to_u8() } else { sector.to_u8() }
+            }
+        }
+        .Minute => {
+            let raw = std.f32.round(cw / (TAU / 60.0)).to_i32()
+            let m = ((raw % 60i32) + 60i32) % 60i32
+            s.minute = m.to_u8()
+        }
+    }
+}
+
+/// Increments or decrements the currently selected unit (`Hour` or `Minute`) by `delta`.
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.step(mut s: TimePickerState, delta: i32) {
+    match s.selection {
+        .Hour => {
+            if s.is_24_hour {
+                let next = (((s.hour % 24u8).to_i32() + delta) % 24i32 + 24i32) % 24i32
+                s.hour = next.to_u8()
+            } else {
+                let pm = s.is_pm()
+                let next12 = (((s.hour % 12u8).to_i32() + delta) % 12i32 + 12i32) % 12i32
+                s.hour = if pm { (next12 + 12i32).to_u8() } else { next12.to_u8() }
+            }
+        }
+        .Minute => {
+            let next = (((s.minute % 60u8).to_i32() + delta) % 60i32 + 60i32) % 60i32
+            s.minute = next.to_u8()
+        }
+    }
+}
+
+/// Applies one `TimePickerEvent` to `s` with zero heap allocations.
+/// When `auto_switch_to_minute` is `true`, releasing the dial in `Hour` mode switches to `Minute`.
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.apply(
+    mut s: TimePickerState,
+    ev: TimePickerEvent,
+    auto_switch_to_minute: bool = false,
+) {
+    match ev {
+        .SelectHour(h) => {
+            s.hour = h % 24u8
+        }
+        .SelectMinute(m) => {
+            s.minute = m % 60u8
+        }
+        .SetPeriod { pm } => {
+            s.set_period(pm)
+        }
+        .SetSelection(sel) => {
+            s.selection = sel
+        }
+        .SetMode(m) => {
+            s.mode = m
+        }
+        .DialPointer { dx, dy, inner_ring, commit } => {
+            s.set_from_dial_angle(dx, dy, inner_ring)
+            if commit && auto_switch_to_minute && (s.selection is .Hour) {
+                s.selection = .Minute
+            }
+        }
+        .Step(delta) => {
+            s.step(delta)
+        }
+    }
+}
+
+/// Parses a 1-to-2 digit ASCII integer within `[min_val, max_val]` (ignoring leading/trailing
+/// spaces) with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn parse_time_component(text: str, min_val: u8, max_val: u8) -> Option<u8> {
+    let len = text.len()
+    let lo: u64 = 0u64
+    let hi: u64 = len
+    while lo < hi && (text.byte(lo) == 32u8 || text.byte(lo) == 9u8) {
+        lo += 1u64
+    }
+    while hi > lo && (text.byte(hi - 1u64) == 32u8 || text.byte(hi - 1u64) == 9u8) {
+        hi -= 1u64
+    }
+    let n = hi - lo
+    if n == 0u64 || n > 2u64 { return .None }
+    let acc: u16 = 0u16
+    for i in lo..hi {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        acc = acc * 10u16 + (b - 48u8).to_u16()
+    }
+    if acc < min_val.to_u16() || acc > max_val.to_u16() {
+        .None
+    } else {
+        .Some(acc.to_u8())
+    }
+}
+
+/// Parses an hour string (`0..23` in 24h mode, `1..12` in 12h mode) and updates `s.hour`.
+/// Returns `true` when valid.
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.apply_hour_text(mut s: TimePickerState, text: str) -> bool {
+    if s.is_24_hour {
+        match parse_time_component(text, 0u8, 23u8) {
+            .Some(h) => {
+                s.hour = h
+                true
+            }
+            .None => false
+        }
+    } else {
+        match parse_time_component(text, 1u8, 12u8) {
+            .Some(h12) => {
+                let base = h12 % 12u8
+                s.hour = if s.is_pm() { base + 12u8 } else { base }
+                true
+            }
+            .None => false
+        }
+    }
+}
+
+/// Parses a minute string (`0..59`) and updates `s.minute`. Returns `true` when valid.
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.apply_minute_text(mut s: TimePickerState, text: str) -> bool {
+    match parse_time_component(text, 0u8, 59u8) {
+        .Some(m) => {
+            s.minute = m
+            true
+        }
+        .None => false
+    }
+}
+
+/// True when `state` and `(hour_text, minute_text)` represent a valid, confirmable time.
+///
+/// In `Dial` mode, always returns `true` for normalized `hour < 24 && minute < 60`.
+/// In `Input` mode, requires BOTH `hour_text` (`0..23` in 24h / `1..12` in 12h) and
+/// `minute_text` (`0..59`) to parse cleanly.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_input(state: TimePickerState, hour_text: str, minute_text: str) -> bool {
+    match state.mode {
+        .Dial => state.hour < 24u8 && state.minute < 60u8
+        .Input => {
+            let hour_min: u8 = if state.is_24_hour { 0u8 } else { 1u8 }
+            let hour_max: u8 = if state.is_24_hour { 23u8 } else { 12u8 }
+            let h_ok = parse_time_component(hour_text, hour_min, hour_max) is .Some(_)
+            let m_ok = parse_time_component(minute_text, 0u8, 59u8) is .Some(_)
+            h_ok && m_ok
+        }
+    }
+}
+
+/// Returns `"00"`..`"59"` for `n % 60` without allocating.
+@budget(max_heap_allocs: 0)
+pub fn two_digit(n: u8) -> str {
+    TWO_DIGIT_STRS[(n % 60u8).to_u64()]
+}
+
+/// Formats `s` as 24-hour `"HH:MM"` (5 bytes inline `str`, zero heap allocs).
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.format_24h(s: TimePickerState) -> str {
+    let out = ""
+    out.push(two_digit(s.hour % 24u8))
+    out.push(":")
+    out.push(two_digit(s.minute % 60u8))
+    out
+}
+
+/// Formats `s` for display: `"HH:MM"` in 24-hour mode or `"HH:MM AM"` / `"HH:MM PM"` in 12-hour mode
+/// (`<= 8` bytes inline `str`, zero heap allocs).
+@budget(max_heap_allocs: 0)
+pub fn TimePickerState.format_display(s: TimePickerState) -> str {
+    let out = ""
+    out.push(two_digit(s.display_hour()))
+    out.push(":")
+    out.push(two_digit(s.minute % 60u8))
+    if !s.is_24_hour {
+        out.push(if s.is_pm() { " PM" } else { " AM" })
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 3. Configuration, Tokens & Deterministic IDs
+// ---------------------------------------------------------------------------
+
+/// Compact `Copy` presentation options for Material 3 TimePicker (`<= 64` B).
+@derive(Copy, Eq)
+pub struct TimePickerStyle {
+    /// Two-layer Key + Ambient shadow elevation (`Level3` default per `TimePickerTokens`).
+    pub elevation: material.surface.Elevation = .Level3
+    /// Shows the Dial <-> Input mode toggle icon button in the footer (`true` default).
+    pub show_mode_toggle: bool = true
+}
+
+/// Full configuration for `time_picker`.
+@derive(Eq)
+pub struct TimePickerSpec {
+    /// Headline displayed in `Dial` mode (`"Select time"` default).
+    pub dial_headline: str = "Select time"
+    /// Headline displayed in `Input` mode (`"Enter time"` default).
+    pub input_headline: str = "Enter time"
+    /// Supporting label beneath the Hour input field (`"Hour"` default).
+    pub hour_label: str = "Hour"
+    /// Supporting label beneath the Minute input field (`"Minute"` default).
+    pub minute_label: str = "Minute"
+    /// Presentation options.
+    pub style: TimePickerStyle = TimePickerStyle {}
+}
+
+/// Resolved Compose `material3:1.4.0` `TimePickerTokens` & `TimeInputTokens`.
+@derive(Eq)
+pub struct ResolvedTimePicker {
+    pub container: ui.Color
+    pub headline: ui.Color
+    pub clock_dial: ui.Color
+    pub selector: ui.Color
+    pub dial_selected_label: ui.Color
+    pub dial_unselected_label: ui.Color
+    pub time_selected_container: ui.Color
+    pub time_selected_text: ui.Color
+    pub time_unselected_container: ui.Color
+    pub time_unselected_text: ui.Color
+    pub separator: ui.Color
+    pub period_selected_container: ui.Color
+    pub period_selected_text: ui.Color
+    pub period_unselected_container: ui.Color
+    pub period_unselected_text: ui.Color
+    pub period_outline: ui.Color
+    pub input_focus_outline: ui.Color
+    pub error: ui.Color
+    pub shape: material.shape.Shape
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+}
+
+/// Resolves all verbatim Compose `1.4.0` `TimePickerTokens` and `TimeInputTokens`
+/// against `scheme` and `shapes` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_tokens(
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+    elevation: material.surface.Elevation = .Level3,
+) -> ResolvedTimePicker {
+    ResolvedTimePicker {
+        container: scheme.surface_container_high
+        headline: scheme.on_surface_variant
+        clock_dial: scheme.surface_container_highest
+        selector: scheme.primary
+        dial_selected_label: scheme.on_primary
+        dial_unselected_label: scheme.on_surface
+        time_selected_container: scheme.primary_container
+        time_selected_text: scheme.on_primary_container
+        time_unselected_container: scheme.surface_container_highest
+        time_unselected_text: scheme.on_surface
+        separator: scheme.on_surface
+        period_selected_container: scheme.tertiary_container
+        period_selected_text: scheme.on_tertiary_container
+        period_unselected_container: scheme.surface_container_high
+        period_unselected_text: scheme.on_surface_variant
+        period_outline: scheme.outline
+        input_focus_outline: scheme.primary
+        error: scheme.error
+        shape: shapes.get(.ExtraLarge)
+        elevation
+        shadows: material.surface.Shadow.pair_for_level(elevation, scheme.is_dark())
+    }
+}
+
+/// Returns the deterministic `ui.Id` of the interactive clock dial container inside `picker_id`.
+@budget(max_heap_allocs: 0)
+pub fn time_dial_id(picker_id: ui.Id) -> ui.Id {
+    picker_id.child("face").child("dial_wrap").child("dial")
+}
+
+/// Returns the deterministic `ui.Id` of the Hour `View.text_field` in `Input` mode inside `picker_id`.
+@budget(max_heap_allocs: 0)
+pub fn time_hour_input_id(picker_id: ui.Id) -> ui.Id {
+    picker_id.child("face").child("input_row").child("hour_col").child("hour_frame").child("hour_input")
+}
+
+/// Returns the deterministic `ui.Id` of the Minute `View.text_field` in `Input` mode inside `picker_id`.
+@budget(max_heap_allocs: 0)
+pub fn time_minute_input_id(picker_id: ui.Id) -> ui.Id {
+    picker_id.child("face").child("input_row").child("min_col").child("min_frame").child("min_input")
+}
+
+// ---------------------------------------------------------------------------
+// 4. Custom Vector Icons (`v.canvas_static`, zero `v.tris`, zero allocs)
+// ---------------------------------------------------------------------------
+
+/// Draws a crisp 24×24 Material Keyboard (when `to_input == true`) or Clock icon
+/// via `ui.canvas.Ctx` strokes (zero `v.tris`).
+priv fn draw_time_mode_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    to_input: bool,
+    fg: ui.Color,
+) {
+    let size = material.icon.SIZE_DEFAULT
+    let sw = material.icon.resolve_stroke_w(size, 0.0)
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let st = ui.canvas.StrokeStyle { width: sw, ink: fg, caps: ui.CAP_ROUND }
+        if to_input {
+            // Material Keyboard icon on 24×24 grid
+            c.line(ui.canvas.Pt.new(3.0, 6.0), ui.canvas.Pt.new(21.0, 6.0), st)
+            c.line(ui.canvas.Pt.new(21.0, 6.0), ui.canvas.Pt.new(21.0, 18.0), st)
+            c.line(ui.canvas.Pt.new(21.0, 18.0), ui.canvas.Pt.new(3.0, 18.0), st)
+            c.line(ui.canvas.Pt.new(3.0, 18.0), ui.canvas.Pt.new(3.0, 6.0), st)
+            // Key dots + spacebar
+            c.line(ui.canvas.Pt.new(6.5, 10.0), ui.canvas.Pt.new(7.5, 10.0), st)
+            c.line(ui.canvas.Pt.new(11.5, 10.0), ui.canvas.Pt.new(12.5, 10.0), st)
+            c.line(ui.canvas.Pt.new(16.5, 10.0), ui.canvas.Pt.new(17.5, 10.0), st)
+            c.line(ui.canvas.Pt.new(8.0, 14.5), ui.canvas.Pt.new(16.0, 14.5), st)
+        } else {
+            // Material Schedule / Clock icon on 24×24 grid
+            c.arc(ui.canvas.Pt.new(12.0, 12.0), 8.5, 0.0, TAU, st)
+            c.line(ui.canvas.Pt.new(12.0, 7.0), ui.canvas.Pt.new(12.0, 12.0), st)
+            c.line(ui.canvas.Pt.new(12.0, 12.0), ui.canvas.Pt.new(15.8, 14.2), st)
+        }
+    }
+    v.decorative()
+}
+
+// ---------------------------------------------------------------------------
+// 5. Internal TimePicker Sections
+// ---------------------------------------------------------------------------
+
+priv fn draw_period_selector<Msg>(
+    mut v: ui.View<Msg>,
+    state: TimePickerState,
+    tok: ResolvedTimePicker,
+    ty: material.typography.Typography,
+    width: f32,
+    height: f32,
+    on_event: fn(TimePickerEvent) -> Msg,
+) {
+    let is_pm = state.is_pm()
+    let half_h = (height - PERIOD_OUTLINE_WIDTH) * 0.5
+
+    let frame_st = v.style(ui.Style {
+        bg: .Some(tok.period_unselected_container)
+        border: .Some(tok.period_outline)
+        border_w: PERIOD_OUTLINE_WIDTH
+        radius: SELECTOR_RADIUS
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let div_st = v.style(ui.Style {
+        bg: .Some(tok.period_outline)
+        corners: .Sharp
+        transition: .Inherit
+    })
+
+    let fg: ui.Group = v.open_col("period", ui.Box {
+        w: .Fixed { pt: width }
+        h: .Fixed { pt: height }
+        style: frame_st
+    })
+    defer v.end(move fg)
+
+    // AM button (concentric 4 pt inset focus anchor stays strictly inside `period`'s clip & above divider)
+    let am_selected = !is_pm
+    let (am_bg, am_fg) = if am_selected {
+        (tok.period_selected_container, tok.period_selected_text)
+    } else {
+        (tok.period_unselected_container, tok.period_unselected_text)
+    }
+    let am_id = v.scope_id().child("am")
+    let am_st = v.style(ui.Style {
+        bg: .Some(am_bg)
+        hover_bg: .Some(material.surface.state_layer(am_bg, am_fg, material.surface.HOVER_ALPHA))
+        pressed_bg: .Some(material.surface.state_layer(am_bg, am_fg, material.surface.PRESSED_ALPHA))
+        color: .Some(am_fg)
+        corners: .Sharp
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let am_anchor_st = v.style(ui.Style {
+        bg: .Some(am_bg.with_alpha(0.0))
+        corners: .Rounded
+        radii: .Some(ui.CornerRadii.new(4.0, 4.0, 2.0, 2.0))
+        focus_for: am_id
+        transition: .Inherit
+    })
+    let am_txt_st = v.style(ty.get(.TitleMedium).apply_aligned(
+        ui.Style { color: .Some(am_fg), transition: .Inherit },
+        .Center,
+    ))
+    v.stack("am", ui.Box { w: .Fill, h: .Fixed { pt: half_h }, style: am_st }) { mut v =>
+        v.row("focus_pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(PERIOD_FOCUS_INSET) }) { mut v =>
+            v.decorative()
+            v.rect("focus_anchor", ui.Box { w: .Fill, h: .Fill, style: am_anchor_st })
+            v.decorative()
+        }
+        v.row("lbl_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.text_box("lbl", "AM", .Fill, .Hug, am_txt_st)
+            v.decorative()
+        }
+    }
+    v.on_click(on_event(.SetPeriod { pm: false }))
+    v.describe_label("AM")
+    v.describe(if am_selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+
+    // 1 pt outline divider
+    v.rect("divider", ui.Box { w: .Fill, h: .Fixed { pt: PERIOD_OUTLINE_WIDTH }, style: div_st })
+    v.decorative()
+
+    // PM button (concentric 4 pt inset focus anchor stays strictly inside `period`'s clip & below divider)
+    let pm_selected = is_pm
+    let (pm_bg, pm_fg) = if pm_selected {
+        (tok.period_selected_container, tok.period_selected_text)
+    } else {
+        (tok.period_unselected_container, tok.period_unselected_text)
+    }
+    let pm_id = v.scope_id().child("pm")
+    let pm_st = v.style(ui.Style {
+        bg: .Some(pm_bg)
+        hover_bg: .Some(material.surface.state_layer(pm_bg, pm_fg, material.surface.HOVER_ALPHA))
+        pressed_bg: .Some(material.surface.state_layer(pm_bg, pm_fg, material.surface.PRESSED_ALPHA))
+        color: .Some(pm_fg)
+        corners: .Sharp
+        pad: ui.Insets.zero()
+        transition: .Inherit
+    })
+    let pm_anchor_st = v.style(ui.Style {
+        bg: .Some(pm_bg.with_alpha(0.0))
+        corners: .Rounded
+        radii: .Some(ui.CornerRadii.new(2.0, 2.0, 4.0, 4.0))
+        focus_for: pm_id
+        transition: .Inherit
+    })
+    let pm_txt_st = v.style(ty.get(.TitleMedium).apply_aligned(
+        ui.Style { color: .Some(pm_fg), transition: .Inherit },
+        .Center,
+    ))
+    v.stack("pm", ui.Box { w: .Fill, h: .Fill, style: pm_st }) { mut v =>
+        v.row("focus_pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(PERIOD_FOCUS_INSET) }) { mut v =>
+            v.decorative()
+            v.rect("focus_anchor", ui.Box { w: .Fill, h: .Fill, style: pm_anchor_st })
+            v.decorative()
+        }
+        v.row("lbl_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.text_box("lbl", "PM", .Fill, .Hug, pm_txt_st)
+            v.decorative()
+        }
+    }
+    v.on_click(on_event(.SetPeriod { pm: true }))
+    v.describe_label("PM")
+    v.describe(if pm_selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+priv fn draw_time_selector_box<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    value_text: str,
+    a11y_label: str,
+    selected: bool,
+    box_w: f32,
+    tok: ResolvedTimePicker,
+    ty: material.typography.Typography,
+    compact_width: bool,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let (bg, fg) = if selected {
+        (tok.time_selected_container, tok.time_selected_text)
+    } else {
+        (tok.time_unselected_container, tok.time_unselected_text)
+    }
+    let box_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(material.surface.state_layer(bg, fg, material.surface.HOVER_ALPHA))
+        pressed_bg: .Some(material.surface.state_layer(bg, fg, material.surface.PRESSED_ALPHA))
+        color: .Some(fg)
+        radius: SELECTOR_RADIUS
+        corners: .Rounded
+        pad: ui.Insets.zero()
+        focus_for: id
+        transition: .Inherit
+    })
+    let role: material.typography.TypeRole = if compact_width { .HeadlineLarge } else { .DisplayLarge }
+    let txt_st = v.style(ty.get(role).tabular_mono().apply_aligned(
+        ui.Style { color: .Some(fg), transition: .Inherit },
+        .Center,
+    ))
+    v.row(key, ui.Box {
+        w: .Fixed { pt: box_w }
+        h: .Fixed { pt: SELECTOR_HEIGHT }
+        align: .Center
+        justify: .Center
+        style: box_st
+    }) { mut v =>
+        v.text_box("val", value_text, .Fill, .Hug, txt_st)
+        v.decorative()
+    }
+    v.on_click(move msg)
+    v.describe_label(a11y_label)
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+priv fn draw_dial_header<Msg>(
+    mut v: ui.View<Msg>,
+    state: TimePickerState,
+    tok: ResolvedTimePicker,
+    ty: material.typography.Typography,
+    compact_width: bool,
+    on_event: fn(TimePickerEvent) -> Msg,
+) {
+    // Keep hour:minute strictly LeftToRight even in RTL locales (standard digital clock layout)
+    let row_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let box_w: f32 = if state.is_24_hour {
+        if compact_width { 92.0 } else { SELECTOR_24H_WIDTH }
+    } else if compact_width {
+        72.0
+    } else {
+        SELECTOR_WIDTH
+    }
+    let sep_w: f32 = if compact_width { 16.0 } else { SEPARATOR_WIDTH }
+    let period_gap: f32 = if compact_width { 8.0 } else { 12.0 }
+    let period_w: f32 = if compact_width { COMPACT_PERIOD_WIDTH } else { PERIOD_WIDTH }
+    let sep_role: material.typography.TypeRole = if compact_width { .HeadlineSmall } else { .DisplaySmall }
+
+    let sep_st = v.style(ty.get(sep_role).apply_aligned(
+        ui.Style { color: .Some(tok.separator), transition: .Inherit },
+        .Center,
+    ))
+
+    let rg: ui.Group = v.open_row("display_row", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: SELECTOR_HEIGHT }
+        align: .Center
+        justify: .Center
+        style: row_st
+    })
+    defer v.end(move rg)
+
+    draw_time_selector_box(
+        mut v, "hour_btn", two_digit(state.display_hour()), "Select hour",
+        state.selection is .Hour, box_w, tok, ty, compact_width,
+        on_event(.SetSelection(.Hour)),
+    )
+
+    v.row("sep", ui.Box { w: .Fixed { pt: sep_w }, h: .Fixed { pt: SELECTOR_HEIGHT }, align: .Center, justify: .Center }) { mut v =>
+        v.text_box("colon", ":", .Fill, .Hug, sep_st)
+        v.decorative()
+    }
+    v.decorative()
+
+    draw_time_selector_box(
+        mut v, "minute_btn", two_digit(state.minute), "Select minute",
+        state.selection is .Minute, box_w, tok, ty, compact_width,
+        on_event(.SetSelection(.Minute)),
+    )
+
+    if !state.is_24_hour {
+        v.rect("period_gap", ui.Box { w: .Fixed { pt: period_gap }, h: .Fixed { pt: 1.0 } })
+        v.decorative()
+        draw_period_selector(mut v, state, tok, ty, period_w, PERIOD_HEIGHT, on_event)
+    }
+}
+
+priv fn draw_dial_ring_labels<Msg>(
+    mut v: ui.View<Msg>,
+    prefix: str,
+    labels: [str; 12],
+    dial_size: f32,
+    radius_pt: f32,
+    label_box: f32,
+    compact_width: bool,
+    selected_index: Option<u64>,
+    tok: ResolvedTimePicker,
+    ty: material.typography.Typography,
+) {
+    let half_dial = dial_size * 0.5
+    let half_box = label_box * 0.5
+    let role: material.typography.TypeRole = if compact_width { .BodyMedium } else { .BodyLarge }
+    let sel_st = v.style(ty.get(role).apply_aligned(
+        ui.Style { color: .Some(tok.dial_selected_label), transition: .Inherit },
+        .Center,
+    ))
+    let unsel_st = v.style(ty.get(role).apply_aligned(
+        ui.Style { color: .Some(tok.dial_unselected_label), transition: .Inherit },
+        .Center,
+    ))
+
+    for i in 0u64..12u64 {
+        let a = i.to_f32() * (TAU / 12.0) - HALF_PI
+        let (s_a, c_a) = std.f32.sin_cos(a)
+        let lx = half_dial + radius_pt * c_a - half_box
+        let ly = half_dial + radius_pt * s_a - half_box
+        let is_sel = match selected_index {
+            .Some(ix) => ix == i
+            .None => false
+        }
+        let wrap_st = v.style(ui.Style {
+            direction: .LeftToRight
+            pad: ui.Insets { left: lx, top: ly, right: 0.0, bottom: 0.0, specified: true }
+            transition: .Inherit
+        })
+        let wg: ui.Group = v.open_col_at(prefix, i, ui.Box {
+            w: .Fill
+            h: .Fill
+            style: wrap_st
+        })
+        defer v.end(move wg)
+        v.decorative()
+        v.row("lbl_box", ui.Box {
+            w: .Fixed { pt: label_box }
+            h: .Fixed { pt: label_box }
+            align: .Center
+            justify: .Center
+        }) { mut v =>
+            v.decorative()
+            v.text_box("t", labels[i], .Fill, .Hug, if is_sel { sel_st } else { unsel_st })
+            v.decorative()
+        }
+    }
+}
+
+/// Emits the circular clock face (`256×256` pt standard; proportionally scaled `220×220` pt
+/// on `< 360` px viewports so it fits cleanly inside `252` pt mobile showcase cards) strictly
+/// via `v.canvas_static` + `v.rect` (**ZERO `v.tris`** so Canvas 2D and WebGPU render identically!).
+priv fn draw_clock_dial<Msg>(
+    mut v: ui.View<Msg>,
+    state: TimePickerState,
+    tok: ResolvedTimePicker,
+    ty: material.typography.Typography,
+    compact_width: bool,
+    on_event: fn(TimePickerEvent) -> Msg,
+) {
+    let eff_dial: f32 = if compact_width { COMPACT_DIAL_SIZE } else { DIAL_SIZE }
+    let scale = eff_dial / DIAL_SIZE
+    let half_dial = eff_dial * 0.5
+    let outer_r = eff_dial * OUTER_CIRCLE_TO_SIZE_RATIO
+    let inner_r = eff_dial * INNER_CIRCLE_TO_SIZE_RATIO
+    let eff_handle = DIAL_HANDLE_SIZE * scale
+    let handle_r = eff_handle * 0.5
+    let eff_label_box: f32 = if compact_width { 26.0 } else { DIAL_LABEL_BOX }
+
+    let inner = state.is_inner_ring()
+    let target_r = if inner { inner_r } else { outer_r }
+    let angle = state.dial_angle()
+    let (s_a, c_a) = std.f32.sin_cos(angle)
+    let hx = half_dial + target_r * c_a
+    let hy = half_dial + target_r * s_a
+    let arm_len = std.num.max<f32>(target_r - handle_r, 0.0)
+    let ex = half_dial + arm_len * c_a
+    let ey = half_dial + arm_len * s_a
+
+    let show_minute_center_dot = (state.selection is .Minute) && (state.minute % 5u8 != 0u8)
+
+    let wg: ui.Group = v.open_row("dial_wrap", ui.Box {
+        w: .Fill
+        h: .Hug
+        pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 12.0, specified: true }
+        justify: .Center
+    })
+    defer v.end(move wg)
+
+    let dial_id = v.scope_id().child("dial")
+    let dial_st = v.style(ui.Style {
+        bg: .Some(tok.clock_dial)
+        corners: .Circle
+        direction: .LeftToRight
+        clip_children: false
+        focus_for: dial_id
+        transition: .Inherit
+    })
+    let handle_wrap_st = v.style(ui.Style {
+        direction: .LeftToRight
+        pad: ui.Insets {
+            left: std.num.clamp<f32>(hx - handle_r, 0.0, eff_dial - eff_handle)
+            top: std.num.clamp<f32>(hy - handle_r, 0.0, eff_dial - eff_handle)
+            right: 0.0
+            bottom: 0.0
+            specified: true
+        }
+        transition: .Inherit
+    })
+    let handle_st = v.style(ui.Style {
+        bg: .Some(tok.selector)
+        corners: .Circle
+        transition: .Inherit
+    })
+    let minute_dot_st = v.style(ui.Style {
+        bg: .Some(tok.dial_selected_label)
+        corners: .Circle
+        transition: .Inherit
+    })
+
+    let is_24h = state.is_24_hour
+    let sel_mode = state.selection
+    let selector_ink = tok.selector
+
+    {
+        let dg: ui.Group = v.open_stack("dial", ui.Box {
+            w: .Fixed { pt: eff_dial }
+            h: .Fixed { pt: eff_dial }
+            style: dial_st
+        })
+        defer v.end(move dg)
+
+        // 1. Selector hand (2 pt) + center pivot dot (8 pt) via `v.canvas_static` strokes (ZERO `v.tris`!)
+        v.canvas_static("hand", ui.Size { w: eff_dial, h: eff_dial }) { mut c =>
+            let arm_st = ui.canvas.StrokeStyle {
+                width: DIAL_TRACK_WIDTH
+                ink: selector_ink
+                caps: ui.CAP_ROUND
+            }
+            let dot_st = ui.canvas.StrokeStyle {
+                width: DIAL_CENTER_DOT_SIZE
+                ink: selector_ink
+                caps: ui.CAP_ROUND
+            }
+            c.line(ui.canvas.Pt.new(half_dial, half_dial), ui.canvas.Pt.new(ex, ey), arm_st)
+            c.line(ui.canvas.Pt.new(half_dial, half_dial), ui.canvas.Pt.new(half_dial, half_dial), dot_st)
+        }
+        v.decorative()
+
+        // 2. Circular primary selector handle via `v.rect` (ZERO `v.tris`!)
+        v.col("handle_wrap", ui.Box { w: .Fill, h: .Fill, style: handle_wrap_st }) { mut v =>
+            v.decorative()
+            v.row("handle", ui.Box {
+                w: .Fixed { pt: eff_handle }
+                h: .Fixed { pt: eff_handle }
+                align: .Center
+                justify: .Center
+                style: handle_st
+            }) { mut v =>
+                v.decorative()
+                if show_minute_center_dot {
+                    v.rect("dot", ui.Box {
+                        w: .Fixed { pt: 4.0 }
+                        h: .Fixed { pt: 4.0 }
+                        style: minute_dot_st
+                    })
+                    v.decorative()
+                }
+            }
+        }
+
+        // 3. Outer 12 labels (and Inner 12 labels in 24h Hour mode)
+        match state.selection {
+            .Hour => {
+                let h12_ix = (state.hour % 12u8).to_u64()
+                if state.is_24_hour {
+                    let outer_sel: Option<u64> = if !inner { .Some(h12_ix) } else { .None }
+                    let inner_sel: Option<u64> = if inner { .Some(h12_ix) } else { .None }
+                    draw_dial_ring_labels(mut v, "outer", OUTER_24H_LABELS, eff_dial, outer_r, eff_label_box, compact_width, outer_sel, tok, ty)
+                    draw_dial_ring_labels(mut v, "inner", INNER_24H_LABELS, eff_dial, inner_r, eff_label_box, compact_width, inner_sel, tok, ty)
+                } else {
+                    draw_dial_ring_labels(mut v, "outer", OUTER_12H_LABELS, eff_dial, outer_r, eff_label_box, compact_width, .Some(h12_ix), tok, ty)
+                }
+            }
+            .Minute => {
+                let min_sel: Option<u64> = if state.minute % 5u8 == 0u8 {
+                    .Some((state.minute / 5u8).to_u64())
+                } else {
+                    .None
+                }
+                draw_dial_ring_labels(mut v, "outer", MINUTE_DIAL_LABELS, eff_dial, outer_r, eff_label_box, compact_width, min_sel, tok, ty)
+            }
+        }
+    }
+
+    // Continuous pointer drag + click-to-select on the dial
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start | .Move | .End => {
+                let cx = ev.rect.x + ev.rect.w * 0.5
+                let cy = ev.rect.y + ev.rect.h * 0.5
+                let dx = ev.x - cx
+                let dy = ev.y - cy
+                let dist = std.f32.hypot(dx, dy)
+                let use_inner = is_24h && (sel_mode is .Hour) && dist < ev.rect.w * INNER_RING_THRESHOLD_RATIO
+                let commit = ev.kind is .End
+                .Some(on_event(.DialPointer { dx, dy, inner_ring: use_inner, commit }))
+            }
+            .Cancel => .None
+        }
+    }
+    // Keyboard & accessibility increment controls
+    v.on_click(on_event(.Step(1i32)))
+    v.on_key(.Up, ui.Mods {}, on_event(.Step(1i32)))
+    v.on_key(.Right, ui.Mods {}, on_event(.Step(1i32)))
+    v.on_key(.Down, ui.Mods {}, on_event(.Step(-1i32)))
+    v.on_key(.Left, ui.Mods {}, on_event(.Step(-1i32)))
+    match state.selection {
+        .Hour => {
+            v.describe_label("Hour dial")
+            if state.is_24_hour {
+                v.describe_range((state.hour % 24u8).to_f32(), 0.0, 23.0, true, false)
+            } else {
+                v.describe_range(state.display_hour().to_f32(), 1.0, 12.0, true, false)
+            }
+        }
+        .Minute => {
+            v.describe_label("Minute dial")
+            v.describe_range((state.minute % 60u8).to_f32(), 0.0, 59.0, true, false)
+        }
+    }
+}
+
+priv fn draw_input_mode<Msg>(
+    mut v: ui.View<Msg>,
+    state: TimePickerState,
+    hour_field: ui.TextField,
+    minute_field: ui.TextField,
+    spec: TimePickerSpec,
+    tok: ResolvedTimePicker,
+    ty: material.typography.Typography,
+    compact_width: bool,
+    on_event: fn(TimePickerEvent) -> Msg,
+    on_hour_input: fn(move ui.FieldChange) -> Msg,
+    on_minute_input: fn(move ui.FieldChange) -> Msg,
+) {
+    let row_st = v.style(ui.Style { direction: .LeftToRight, transition: .Inherit })
+    let box_w: f32 = if compact_width {
+        if state.is_24_hour { 92.0 } else { 72.0 }
+    } else {
+        INPUT_FIELD_WIDTH
+    }
+    let sep_w: f32 = if compact_width { 16.0 } else { SEPARATOR_WIDTH }
+    let period_gap: f32 = if compact_width { 8.0 } else { 12.0 }
+    let period_w: f32 = if compact_width { COMPACT_PERIOD_WIDTH } else { PERIOD_WIDTH }
+
+    let hour_min: u8 = if state.is_24_hour { 0u8 } else { 1u8 }
+    let hour_max: u8 = if state.is_24_hour { 23u8 } else { 12u8 }
+    let hour_err = !hour_field.value.is_empty() && parse_time_component(hour_field.value, hour_min, hour_max) is .None
+    let min_err = !minute_field.value.is_empty() && parse_time_component(minute_field.value, 0u8, 59u8) is .None
+
+    let field_role: material.typography.TypeRole = if compact_width { .HeadlineLarge } else { .DisplayMedium }
+    let sep_role: material.typography.TypeRole = if compact_width { .HeadlineSmall } else { .DisplaySmall }
+    let font = ty.get(field_role).tabular_mono().font_aligned(.Center)
+    let sep_st = v.style(ty.get(sep_role).apply_aligned(
+        ui.Style { color: .Some(tok.separator), transition: .Inherit },
+        .Center,
+    ))
+    let hour_lbl_st = v.style(ty.get(.BodySmall).apply(ui.Style {
+        color: .Some(if hour_err { tok.error } else { tok.headline })
+        transition: .Inherit
+    }))
+    let min_lbl_st = v.style(ty.get(.BodySmall).apply(ui.Style {
+        color: .Some(if min_err { tok.error } else { tok.headline })
+        transition: .Inherit
+    }))
+
+    let rg: ui.Group = v.open_row("input_row", ui.Box {
+        w: .Fill
+        h: .Hug
+        pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 12.0, specified: true }
+        align: .Start
+        justify: .Center
+        style: row_st
+    })
+    defer v.end(move rg)
+
+    // Hour input column
+    {
+        let hc: ui.Group = v.open_col("hour_col", ui.Box { w: .Fixed { pt: box_w }, h: .Hug, gap: 6.0 })
+        defer v.end(move hc)
+
+        let h_frame_st = v.style(ui.Style {
+            bg: .Some(tok.time_unselected_container)
+            border: if hour_err { .Some(tok.error) } else { .Some(tok.period_outline) }
+            border_w: if hour_err { INPUT_FOCUS_OUTLINE_WIDTH } else { PERIOD_OUTLINE_WIDTH }
+            radius: SELECTOR_RADIUS
+            corners: .Rounded
+            pad: ui.Insets.xy(4.0, 0.0)
+            transition: .Inherit
+        })
+        {
+            let hf: ui.Group = v.open_row("hour_frame", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: INPUT_FIELD_HEIGHT }
+                align: .Center
+                justify: .Center
+                style: h_frame_st
+            })
+            defer v.end(move hf)
+
+            let hid = v.scope_id().child("hour_input")
+            let h_ink = if hour_field.value.is_empty() { tok.headline } else { tok.time_unselected_text }
+            let h_st = v.style(ui.Style {
+                bg: .Some(tok.time_unselected_container.with_alpha(0.0))
+                color: .Some(h_ink)
+                font
+                text_align: .Some(.Center)
+                radius: SELECTOR_RADIUS
+                corners: .Rounded
+                focus_for: hid
+                transition: .Inherit
+            })
+            v.text_field(
+                "hour_input",
+                two_digit(state.display_hour()),
+                hour_field,
+                ui.FieldSpec {
+                    w: .Fill
+                    h: .Fixed { pt: 56.0 }
+                    font: .Some(font)
+                    style: h_st
+                },
+            ) { move ch => on_hour_input(move ch) }
+        }
+        v.text_box("hour_lbl", if hour_err { "Invalid" } else { spec.hour_label }, .Fill, .Hug, hour_lbl_st)
+    }
+
+    // Colon separator
+    v.row("sep", ui.Box {
+        w: .Fixed { pt: sep_w }
+        h: .Fixed { pt: INPUT_FIELD_HEIGHT }
+        align: .Center
+        justify: .Center
+    }) { mut v =>
+        v.text_box("colon", ":", .Fill, .Hug, sep_st)
+        v.decorative()
+    }
+    v.decorative()
+
+    // Minute input column
+    {
+        let mc: ui.Group = v.open_col("min_col", ui.Box { w: .Fixed { pt: box_w }, h: .Hug, gap: 6.0 })
+        defer v.end(move mc)
+
+        let m_frame_st = v.style(ui.Style {
+            bg: .Some(tok.time_unselected_container)
+            border: if min_err { .Some(tok.error) } else { .Some(tok.period_outline) }
+            border_w: if min_err { INPUT_FOCUS_OUTLINE_WIDTH } else { PERIOD_OUTLINE_WIDTH }
+            radius: SELECTOR_RADIUS
+            corners: .Rounded
+            pad: ui.Insets.xy(4.0, 0.0)
+            transition: .Inherit
+        })
+        {
+            let mf: ui.Group = v.open_row("min_frame", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: INPUT_FIELD_HEIGHT }
+                align: .Center
+                justify: .Center
+                style: m_frame_st
+            })
+            defer v.end(move mf)
+
+            let mid = v.scope_id().child("min_input")
+            let m_ink = if minute_field.value.is_empty() { tok.headline } else { tok.time_unselected_text }
+            let m_st = v.style(ui.Style {
+                bg: .Some(tok.time_unselected_container.with_alpha(0.0))
+                color: .Some(m_ink)
+                font
+                text_align: .Some(.Center)
+                radius: SELECTOR_RADIUS
+                corners: .Rounded
+                focus_for: mid
+                transition: .Inherit
+            })
+            v.text_field(
+                "min_input",
+                two_digit(state.minute),
+                minute_field,
+                ui.FieldSpec {
+                    w: .Fill
+                    h: .Fixed { pt: 56.0 }
+                    font: .Some(font)
+                    style: m_st
+                },
+            ) { move ch => on_minute_input(move ch) }
+        }
+        v.text_box("min_lbl", if min_err { "Invalid" } else { spec.minute_label }, .Fill, .Hug, min_lbl_st)
+    }
+
+    if !state.is_24_hour {
+        v.rect("period_gap", ui.Box { w: .Fixed { pt: period_gap }, h: .Fixed { pt: 1.0 } })
+        v.decorative()
+        draw_period_selector(mut v, state, tok, ty, period_w, PERIOD_INPUT_HEIGHT, on_event)
+    }
+}
+
+priv fn draw_footer<Msg>(
+    mut v: ui.View<Msg>,
+    state: TimePickerState,
+    spec: TimePickerSpec,
+    tok: ResolvedTimePicker,
+    ty: material.typography.Typography,
+    on_event: fn(TimePickerEvent) -> Msg,
+) {
+    if !spec.style.show_mode_toggle { return }
+    let fg: ui.Group = v.open_row("footer", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+        align: .Center
+        justify: .SpaceBetween
+    })
+    defer v.end(move fg)
+
+    let next_mode: TimePickerMode = match state.mode {
+        .Dial => .Input
+        .Input => .Dial
+    }
+    let to_input = state.mode is .Dial
+    let lbl = if to_input { "Switch to text input" } else { "Switch to clock dial" }
+    let btn_id = v.scope_id().child("mode_toggle")
+    let clear_fg = tok.headline.with_alpha(0.0)
+    let pill_st = v.style(ui.Style {
+        bg: .Some(clear_fg)
+        hover_bg: .Some(material.surface.state_layer(clear_fg, tok.headline, material.surface.HOVER_ALPHA))
+        pressed_bg: .Some(material.surface.state_layer(clear_fg, tok.headline, material.surface.PRESSED_ALPHA))
+        color: .Some(tok.headline)
+        radius: ICON_BUTTON_RADIUS
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: btn_id
+        transition: .Inherit
+    })
+    {
+        let bg: ui.Group = v.open_row("mode_toggle", ui.Box {
+            w: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+            h: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move bg)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: ICON_BUTTON_VIS_SIZE }
+            h: .Fixed { pt: ICON_BUTTON_VIS_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_time_mode_icon(mut v, "icon", to_input, tok.headline)
+        }
+    }
+    v.on_click(on_event(.SetMode(next_mode)))
+    v.describe_label(lbl)
+
+    let readout_txt = state.format_display()
+    let readout_font = ty.get(.LabelLarge).tabular_mono().font_aligned(.Right)
+    let readout_w = std.f32.ceil(v.measure_text(readout_txt, readout_font) * 1.18 + 6.0)
+    let readout_st = v.style(ty.get(.LabelLarge).tabular_mono().apply_aligned(
+        ui.Style {
+            color: .Some(tok.headline)
+            transition: .Inherit
+        },
+        .Right,
+    ))
+    v.text_box("readout", readout_txt, .Fixed { pt: readout_w }, .Hug, readout_st)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Public Entrypoints: `time_picker` & `time_picker_dial`
+// ---------------------------------------------------------------------------
+
+/// Emits a Material 3 Expressive TimePicker supporting both `Dial` (`256` pt circular clock
+/// face rendered strictly via `v.canvas_static` + `v.rect`, zero `v.tris`) and `Input`
+/// (`View.text_field` hour/minute entry), 12-hour AM/PM and 24-hour inner/outer ring modes,
+/// Dark & Light schemes, LTR & RTL, and clean `320` px narrow viewport containment.
+pub fn time_picker<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: TimePickerState,
+    hour_field: ui.TextField,
+    minute_field: ui.TextField,
+    spec: TimePickerSpec,
+    on_event: fn(TimePickerEvent) -> Msg,
+    on_hour_input: fn(move ui.FieldChange) -> Msg,
+    on_minute_input: fn(move ui.FieldChange) -> Msg,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let tok = resolve_tokens(scheme, shapes, spec.style.elevation)
+    let vp = v.vp()
+    let vw = ui.nonneg_f32(vp.w)
+    let compact_width = vw > 0.0 && vw < 360.0
+    let h_pad: f32 = if compact_width { 10.0 } else { 24.0 }
+    let max_w: f32 = if vw > 24.0 {
+        std.num.min<f32>(CONTAINER_MAX_WIDTH, vw - 24.0)
+    } else {
+        CONTAINER_MAX_WIDTH
+    }
+
+    let amb_st = v.style(tok.shape.apply(tok.shadows.ambient.apply(ui.Style {
+        bg: .None
+        pad: ui.Insets.zero()
+        clip_children: false
+        transition: .Inherit
+    })))
+    let face_st = v.style(tok.shape.apply(tok.shadows.key.apply(ui.Style {
+        bg: .Some(tok.container)
+        color: .Some(tok.dial_unselected_label)
+        pad: ui.Insets { left: h_pad, top: 20.0, right: h_pad, bottom: 16.0, specified: true }
+        clip_children: true
+        transition: .Inherit
+    })))
+
+    let og: ui.Group = v.open_stack(key, ui.Box {
+        w: .Fill
+        h: .Hug
+        max_w
+        style: amb_st
+    })
+    defer v.end(move og)
+
+    let fg: ui.Group = v.open_col("face", ui.Box {
+        w: .Fill
+        h: .Hug
+        style: face_st
+    })
+    defer v.end(move fg)
+
+    let start_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let headline_st = v.style(ty.get(.LabelMedium).apply_aligned(
+        ui.Style {
+            color: .Some(tok.headline)
+            transition: .Inherit
+        },
+        start_align,
+    ))
+    let headline = match state.mode {
+        .Dial => spec.dial_headline
+        .Input => spec.input_headline
+    }
+    v.col("headline_wrap", ui.Box {
+        w: .Fill
+        h: .Hug
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0, specified: true }
+    }) { mut v =>
+        v.text_box("headline", headline, .Fill, .Hug, headline_st)
+        v.describe_heading()
+    }
+
+    match state.mode {
+        .Dial => {
+            draw_dial_header(mut v, state, tok, ty, compact_width, on_event)
+            draw_clock_dial(mut v, state, tok, ty, compact_width, on_event)
+        }
+        .Input => {
+            draw_input_mode(
+                mut v, state, hour_field, minute_field, spec, tok, ty, compact_width,
+                on_event, on_hour_input, on_minute_input,
+            )
+        }
+    }
+
+    draw_footer(mut v, state, spec, tok, ty, on_event)
+}

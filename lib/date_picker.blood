@@ -1,0 +1,1674 @@
+/// Material 3 Expressive Date Pickers (`Docked`, `Modal`, `Input`, and Range Selection)
+/// built on Blood `pkg/ui`.
+///
+/// Mirrors `androidx.compose.material3:material3:1.4.0`
+/// (`DatePickerModalTokens.kt` and `DatePicker.kt`):
+/// - Pure O(1) Gregorian calendar math (`Date`, `is_leap_year`, `days_in_month`,
+///   Sakamoto `day_of_week`, `compare`, `in_range`, `step_month`, zero-alloc
+///   `parse_iso_date`, `format_iso`, `month_name`, `month_short_name`) under
+///   `@budget(max_heap_allocs: 0)`.
+/// - `surface_container_high`, `Level3` two-layer Key + Ambient shadows
+///   (`Shadow.pair_for_level`), `CornerExtraLarge` (`28` pt), responsive `360` pt width
+///   clamped cleanly on narrow viewports (`min(360.0, vp.w - 24.0)` so `320` px fits
+///   with zero horizontal overflow).
+/// - Header (`HeadlineLarge` single-date / `TitleLarge` range headline + `LabelLarge`
+///   supporting label + `48×48` Calendar/Input mode toggle icon button).
+/// - Month switcher row (`56` pt, Prev / `Month Year` year-grid toggle / Next with
+///   `>= 48×48` targets), weekday header (`S M T W T F S`), 7-column day grid (`40×40`
+///   circular cells, `primary`/`on_primary` selected, `1` pt `primary` outline today,
+///   `secondary_container`/`on_secondary_container` range fill, `ui.SELECTABLE | ui.SELECTED`,
+///   unclipped focus rings).
+/// - Year grid view (`72×36` pt circular pills, 3 columns, `primary`/`on_primary` selected).
+/// - `Input` mode (`View.text_field` with `YYYY-MM-DD` placeholder, live `parse_iso_date`
+///   validation & error message, zero duplicate placeholder text).
+/// - `Modal` presentation (`overlay: true, blocks_input: true`, `Scrim @ 0.32`,
+///   `v.describe_dialog()`, `v.describe_pane_title`, `Escape` + scrim dismiss,
+///   Cancel / OK `>= 48` pt action buttons, scroll-clamped on short viewports like `680×250`).
+/// - Zero `caps`, `Style.transition: .Inherit`, RTL via `v.rtl()`, and zero warm-frame
+///   heap allocations.
+namespace material.date_picker
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Compose 1.4.0 DatePicker Tokens & Constants
+// ---------------------------------------------------------------------------
+
+/// Default modal & docked date picker container width (`DatePickerModalTokens.ContainerWidth = 360.0.dp`).
+pub const CONTAINER_WIDTH: f32 = 360.0
+/// Reference modal date picker container height (`DatePickerModalTokens.ContainerHeight = 568.0.dp`).
+pub const CONTAINER_HEIGHT: f32 = 568.0
+/// Container corner radius (`DatePickerModalTokens.ContainerShape = CornerExtraLarge = 28.0.dp`).
+pub const CONTAINER_RADIUS: f32 = 28.0
+/// Outer horizontal & vertical viewport margin (`12.0` pt each side -> `min(360.0, vp.w - 24.0)`).
+pub const VIEWPORT_MARGIN: f32 = 12.0
+/// Modal backdrop scrim opacity (`ScrimTokens.ContainerOpacity = 0.32f`).
+pub const SCRIM_ALPHA: f32 = 0.32
+/// Single-date header min height (`DatePickerModalTokens.HeaderContainerHeight = 120.0.dp`).
+pub const HEADER_HEIGHT: f32 = 120.0
+/// Range-selection header min height (`DatePickerModalTokens.RangeSelectionHeaderContainerHeight = 128.0.dp`).
+pub const RANGE_HEADER_HEIGHT: f32 = 128.0
+/// Month-year navigation bar height (`DatePicker.kt: MonthYearHeight = 56.dp`).
+pub const MONTH_YEAR_HEIGHT: f32 = 56.0
+/// Horizontal inner padding of the calendar grid (`DatePicker.kt: DatePickerHorizontalPadding = 12.dp`).
+pub const HORIZONTAL_PAD: f32 = 12.0
+/// Circular day cell visual diameter (`DatePickerModalTokens.DateContainerWidth/Height = 40.0.dp`).
+pub const DAY_CELL_SIZE: f32 = 40.0
+/// Today date outline thickness (`DatePickerModalTokens.DateTodayContainerOutlineWidth = 1.0.dp`).
+pub const TODAY_OUTLINE_WIDTH: f32 = 1.0
+/// Year pill width (`DatePickerModalTokens.SelectionYearContainerWidth = 72.0.dp`).
+pub const YEAR_PILL_WIDTH: f32 = 72.0
+/// Year pill height (`DatePickerModalTokens.SelectionYearContainerHeight = 36.0.dp`).
+pub const YEAR_PILL_HEIGHT: f32 = 36.0
+/// Number of year pills per row in the year selector (`DatePicker.kt: YearsInRow = 3`).
+pub const YEARS_PER_ROW: u64 = 3u64
+/// Default minimum selectable year (`DatePickerDefaults.YearRange.first = 1900`).
+pub const MIN_YEAR: i32 = 1900i32
+/// Default maximum selectable year (`DatePickerDefaults.YearRange.last = 2100`).
+pub const MAX_YEAR: i32 = 2100i32
+/// Input mode outlined text field container height (`56.0` pt).
+pub const INPUT_FIELD_HEIGHT: f32 = 56.0
+/// Input mode outlined text field corner radius (`CornerExtraSmall = 4.0` pt).
+pub const INPUT_FIELD_RADIUS: f32 = 4.0
+/// Interactive header & month button touch target (`48.0 × 48.0` pt).
+pub const ICON_BUTTON_HIT_SIZE: f32 = material.MIN_TOUCH_TARGET
+/// Visual circular pill diameter inside `48×48` icon buttons (`40.0` pt).
+pub const ICON_BUTTON_VIS_SIZE: f32 = 40.0
+
+priv const DAY_ROW_HEIGHT: f32 = 44.0
+priv const WEEKDAY_ROW_HEIGHT: f32 = 40.0
+priv const CALENDAR_ROWS: u64 = 6u64
+priv const YEAR_WINDOW_COUNT: i32 = 36i32
+priv const YEAR_WINDOW_LEAD: i32 = 4i32
+priv const YEAR_GRID_HEIGHT: f32 = 264.0
+priv const MODAL_ACTIONS_HEIGHT: f32 = 56.0
+priv const ICON_BUTTON_RADIUS: f32 = 20.0
+priv const DEFAULT_PANE_TITLE: str = "Date picker"
+
+priv const SAKAMOTO_T: [i32; 12] = [
+    0i32, 3i32, 2i32, 5i32, 0i32, 3i32, 5i32, 1i32, 4i32, 6i32, 2i32, 4i32,
+]
+
+priv const MONTH_NAMES: [str; 12] = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+
+priv const MONTH_SHORT_NAMES: [str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+]
+
+priv const WEEKDAY_SHORT_NAMES: [str; 7] = [
+    "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+]
+
+priv const WEEKDAY_INITIALS: [str; 7] = [
+    "S", "M", "T", "W", "T", "F", "S",
+]
+
+priv const DAY_LABELS: [str; 31] = [
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
+    "11", "12", "13", "14", "15", "16", "17", "18", "19", "20",
+    "21", "22", "23", "24", "25", "26", "27", "28", "29", "30",
+    "31",
+]
+
+// ---------------------------------------------------------------------------
+// 2. Pure O(1) Gregorian Calendar Math (`@budget(max_heap_allocs: 0)`)
+// ---------------------------------------------------------------------------
+
+/// Proleptic Gregorian calendar date (`year`, 1-based `month`, 1-based `day`; `<= 16` B).
+@derive(Copy, Eq, Hash, Show)
+pub struct Date {
+    pub year: i32 = 2026i32
+    pub month: u8 = 1u8
+    pub day: u8 = 1u8
+}
+
+/// Constructs a `Date` from `(year, month, day)`.
+@budget(max_heap_allocs: 0)
+pub fn Date.new(year: i32, month: u8, day: u8) -> Date {
+    Date { year, month, day }
+}
+
+/// True when `year` is a Gregorian leap year (divisible by 4, excluding centuries unless divisible by 400).
+@budget(max_heap_allocs: 0)
+pub fn is_leap_year(year: i32) -> bool {
+    (year % 4i32 == 0i32 && year % 100i32 != 0i32) || (year % 400i32 == 0i32)
+}
+
+/// Number of days in `(year, month)` (`28..=31`), or `0` when `month` is outside `1..=12`.
+@budget(max_heap_allocs: 0)
+pub fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1u8 | 3u8 | 5u8 | 7u8 | 8u8 | 10u8 | 12u8 => 31u8
+        4u8 | 6u8 | 9u8 | 11u8 => 30u8
+        2u8 => if is_leap_year(year) { 29u8 } else { 28u8 }
+        _ => 0u8
+    }
+}
+
+/// True when `d` represents a valid Gregorian calendar date (`year` in `1..=9999`,
+/// `month` in `1..=12`, `day` in `1..=days_in_month(year, month)`).
+@budget(max_heap_allocs: 0)
+pub fn Date.is_valid(d: Date) -> bool {
+    if d.year < 1i32 || d.year > 9999i32 { return false }
+    if d.month < 1u8 || d.month > 12u8 { return false }
+    let dim = days_in_month(d.year, d.month)
+    d.day >= 1u8 && d.day <= dim
+}
+
+/// Day of week for `d` (`0` = Sunday .. `6` = Saturday) via Sakamoto's O(1) algorithm.
+/// Returns `0` for invalid dates.
+@budget(max_heap_allocs: 0)
+pub fn Date.day_of_week(d: Date) -> u8 {
+    if !d.is_valid() { return 0u8 }
+    let y = if d.month < 3u8 { d.year - 1i32 } else { d.year }
+    let m_ix = (d.month - 1u8).to_u64()
+    let raw = y + y / 4i32 - y / 100i32 + y / 400i32 + SAKAMOTO_T[m_ix] + d.day.to_i32()
+    let rem = ((raw % 7i32) + 7i32) % 7i32
+    rem.to_u8()
+}
+
+/// Chronological comparison of two dates (`a` vs `b`).
+@budget(max_heap_allocs: 0)
+pub fn Date.compare(a: Date, b: Date) -> Ordering {
+    if a.year < b.year { return .Less }
+    if a.year > b.year { return .Greater }
+    if a.month < b.month { return .Less }
+    if a.month > b.month { return .Greater }
+    if a.day < b.day { return .Less }
+    if a.day > b.day { return .Greater }
+    .Equal
+}
+
+/// True when `start <= d <= end` chronologically (returns `false` when `start > end`).
+@budget(max_heap_allocs: 0)
+pub fn Date.in_range(d: Date, start: Date, end: Date) -> bool {
+    if Date.compare(start, end) is .Greater { return false }
+    let ge_start = !(Date.compare(d, start) is .Less)
+    let le_end = !(Date.compare(d, end) is .Greater)
+    ge_start && le_end
+}
+
+/// Steps `(year, month)` forward or backward by `delta` months (handling year rollovers
+/// cleanly for positive and negative deltas). Invalid `month` clamps into `1..=12`.
+@budget(max_heap_allocs: 0)
+pub fn step_month(year: i32, month: u8, delta: i32) -> (i32, u8) {
+    let m_clamped: i32 = if month < 1u8 { 1i32 } else if month > 12u8 { 12i32 } else { month.to_i32() }
+    let m0 = (m_clamped - 1i32) + delta
+    let y_off = if m0 >= 0i32 { m0 / 12i32 } else { (m0 - 11i32) / 12i32 }
+    let rem = m0 - y_off * 12i32
+    (year + y_off, (rem + 1i32).to_u8())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn parse_ascii_digit(b: u8) -> Option<i32> {
+    if b >= 48u8 && b <= 57u8 {
+        .Some((b - 48u8).to_i32())
+    } else {
+        .None
+    }
+}
+
+/// Parses a strict ISO-8601 calendar date (`YYYY-MM-DD`, ignoring leading/trailing ASCII
+/// whitespace) with zero heap allocations. Returns `.None` for malformed syntax or
+/// non-existent dates (e.g. `2025-02-29`, `1900-02-29`, `2026-13-01`).
+@budget(max_heap_allocs: 0)
+pub fn parse_iso_date(text: str) -> Option<Date> {
+    let len = text.len()
+    let lo: u64 = 0u64
+    let hi: u64 = len
+    while lo < hi && (text.byte(lo) == 32u8 || text.byte(lo) == 9u8) {
+        lo += 1u64
+    }
+    while hi > lo && (text.byte(hi - 1u64) == 32u8 || text.byte(hi - 1u64) == 9u8) {
+        hi -= 1u64
+    }
+    if hi - lo != 10u64 { return .None }
+    if text.byte(lo + 4u64) != 45u8 || text.byte(lo + 7u64) != 45u8 { return .None }
+
+    let .Some(y0) = parse_ascii_digit(text.byte(lo)) else { return .None }
+    let .Some(y1) = parse_ascii_digit(text.byte(lo + 1u64)) else { return .None }
+    let .Some(y2) = parse_ascii_digit(text.byte(lo + 2u64)) else { return .None }
+    let .Some(y3) = parse_ascii_digit(text.byte(lo + 3u64)) else { return .None }
+    let .Some(m0) = parse_ascii_digit(text.byte(lo + 5u64)) else { return .None }
+    let .Some(m1) = parse_ascii_digit(text.byte(lo + 6u64)) else { return .None }
+    let .Some(d0) = parse_ascii_digit(text.byte(lo + 8u64)) else { return .None }
+    let .Some(d1) = parse_ascii_digit(text.byte(lo + 9u64)) else { return .None }
+
+    let year = y0 * 1000i32 + y1 * 100i32 + y2 * 10i32 + y3
+    let month = (m0 * 10i32 + m1).to_u8()
+    let day = (d0 * 10i32 + d1).to_u8()
+    let d = Date { year, month, day }
+    if d.is_valid() { .Some(d) } else { .None }
+}
+
+/// Full English month name for `month` (`1..=12`), or `""` when out of range.
+@budget(max_heap_allocs: 0)
+pub fn month_name(month: u8) -> str {
+    if month < 1u8 || month > 12u8 { return "" }
+    MONTH_NAMES[(month - 1u8).to_u64()]
+}
+
+/// Abbreviated 3-letter month name for `month` (`1..=12`), or `""` when out of range.
+@budget(max_heap_allocs: 0)
+pub fn month_short_name(month: u8) -> str {
+    if month < 1u8 || month > 12u8 { return "" }
+    MONTH_SHORT_NAMES[(month - 1u8).to_u64()]
+}
+
+/// Abbreviated 3-letter weekday name for `dow` (`0` = `"Sun"` .. `6` = `"Sat"`).
+@budget(max_heap_allocs: 0)
+pub fn weekday_short_name(dow: u8) -> str {
+    if dow > 6u8 { return "" }
+    WEEKDAY_SHORT_NAMES[dow.to_u64()]
+}
+
+/// Single-letter weekday header initial (`0` = `"S"` .. `6` = `"S"`).
+@budget(max_heap_allocs: 0)
+pub fn weekday_initial(dow: u8) -> str {
+    if dow > 6u8 { return "" }
+    WEEKDAY_INITIALS[dow.to_u64()]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn push_two_digits(mut out: str, n: u8) {
+    if n < 10u8 { out.push("0") }
+    std.text.push_u64(mut out, n.to_u64())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn push_four_digit_year(mut out: str, year: i32) {
+    let y = if year < 0i32 { 0i32 } else if year > 9999i32 { 9999i32 } else { year }
+    if y < 10i32 { out.push("000") }
+    else if y < 100i32 { out.push("00") }
+    else if y < 1000i32 { out.push("0") }
+    std.text.push_u64(mut out, y.to_u64())
+}
+
+/// Formats `d` as `"YYYY-MM-DD"` (10 bytes, fits Blood's 23-byte inline `str` with zero heap allocs).
+@budget(max_heap_allocs: 0)
+pub fn Date.format_iso(d: Date) -> str {
+    let out = ""
+    push_four_digit_year(mut out, d.year)
+    out.push("-")
+    push_two_digits(mut out, d.month)
+    out.push("-")
+    push_two_digits(mut out, d.day)
+    out
+}
+
+/// Formats `d` concisely for the Material 3 DatePicker header (e.g. `"Wed, Dec 30"`, `<= 12` bytes, zero allocs).
+@budget(max_heap_allocs: 0)
+pub fn Date.format_short(d: Date) -> str {
+    if !d.is_valid() { return "Invalid" }
+    let out = ""
+    out.push(weekday_short_name(d.day_of_week()))
+    out.push(", ")
+    out.push(month_short_name(d.month))
+    out.push(" ")
+    std.text.push_u64(mut out, d.day.to_u64())
+    out
+}
+
+/// Formats `d` as `"Dec 30"` for compact range headlines (`<= 6` bytes, zero allocs).
+@budget(max_heap_allocs: 0)
+pub fn Date.format_compact(d: Date) -> str {
+    if !d.is_valid() { return "—" }
+    let out = ""
+    out.push(month_short_name(d.month))
+    out.push(" ")
+    std.text.push_u64(mut out, d.day.to_u64())
+    out
+}
+
+/// Formats `(year, month)` as `"December 2026"` (`<= 14` bytes inline `str`, zero allocs).
+@budget(max_heap_allocs: 0)
+pub fn format_month_year(year: i32, month: u8) -> str {
+    let out = ""
+    out.push(month_name(month))
+    out.push(" ")
+    std.text.push_i64(mut out, year.to_i64())
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn format_year(year: i32) -> str {
+    let out = ""
+    std.text.push_i64(mut out, year.to_i64())
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn format_range_headline(start: Option<Date>, end: Option<Date>) -> str {
+    let out = ""
+    match start {
+        .Some(s) => out.push(s.format_compact())
+        .None => out.push("Start")
+    }
+    out.push(" – ")
+    match end {
+        .Some(e) => out.push(e.format_compact())
+        .None => out.push("End")
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 3. State, Modes, Events, Tokens & Responsive Geometry
+// ---------------------------------------------------------------------------
+
+/// Active interaction mode for Material 3 DatePicker (`Calendar` grid vs `Input` text entry).
+@derive(Copy, Eq, Hash, Show)
+pub enum DatePickerMode {
+    Calendar
+    Input
+}
+
+/// Presentation container for Material 3 DatePicker (`Docked` inline card vs `Modal` dialog overlay).
+@derive(Copy, Eq, Hash, Show)
+pub enum DatePickerPresentation {
+    Docked
+    Modal
+}
+
+/// Hoisted, `Copy` state for Material 3 DatePicker (`<= 64` B).
+@derive(Copy, Eq, Hash, Show)
+pub struct DatePickerState {
+    pub displayed_year: i32 = 2026i32
+    pub displayed_month: u8 = 1u8
+    pub selected: Option<Date> = .None
+    pub range_end: Option<Date> = .None
+    pub today: Date = Date { year: 2026i32, month: 1u8, day: 1u8 }
+    pub mode: DatePickerMode = .Calendar
+    pub selecting_year: bool = false
+    pub range_mode: bool = false
+}
+
+/// Discrete interaction events emitted by `date_picker` and `modal_date_picker` (`<= 32` B).
+@derive(Copy, Eq, Hash, Show)
+pub enum DatePickerEvent {
+    SelectDate(Date)
+    PrevMonth
+    NextMonth
+    ToggleYearGrid
+    SelectYear(i32)
+    SetMode(DatePickerMode)
+    Confirm
+    Dismiss
+}
+
+/// Constructs a `DatePickerState` displaying `selected`'s month (or `today`'s month when `.None`).
+@budget(max_heap_allocs: 0)
+pub fn DatePickerState.new(
+    today: Date,
+    selected: Option<Date> = .None,
+    range_mode: bool = false,
+) -> DatePickerState {
+    let anchor = selected ?? today
+    let y = std.num.clamp<i32>(anchor.year, MIN_YEAR, MAX_YEAR)
+    let m: u8 = if anchor.month >= 1u8 && anchor.month <= 12u8 { anchor.month } else { 1u8 }
+    DatePickerState {
+        displayed_year: y
+        displayed_month: m
+        selected
+        range_end: .None
+        today
+        mode: .Calendar
+        selecting_year: false
+        range_mode
+    }
+}
+
+/// Enables or disables range selection mode; disabling clears any active `range_end`.
+@budget(max_heap_allocs: 0)
+pub fn DatePickerState.set_range_mode(mut s: DatePickerState, enabled: bool) {
+    s.range_mode = enabled
+    if !enabled {
+        s.range_end = .None
+    }
+}
+
+/// Applies one `DatePickerEvent` to `s` with zero heap allocations.
+///
+/// Respects `[min_year, max_year]` bounds when stepping months or choosing a year.
+/// In `range_mode`, the first tap sets `selected` (range start), a second tap on or after
+/// `selected` sets `range_end`, a tap before `selected` moves `selected`, and a third tap
+/// starts a fresh range.
+@budget(max_heap_allocs: 0)
+pub fn DatePickerState.apply(
+    mut s: DatePickerState,
+    ev: DatePickerEvent,
+    min_year: i32 = MIN_YEAR,
+    max_year: i32 = MAX_YEAR,
+) {
+    let lo_y = std.num.min<i32>(min_year, max_year)
+    let hi_y = std.num.max<i32>(min_year, max_year)
+    match ev {
+        .SelectDate(d) => {
+            if !d.is_valid() { return }
+            if !s.range_mode {
+                s.selected = .Some(d)
+                s.range_end = .None
+                s.displayed_year = std.num.clamp<i32>(d.year, lo_y, hi_y)
+                s.displayed_month = d.month
+            } else {
+                match s.selected {
+                    .None => {
+                        s.selected = .Some(d)
+                        s.range_end = .None
+                    }
+                    .Some(start) => {
+                        if s.range_end is .Some(_) {
+                            s.selected = .Some(d)
+                            s.range_end = .None
+                        } else if Date.compare(d, start) is .Less {
+                            s.selected = .Some(d)
+                            s.range_end = .None
+                        } else {
+                            s.range_end = .Some(d)
+                        }
+                    }
+                }
+            }
+        }
+        .PrevMonth => {
+            let (ny, nm) = step_month(s.displayed_year, s.displayed_month, -1i32)
+            if ny >= lo_y && ny <= hi_y {
+                s.displayed_year = ny
+                s.displayed_month = nm
+            }
+        }
+        .NextMonth => {
+            let (ny, nm) = step_month(s.displayed_year, s.displayed_month, 1i32)
+            if ny >= lo_y && ny <= hi_y {
+                s.displayed_year = ny
+                s.displayed_month = nm
+            }
+        }
+        .ToggleYearGrid => {
+            s.selecting_year = !s.selecting_year
+        }
+        .SelectYear(y) => {
+            s.displayed_year = std.num.clamp<i32>(y, lo_y, hi_y)
+            s.selecting_year = false
+        }
+        .SetMode(m) => {
+            s.mode = m
+            s.selecting_year = false
+        }
+        .Confirm | .Dismiss => {}
+    }
+}
+
+/// Parses `text` as an ISO-8601 `YYYY-MM-DD` date; if valid (and within `[min_year, max_year]`),
+/// updates `s.selected`, `s.displayed_year`, and `s.displayed_month` and returns `true`.
+@budget(max_heap_allocs: 0)
+pub fn DatePickerState.apply_input_text(
+    mut s: DatePickerState,
+    text: str,
+    min_year: i32 = MIN_YEAR,
+    max_year: i32 = MAX_YEAR,
+) -> bool {
+    let lo_y = std.num.min<i32>(min_year, max_year)
+    let hi_y = std.num.max<i32>(min_year, max_year)
+    match parse_iso_date(text) {
+        .Some(d) => {
+            if d.year < lo_y || d.year > hi_y { return false }
+            s.selected = .Some(d)
+            s.range_end = .None
+            s.displayed_year = d.year
+            s.displayed_month = d.month
+            true
+        }
+        .None => false
+    }
+}
+
+/// True when `state` and `input_text` hold a confirmable date within `[min_year, max_year]`.
+///
+/// - In `Input` mode, requires `parse_iso_date(input_text)` to return `.Some(d)` within
+///   `[min_year, max_year]` (rejecting empty strings and invalid dates like `2025-02-29`).
+/// - In `Calendar` mode, requires `state.selected` to be `.Some(d)` (valid and within
+///   `[min_year, max_year]`; when `range_mode` also has `range_end`, validates `range_end >= d`).
+@budget(max_heap_allocs: 0)
+pub fn can_confirm_date(
+    state: DatePickerState,
+    input_text: str,
+    min_year: i32 = MIN_YEAR,
+    max_year: i32 = MAX_YEAR,
+) -> bool {
+    let lo_y = std.num.min<i32>(min_year, max_year)
+    let hi_y = std.num.max<i32>(min_year, max_year)
+    match state.mode {
+        .Input => {
+            match parse_iso_date(input_text) {
+                .Some(d) => d.year >= lo_y && d.year <= hi_y
+                .None => false
+            }
+        }
+        .Calendar => {
+            match state.selected {
+                .Some(d) => {
+                    if !d.is_valid() || d.year < lo_y || d.year > hi_y { return false }
+                    if state.range_mode {
+                        match state.range_end {
+                            .Some(e) => e.is_valid() && e.year >= lo_y && e.year <= hi_y && !(Date.compare(e, d) is .Less)
+                            .None => true
+                        }
+                    } else {
+                        true
+                    }
+                }
+                .None => false
+            }
+        }
+    }
+}
+
+/// Compact `Copy` presentation and behavior options for Material 3 DatePicker (`<= 64` B).
+@derive(Copy, Eq)
+pub struct DatePickerStyle {
+    /// Inline `Docked` container vs `Modal` dialog overlay with `Scrim @ 0.32`.
+    pub presentation: DatePickerPresentation = .Docked
+    /// Two-layer Key + Ambient shadow elevation (`Level3` default per `DatePickerModalTokens`).
+    pub elevation: material.surface.Elevation = .Level3
+    /// Minimum selectable year (`1900` default).
+    pub min_year: i32 = MIN_YEAR
+    /// Maximum selectable year (`2100` default).
+    pub max_year: i32 = MAX_YEAR
+    /// Shows the header Calendar <-> Input mode toggle icon button (`true` default).
+    pub show_mode_toggle: bool = true
+    /// In `Modal` presentation, pressing `Escape` emits `DatePickerEvent.Dismiss` (`true` default).
+    pub dismiss_on_escape: bool = true
+    /// In `Modal` presentation, clicking the backdrop scrim emits `DatePickerEvent.Dismiss` (`true` default).
+    pub dismiss_on_scrim: bool = true
+}
+
+/// Full configuration for `date_picker` and `modal_date_picker`.
+@derive(Eq)
+pub struct DatePickerSpec {
+    /// Header supporting label for single-date mode (`"Select date"` default).
+    pub title: str = "Select date"
+    /// Header supporting label for range-selection mode (`"Select dates"` default).
+    pub range_title: str = "Select dates"
+    /// Native input placeholder for `Input` mode (`"YYYY-MM-DD"` default).
+    pub input_placeholder: str = "YYYY-MM-DD"
+    /// Modal confirm action button label (`"OK"` default).
+    pub confirm_label: str = "OK"
+    /// Modal cancel action button label (`"Cancel"` default).
+    pub dismiss_label: str = "Cancel"
+    /// Accessibility pane title announced for `Modal` dialogs (`"Date picker"` default).
+    pub pane_title: str = DEFAULT_PANE_TITLE
+    /// Presentation, elevation, year range, and modal dismissal options.
+    pub style: DatePickerStyle = DatePickerStyle {}
+}
+
+/// Resolved Compose `material3:1.4.0` `DatePickerModalTokens` colors, shape, and shadows.
+@derive(Eq)
+pub struct ResolvedDatePicker {
+    pub scrim: ui.Color
+    pub container: ui.Color
+    pub header_supporting: ui.Color
+    pub header_headline: ui.Color
+    pub weekday_text: ui.Color
+    pub subhead_text: ui.Color
+    pub day_text: ui.Color
+    pub day_selected_container: ui.Color
+    pub day_selected_text: ui.Color
+    pub day_today_outline: ui.Color
+    pub day_today_text: ui.Color
+    pub range_container: ui.Color
+    pub range_text: ui.Color
+    pub year_selected_container: ui.Color
+    pub year_selected_text: ui.Color
+    pub year_unselected_text: ui.Color
+    pub divider: ui.Color
+    pub outline: ui.Color
+    pub error: ui.Color
+    pub shape: material.shape.Shape
+    pub elevation: material.surface.Elevation
+    pub shadows: material.surface.ShadowPair
+}
+
+/// Resolves all verbatim Compose `1.4.0` `DatePickerModalTokens` against `scheme` and `shapes`
+/// with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_tokens(
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+    elevation: material.surface.Elevation = .Level3,
+) -> ResolvedDatePicker {
+    ResolvedDatePicker {
+        scrim: scheme.scrim.with_alpha(SCRIM_ALPHA)
+        container: scheme.surface_container_high
+        header_supporting: scheme.on_surface_variant
+        header_headline: scheme.on_surface_variant
+        weekday_text: scheme.on_surface
+        subhead_text: scheme.on_surface_variant
+        day_text: scheme.on_surface
+        day_selected_container: scheme.primary
+        day_selected_text: scheme.on_primary
+        day_today_outline: scheme.primary
+        day_today_text: scheme.primary
+        range_container: scheme.secondary_container
+        range_text: scheme.on_secondary_container
+        year_selected_container: scheme.primary
+        year_selected_text: scheme.on_primary
+        year_unselected_text: scheme.on_surface_variant
+        divider: scheme.outline_variant
+        outline: scheme.outline
+        error: scheme.error
+        shape: shapes.get(.ExtraLarge)
+        elevation
+        shadows: material.surface.Shadow.pair_for_level(elevation, scheme.is_dark())
+    }
+}
+
+/// Computes the responsive DatePicker container width for viewport width `vp_w`:
+/// `min(360.0, vp_w - 24.0)` so `320` px screens clamp cleanly to `296.0` pt with zero overflow.
+@budget(max_heap_allocs: 0)
+pub fn resolve_container_width(vp_w: f32) -> f32 {
+    let vw = ui.nonneg_f32(vp_w)
+    let margin2 = 2.0 * VIEWPORT_MARGIN
+    if !(vw > 0.0) {
+        CONTAINER_WIDTH
+    } else if vw > margin2 {
+        std.num.min<f32>(CONTAINER_WIDTH, vw - margin2)
+    } else {
+        vw
+    }
+}
+
+/// Computes the circular day cell diameter and horizontal grid padding for an estimated
+/// container width `est_w` (`40.0` pt cells + `12.0` pt padding at `>= 312` pt; smoothly
+/// compact on `320` px viewports so 7 columns + focus rings never overflow).
+@budget(max_heap_allocs: 0)
+priv fn resolve_grid_metrics(est_w: f32) -> (f32, f32) {
+    if est_w >= 312.0 {
+        (HORIZONTAL_PAD, DAY_CELL_SIZE)
+    } else {
+        let h_pad: f32 = if est_w < 276.0 { 6.0 } else { 8.0 }
+        let col_w = (est_w - 2.0 * h_pad) / 7.0
+        let cell = std.num.clamp<f32>(std.f32.floor(col_w) - 2.0, 28.0, DAY_CELL_SIZE)
+        (h_pad, cell)
+    }
+}
+
+/// Returns the deterministic `ui.Id` of the `View.text_field` inside `Input` mode for a
+/// DatePicker rooted at `picker_id`.
+@budget(max_heap_allocs: 0)
+pub fn date_input_id(picker_id: ui.Id, modal: bool) -> ui.Id {
+    let face = if modal {
+        picker_id.child("center").child("surface").child("face")
+    } else {
+        picker_id.child("face")
+    }
+    face.child("body_wrap").child("input_pane").child("field_frame").child("date_input")
+}
+
+// ---------------------------------------------------------------------------
+// 4. Custom Vector Symbols (`v.canvas_static`, zero `v.tris`, zero allocs)
+// ---------------------------------------------------------------------------
+
+/// Draws a crisp 24×24 Material Edit (pencil) or Calendar vector icon via `ui.canvas.Ctx` strokes.
+priv fn draw_mode_toggle_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    to_input: bool,
+    fg: ui.Color,
+) {
+    let size = material.icon.SIZE_DEFAULT
+    let sw = material.icon.resolve_stroke_w(size, 0.0)
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let st = ui.canvas.StrokeStyle { width: sw, ink: fg, caps: ui.CAP_ROUND }
+        if to_input {
+            // Material Edit pencil on 24×24 grid
+            c.line(ui.canvas.Pt.new(4.0, 20.0), ui.canvas.Pt.new(8.2, 19.0), st)
+            c.line(ui.canvas.Pt.new(4.0, 20.0), ui.canvas.Pt.new(5.0, 15.8), st)
+            c.line(ui.canvas.Pt.new(5.0, 15.8), ui.canvas.Pt.new(16.2, 4.6), st)
+            c.line(ui.canvas.Pt.new(8.2, 19.0), ui.canvas.Pt.new(19.4, 7.8), st)
+            c.line(ui.canvas.Pt.new(16.2, 4.6), ui.canvas.Pt.new(19.4, 7.8), st)
+            c.line(ui.canvas.Pt.new(14.0, 6.8), ui.canvas.Pt.new(17.2, 10.0), st)
+        } else {
+            // Material Calendar icon on 24×24 grid
+            c.line(ui.canvas.Pt.new(4.0, 6.0), ui.canvas.Pt.new(20.0, 6.0), st)
+            c.line(ui.canvas.Pt.new(20.0, 6.0), ui.canvas.Pt.new(20.0, 20.0), st)
+            c.line(ui.canvas.Pt.new(20.0, 20.0), ui.canvas.Pt.new(4.0, 20.0), st)
+            c.line(ui.canvas.Pt.new(4.0, 20.0), ui.canvas.Pt.new(4.0, 6.0), st)
+            c.line(ui.canvas.Pt.new(4.0, 10.5), ui.canvas.Pt.new(20.0, 10.5), st)
+            c.line(ui.canvas.Pt.new(8.0, 3.5), ui.canvas.Pt.new(8.0, 6.5), st)
+            c.line(ui.canvas.Pt.new(16.0, 3.5), ui.canvas.Pt.new(16.0, 6.5), st)
+        }
+    }
+    v.decorative()
+}
+
+@derive(Copy, Eq)
+priv enum PickerIcon {
+    Edit
+    Calendar
+    PrevChevron
+    NextChevron
+}
+
+priv fn draw_picker_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    kind: PickerIcon,
+    fg: ui.Color,
+) {
+    let rtl = v.rtl()
+    let size = material.icon.SIZE_DEFAULT
+    match kind {
+        .Edit => draw_mode_toggle_icon(mut v, key, true, fg)
+        .Calendar => draw_mode_toggle_icon(mut v, key, false, fg)
+        .PrevChevron => {
+            v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+                material.icon.paint_into(mut c, .ChevronRight, size, fg, 0.0, !rtl)
+            }
+            v.decorative()
+        }
+        .NextChevron => {
+            v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+                material.icon.paint_into(mut c, .ChevronRight, size, fg, 0.0, rtl)
+            }
+            v.decorative()
+        }
+    }
+}
+
+priv fn draw_icon_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    kind: PickerIcon,
+    fg: ui.Color,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let clear_fg = fg.with_alpha(0.0)
+    let pill_st = v.style(ui.Style {
+        bg: .Some(clear_fg)
+        hover_bg: .Some(material.surface.state_layer(clear_fg, fg, material.surface.HOVER_ALPHA))
+        pressed_bg: .Some(material.surface.state_layer(clear_fg, fg, material.surface.PRESSED_ALPHA))
+        color: .Some(fg)
+        radius: ICON_BUTTON_RADIUS
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+            h: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: ICON_BUTTON_VIS_SIZE }
+            h: .Fixed { pt: ICON_BUTTON_VIS_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_picker_icon(mut v, "icon", kind, fg)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Internal DatePicker Sections
+// ---------------------------------------------------------------------------
+
+priv fn draw_header<Msg>(
+    mut v: ui.View<Msg>,
+    state: DatePickerState,
+    spec: DatePickerSpec,
+    tok: ResolvedDatePicker,
+    ty: material.typography.Typography,
+    compact_width: bool,
+    on_event: fn(DatePickerEvent) -> Msg,
+) {
+    let start_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let pad_start: f32 = if compact_width { 16.0 } else { 24.0 }
+    let min_h = if state.range_mode { RANGE_HEADER_HEIGHT } else { HEADER_HEIGHT }
+
+    let supp_st = v.style(ty.get(.LabelLarge).apply_aligned(
+        ui.Style {
+            color: .Some(tok.header_supporting)
+            transition: .Inherit
+        },
+        start_align,
+    ))
+    let headline_role: material.typography.TypeRole = if state.range_mode || compact_width {
+        .TitleLarge
+    } else {
+        .HeadlineLarge
+    }
+    let head_st = v.style(ty.get(headline_role).apply_aligned(
+        ui.Style {
+            color: .Some(tok.header_headline)
+            transition: .Inherit
+        },
+        start_align,
+    ))
+
+    let supporting = if state.range_mode { spec.range_title } else { spec.title }
+    let headline = if state.range_mode {
+        format_range_headline(state.selected, state.range_end)
+    } else {
+        match state.selected {
+            .Some(d) => d.format_short()
+            .None => "Selected date"
+        }
+    }
+
+    let hg: ui.Group = v.open_col("header", ui.Box {
+        w: .Fill
+        h: .Hug
+        min_h
+        pad: ui.Insets { left: pad_start, top: 16.0, right: 12.0, bottom: 12.0, specified: true }
+        justify: .SpaceBetween
+    })
+    defer v.end(move hg)
+
+    v.text_box("supporting", supporting, .Fill, .Hug, supp_st)
+
+    let rg: ui.Group = v.open_row("headline_row", ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: 8.0
+        align: .Center
+        justify: .SpaceBetween
+    })
+    defer v.end(move rg)
+
+    v.text_box("headline", headline, .Fill, .Hug, head_st)
+    v.describe_heading()
+
+    if spec.style.show_mode_toggle {
+        let next_mode: DatePickerMode = match state.mode {
+            .Calendar => .Input
+            .Input => .Calendar
+        }
+        let icon_kind: PickerIcon = if state.mode is .Calendar { .Edit } else { .Calendar }
+        let toggle_lbl = if state.mode is .Calendar { "Switch to text input mode" } else { "Switch to calendar mode" }
+        draw_icon_button(mut v, "mode_toggle", toggle_lbl, icon_kind, tok.header_supporting, on_event(.SetMode(next_mode)))
+    }
+}
+
+priv fn draw_month_switcher<Msg>(
+    mut v: ui.View<Msg>,
+    state: DatePickerState,
+    tok: ResolvedDatePicker,
+    ty: material.typography.Typography,
+    h_pad: f32,
+    on_event: fn(DatePickerEvent) -> Msg,
+) {
+    let mg: ui.Group = v.open_row("month_bar", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: MONTH_YEAR_HEIGHT }
+        pad: ui.Insets { left: h_pad, top: 0.0, right: h_pad, bottom: 0.0, specified: true }
+        align: .Center
+        justify: .SpaceBetween
+    })
+    defer v.end(move mg)
+
+    // Month-Year dropdown pill (>= 48 pt target height)
+    let yr_id = v.scope_id().child("year_toggle")
+    let clear_fg = tok.subhead_text.with_alpha(0.0)
+    let yr_pill_st = v.style(ui.Style {
+        bg: .Some(clear_fg)
+        hover_bg: .Some(material.surface.state_layer(clear_fg, tok.subhead_text, material.surface.HOVER_ALPHA))
+        pressed_bg: .Some(material.surface.state_layer(clear_fg, tok.subhead_text, material.surface.PRESSED_ALPHA))
+        color: .Some(tok.subhead_text)
+        radius: 20.0
+        corners: .Rounded
+        pad: ui.Insets.xy(12.0, 0.0)
+        inherit_hover: true
+        focus_for: yr_id
+        transition: .Inherit
+    })
+    let yr_font = ty.get(.LabelLarge).font()
+    let yr_lbl_st = v.style(ty.get(.LabelLarge).apply(ui.Style {
+        color: .Some(tok.subhead_text)
+        transition: .Inherit
+    }))
+    let month_year_text = format_month_year(state.displayed_year, state.displayed_month)
+    let yr_text_w = std.f32.ceil(v.measure_text(month_year_text, yr_font) * 1.18 + 6.0)
+    {
+        let yg: ui.Group = v.open_row("year_toggle", ui.Box {
+            w: .Hug
+            h: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+            align: .Center
+        })
+        defer v.end(move yg)
+        let pg: ui.Group = v.open_row("pill", ui.Box {
+            w: .Hug
+            h: .Fixed { pt: ICON_BUTTON_VIS_SIZE }
+            gap: 4.0
+            align: .Center
+            style: yr_pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        v.text_box("label", month_year_text, .Fixed { pt: yr_text_w }, .Hug, yr_lbl_st)
+        v.decorative()
+        let size: f32 = 18.0
+        let sw = material.icon.resolve_stroke_w(size, 0.0)
+        let expanded = state.selecting_year
+        let ink = tok.subhead_text
+        v.canvas_static("chevron", ui.Size { w: size, h: size }) { mut c =>
+            let st = ui.canvas.StrokeStyle { width: sw, ink, caps: ui.CAP_ROUND }
+            let s = size / 24.0
+            if expanded {
+                c.line(ui.canvas.Pt.new(6.0 * s, 15.0 * s), ui.canvas.Pt.new(12.0 * s, 9.0 * s), st)
+                c.line(ui.canvas.Pt.new(12.0 * s, 9.0 * s), ui.canvas.Pt.new(18.0 * s, 15.0 * s), st)
+            } else {
+                c.line(ui.canvas.Pt.new(6.0 * s, 9.0 * s), ui.canvas.Pt.new(12.0 * s, 15.0 * s), st)
+                c.line(ui.canvas.Pt.new(12.0 * s, 15.0 * s), ui.canvas.Pt.new(18.0 * s, 9.0 * s), st)
+            }
+        }
+        v.decorative()
+    }
+    v.on_click(on_event(.ToggleYearGrid))
+    v.describe_label("Switch year")
+
+    if !state.selecting_year {
+        let ng: ui.Group = v.open_row("nav", ui.Box {
+            w: .Hug
+            h: .Fixed { pt: ICON_BUTTON_HIT_SIZE }
+            align: .Center
+        })
+        defer v.end(move ng)
+        draw_icon_button(mut v, "prev_month", "Previous month", .PrevChevron, tok.subhead_text, on_event(.PrevMonth))
+        draw_icon_button(mut v, "next_month", "Next month", .NextChevron, tok.subhead_text, on_event(.NextMonth))
+    }
+}
+
+priv fn draw_calendar_grid<Msg>(
+    mut v: ui.View<Msg>,
+    state: DatePickerState,
+    tok: ResolvedDatePicker,
+    ty: material.typography.Typography,
+    h_pad: f32,
+    cell_vis: f32,
+    on_event: fn(DatePickerEvent) -> Msg,
+) {
+    let year = state.displayed_year
+    let month: u8 = if state.displayed_month >= 1u8 && state.displayed_month <= 12u8 {
+        state.displayed_month
+    } else {
+        1u8
+    }
+    let first_dow = Date.new(year, month, 1u8).day_of_week().to_u64()
+    let dim = days_in_month(year, month).to_u64()
+    let cell_rad = cell_vis * 0.5
+
+    let wd_st = v.style(ty.get(.BodyLarge).apply_aligned(
+        ui.Style {
+            color: .Some(tok.weekday_text)
+            transition: .Inherit
+        },
+        .Center,
+    ))
+    let range_band_st = v.style(ui.Style {
+        bg: .Some(tok.range_container)
+        corners: .Sharp
+        transition: .Inherit
+    })
+    let transparent_st = v.style(ui.Style {
+        bg: .Some(tok.range_container.with_alpha(0.0))
+        corners: .Sharp
+        transition: .Inherit
+    })
+
+    let cg: ui.Group = v.open_col("calendar", ui.Box {
+        w: .Fill
+        h: .Hug
+        pad: ui.Insets { left: h_pad, top: 0.0, right: h_pad, bottom: 8.0, specified: true }
+    })
+    defer v.end(move cg)
+
+    // Weekday header row (S M T W T F S — auto-mirrors in RTL via pkg/ui Row!)
+    {
+        let wg: ui.Group = v.open_row("weekdays", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: WEEKDAY_ROW_HEIGHT }
+            align: .Center
+        })
+        defer v.end(move wg)
+        for col in 0u64..7u64 {
+            v.row_ix(col, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text_box("wd", WEEKDAY_INITIALS[col], .Fill, .Hug, wd_st)
+                v.decorative()
+            }
+            v.decorative()
+        }
+    }
+
+    let has_range = state.range_mode && state.selected is .Some(_) && state.range_end is .Some(_)
+    let r_start = state.selected ?? Date {}
+    let r_end = state.range_end ?? Date {}
+    let range_non_trivial = has_range && !(Date.compare(r_start, r_end) is .Equal)
+
+    // 6-row × 7-column day grid
+    for row in 0u64..CALENDAR_ROWS {
+        let rg: ui.Group = v.open_row_at("week", row, ui.Box {
+            w: .Fill
+            h: .Fixed { pt: DAY_ROW_HEIGHT }
+            align: .Center
+        })
+        defer v.end(move rg)
+
+        for col in 0u64..7u64 {
+            let slot = row * 7u64 + col
+            if slot < first_dow || slot >= first_dow + dim {
+                // Empty leading/trailing day slot
+                v.row_ix(col, ui.Box { w: .Fill, h: .Fixed { pt: DAY_ROW_HEIGHT } }) { mut _v => }
+                v.decorative()
+            } else {
+                let day_num = (slot - first_dow + 1u64).to_u8()
+                let cell_date = Date.new(year, month, day_num)
+                let is_today = cell_date == state.today
+                let is_start = match state.selected {
+                    .Some(s) => cell_date == s
+                    .None => false
+                }
+                let is_end = match state.range_end {
+                    .Some(e) => state.range_mode && cell_date == e
+                    .None => false
+                }
+                let is_selected = is_start || is_end
+                let is_strictly_in_range = range_non_trivial
+                    && !is_selected
+                    && cell_date.in_range(r_start, r_end)
+
+                let (fill_bg, fg, border_col, border_w): (ui.Color, ui.Color, Option<ui.Color>, f32) =
+                    if is_selected {
+                        (tok.day_selected_container, tok.day_selected_text, .None, 0.0)
+                    } else if is_strictly_in_range {
+                        (tok.range_container, tok.range_text, .None, 0.0)
+                    } else if is_today {
+                        (tok.container.with_alpha(0.0), tok.day_today_text, .Some(tok.day_today_outline), TODAY_OUTLINE_WIDTH)
+                    } else {
+                        (tok.container.with_alpha(0.0), tok.day_text, .None, 0.0)
+                    }
+
+                let cell_id = v.scope_id().index(col)
+                let hover_bg = material.surface.state_layer(fill_bg, fg, material.surface.HOVER_ALPHA)
+                let pressed_bg = material.surface.state_layer(fill_bg, fg, material.surface.PRESSED_ALPHA)
+                let pill_st = v.style(ui.Style {
+                    bg: .Some(fill_bg)
+                    hover_bg: .Some(hover_bg)
+                    pressed_bg: .Some(pressed_bg)
+                    color: .Some(fg)
+                    border: border_col
+                    border_w
+                    radius: cell_rad
+                    corners: .Rounded
+                    pad: ui.Insets.zero()
+                    inherit_hover: true
+                    focus_for: cell_id
+                    transition: .Inherit
+                })
+                let num_st = v.style(ty.get(.BodyLarge).apply_aligned(
+                    ui.Style {
+                        color: .Some(fg)
+                        transition: .Inherit
+                    },
+                    .Center,
+                ))
+
+                {
+                    let sg: ui.Group = v.open_stack_ix(col, ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: DAY_ROW_HEIGHT }
+                    })
+                    defer v.end(move sg)
+
+                    // Range connector band behind start/middle/end cells (mirrors automatically in RTL!)
+                    if range_non_trivial && (is_strictly_in_range || is_start || is_end) {
+                        v.row("band", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                            v.decorative()
+                            let start_st = if is_strictly_in_range || is_end { range_band_st } else { transparent_st }
+                            let end_st = if is_strictly_in_range || is_start { range_band_st } else { transparent_st }
+                            v.rect("lead", ui.Box { w: .Fill, h: .Fixed { pt: cell_vis }, style: start_st })
+                            v.decorative()
+                            v.rect("trail", ui.Box { w: .Fill, h: .Fixed { pt: cell_vis }, style: end_st })
+                            v.decorative()
+                        }
+                    }
+
+                    v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.row("pill", ui.Box {
+                            w: .Fixed { pt: cell_vis }
+                            h: .Fixed { pt: cell_vis }
+                            align: .Center
+                            justify: .Center
+                            style: pill_st
+                        }) { mut v =>
+                            v.decorative()
+                            v.text_box("num", DAY_LABELS[(day_num - 1u8).to_u64()], .Fill, .Hug, num_st)
+                            v.decorative()
+                        }
+                    }
+                }
+                v.on_click(on_event(.SelectDate(cell_date)))
+                v.describe_label(cell_date.format_iso())
+                let flags: u8 = if is_selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+                v.describe(flags, "")
+            }
+        }
+    }
+}
+
+priv fn draw_year_grid<Msg>(
+    mut v: ui.View<Msg>,
+    state: DatePickerState,
+    spec: DatePickerSpec,
+    tok: ResolvedDatePicker,
+    ty: material.typography.Typography,
+    h_pad: f32,
+    on_event: fn(DatePickerEvent) -> Msg,
+) {
+    let lo_y = std.num.min<i32>(spec.style.min_year, spec.style.max_year)
+    let hi_y = std.num.max<i32>(spec.style.min_year, spec.style.max_year)
+    let total_span = hi_y - lo_y + 1i32
+    let count = if total_span < YEAR_WINDOW_COUNT { total_span } else { YEAR_WINDOW_COUNT }
+    let raw_start = state.displayed_year - YEAR_WINDOW_LEAD
+    let max_start = hi_y - count + 1i32
+    let start_year = std.num.clamp<i32>(raw_start, lo_y, max_start)
+    let row_count = ((count + 2i32) / 3i32).to_u64()
+
+    let sg: ui.Group = v.open_scroll("year_grid", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: YEAR_GRID_HEIGHT }
+        pad: ui.Insets { left: h_pad, top: 8.0, right: h_pad, bottom: 8.0, specified: true }
+        gap: 12.0
+    })
+    defer v.end(move sg)
+
+    for r in 0u64..row_count {
+        let rg: ui.Group = v.open_row_at("yrow", r, ui.Box {
+            w: .Fill
+            h: .Fixed { pt: YEAR_PILL_HEIGHT + 4.0 }
+            align: .Center
+            justify: .SpaceEvenly
+        })
+        defer v.end(move rg)
+
+        for col in 0u64..YEARS_PER_ROW {
+            let idx = (r * YEARS_PER_ROW + col).to_i32()
+            if idx < count {
+                let yr = start_year + idx
+                let is_selected = yr == state.displayed_year
+                let is_current = yr == state.today.year
+                let (bg, fg, border_col, border_w): (ui.Color, ui.Color, Option<ui.Color>, f32) =
+                    if is_selected {
+                        (tok.year_selected_container, tok.year_selected_text, .None, 0.0)
+                    } else if is_current {
+                        (tok.container.with_alpha(0.0), tok.day_today_text, .Some(tok.day_today_outline), TODAY_OUTLINE_WIDTH)
+                    } else {
+                        (tok.container.with_alpha(0.0), tok.year_unselected_text, .None, 0.0)
+                    }
+                let btn_id = v.scope_id().index(col)
+                let pill_st = v.style(ui.Style {
+                    bg: .Some(bg)
+                    hover_bg: .Some(material.surface.state_layer(bg, fg, material.surface.HOVER_ALPHA))
+                    pressed_bg: .Some(material.surface.state_layer(bg, fg, material.surface.PRESSED_ALPHA))
+                    color: .Some(fg)
+                    border: border_col
+                    border_w
+                    radius: YEAR_PILL_HEIGHT * 0.5
+                    corners: .Rounded
+                    pad: ui.Insets.zero()
+                    inherit_hover: true
+                    focus_for: btn_id
+                    transition: .Inherit
+                })
+                let lbl_st = v.style(ty.get(.BodyLarge).apply_aligned(
+                    ui.Style {
+                        color: .Some(fg)
+                        transition: .Inherit
+                    },
+                    .Center,
+                ))
+                let yr_str = format_year(yr)
+                {
+                    let cg: ui.Group = v.open_row_ix(col, ui.Box {
+                        w: .Fixed { pt: YEAR_PILL_WIDTH + 4.0 }
+                        h: .Fixed { pt: YEAR_PILL_HEIGHT + 4.0 }
+                        align: .Center
+                        justify: .Center
+                    })
+                    defer v.end(move cg)
+                    v.row("pill", ui.Box {
+                        w: .Fixed { pt: YEAR_PILL_WIDTH }
+                        h: .Fixed { pt: YEAR_PILL_HEIGHT }
+                        align: .Center
+                        justify: .Center
+                        style: pill_st
+                    }) { mut v =>
+                        v.decorative()
+                        v.text_box("label", yr_str, .Fill, .Hug, lbl_st)
+                        v.decorative()
+                    }
+                }
+                v.on_click(on_event(.SelectYear(yr)))
+                v.describe_label(yr_str)
+                let flags: u8 = if is_selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+                v.describe(flags, "")
+            }
+        }
+    }
+}
+
+priv fn draw_input_pane<Msg>(
+    mut v: ui.View<Msg>,
+    input_field: ui.TextField,
+    spec: DatePickerSpec,
+    tok: ResolvedDatePicker,
+    ty: material.typography.Typography,
+    compact_width: bool,
+    modal: bool,
+    on_event: fn(DatePickerEvent) -> Msg,
+    on_input: fn(move ui.FieldChange) -> Msg,
+) {
+    let start_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let h_pad: f32 = if compact_width { 16.0 } else { 24.0 }
+    let lo_y = std.num.min<i32>(spec.style.min_year, spec.style.max_year)
+    let hi_y = std.num.max<i32>(spec.style.min_year, spec.style.max_year)
+
+    let parsed = parse_iso_date(input_field.value)
+    let in_year_range = match parsed {
+        .Some(d) => d.year >= lo_y && d.year <= hi_y
+        .None => false
+    }
+    let is_empty = input_field.value.is_empty()
+    let is_error = !is_empty && !in_year_range
+
+    let border_col = if is_error { tok.error } else { tok.outline }
+    let border_w: f32 = if is_error { 2.0 } else { 1.0 }
+    let label_col = if is_error { tok.error } else { tok.header_supporting }
+    let ink = if is_empty { tok.header_supporting } else { tok.day_text }
+
+    let lbl_st = v.style(ty.get(.BodySmall).apply_aligned(
+        ui.Style {
+            color: .Some(label_col)
+            transition: .Inherit
+        },
+        start_align,
+    ))
+    let frame_st = v.style(ui.Style {
+        bg: .Some(tok.container)
+        border: .Some(border_col)
+        border_w
+        radius: INPUT_FIELD_RADIUS
+        corners: .Rounded
+        pad: ui.Insets.xy(12.0, 0.0)
+        transition: .Inherit
+    })
+    let font = ty.get(.BodyLarge).font_aligned(start_align)
+
+    let pg: ui.Group = v.open_col("input_pane", ui.Box {
+        w: .Fill
+        h: .Hug
+        pad: ui.Insets { left: h_pad, top: 16.0, right: h_pad, bottom: 16.0, specified: true }
+        gap: 6.0
+    })
+    defer v.end(move pg)
+
+    v.text_box("field_label", "Date", .Fill, .Hug, lbl_st)
+
+    {
+        let fg: ui.Group = v.open_row("field_frame", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: INPUT_FIELD_HEIGHT }
+            align: .Center
+            style: frame_st
+        })
+        defer v.end(move fg)
+
+        let inp_id = v.scope_id().child("date_input")
+        let inp_st = v.style(ui.Style {
+            bg: .Some(tok.container.with_alpha(0.0))
+            color: .Some(ink)
+            font
+            text_align: .Some(start_align)
+            radius: INPUT_FIELD_RADIUS
+            corners: .Rounded
+            pad: ui.Insets.xy(4.0, 0.0)
+            focus_for: inp_id
+            transition: .Inherit
+        })
+        v.text_field(
+            "date_input",
+            spec.input_placeholder,
+            input_field,
+            ui.FieldSpec {
+                w: .Fill
+                h: .Fixed { pt: 48.0 }
+                font: .Some(font)
+                style: inp_st
+            },
+        ) { move ch => on_input(move ch) }
+        if in_year_range {
+            v.on_key(.Enter, ui.Mods {}, on_event(.Confirm))
+        }
+        if modal && spec.style.dismiss_on_escape {
+            v.on_key(.Escape, ui.Mods {}, on_event(.Dismiss))
+        }
+    }
+
+    let support_msg = if is_error {
+        "Invalid date — use YYYY-MM-DD"
+    } else if is_empty {
+        "Format: YYYY-MM-DD"
+    } else {
+        "Valid ISO date"
+    }
+    v.text_box("supporting", support_msg, .Fill, .Hug, lbl_st)
+}
+
+priv fn draw_modal_actions<Msg>(
+    mut v: ui.View<Msg>,
+    spec: DatePickerSpec,
+    can_confirm: bool,
+    on_event: fn(DatePickerEvent) -> Msg,
+) needs { material.Theme } {
+    let has_dismiss = !spec.dismiss_label.is_empty()
+    let has_confirm = !spec.confirm_label.is_empty()
+    if !has_dismiss && !has_confirm { return }
+    let ag: ui.Group = v.open_row("actions", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: MODAL_ACTIONS_HEIGHT }
+        pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 4.0, specified: true }
+        gap: 8.0
+        align: .Center
+        justify: .End
+    })
+    defer v.end(move ag)
+
+    if has_dismiss {
+        material.button(
+            mut v, "dismiss", spec.dismiss_label,
+            material.ButtonStyle {
+                variant: .Text
+                size: .Small
+                min_touch_target: true
+            },
+            on_event(.Dismiss),
+        )
+    }
+    if has_confirm {
+        material.button(
+            mut v, "confirm", spec.confirm_label,
+            material.ButtonStyle {
+                variant: .Text
+                size: .Small
+                disabled: !can_confirm
+                min_touch_target: true
+            },
+            on_event(.Confirm),
+        )
+    }
+}
+
+priv fn draw_picker_inner<Msg>(
+    mut v: ui.View<Msg>,
+    state: DatePickerState,
+    input_field: ui.TextField,
+    spec: DatePickerSpec,
+    tok: ResolvedDatePicker,
+    ty: material.typography.Typography,
+    est_w: f32,
+    modal: bool,
+    scroll_clamped: bool,
+    fill_body: bool,
+    on_event: fn(DatePickerEvent) -> Msg,
+    on_input: fn(move ui.FieldChange) -> Msg,
+) needs { material.Theme } {
+    let (h_pad, cell_vis) = resolve_grid_metrics(est_w)
+    let compact_width = est_w < 312.0
+    let can_confirm = can_confirm_date(state, input_field.value, spec.style.min_year, spec.style.max_year)
+
+    let bg: ui.Group = if scroll_clamped {
+        v.open_scroll("body_wrap", ui.Box { w: .Fill, h: .Fill })
+    } else if fill_body {
+        v.open_col("body_wrap", ui.Box { w: .Fill, h: .Fill })
+    } else {
+        v.open_col("body_wrap", ui.Box { w: .Fill, h: .Hug })
+    }
+    {
+        defer v.end(move bg)
+        draw_header(mut v, state, spec, tok, ty, compact_width, on_event)
+        material.horizontal_divider(mut v, "header_divider", material.DividerStyle { color: .Some(tok.divider) })
+        match state.mode {
+            .Calendar => {
+                draw_month_switcher(mut v, state, tok, ty, h_pad, on_event)
+                if state.selecting_year {
+                    draw_year_grid(mut v, state, spec, tok, ty, h_pad, on_event)
+                } else {
+                    draw_calendar_grid(mut v, state, tok, ty, h_pad, cell_vis, on_event)
+                }
+            }
+            .Input => {
+                draw_input_pane(mut v, input_field, spec, tok, ty, compact_width, modal, on_event, on_input)
+            }
+        }
+    }
+
+    if modal {
+        draw_modal_actions(mut v, spec, can_confirm, on_event)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Public Entrypoints: `date_picker` & `modal_date_picker`
+// ---------------------------------------------------------------------------
+
+/// Emits a Material 3 Expressive DatePicker (`Docked` inline card or `Modal` dialog overlay
+/// per `spec.style.presentation`), supporting single-date and range selection, month stepping,
+/// year-grid selection, live `YYYY-MM-DD` `Input` mode, Dark & Light schemes, LTR & RTL,
+/// `320` px narrow clamping, and short-viewport scroll clamping (`680×250`).
+priv fn draw_date_picker_impl<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: DatePickerState,
+    input_field: ui.TextField,
+    spec: DatePickerSpec,
+    presentation: DatePickerPresentation,
+    on_event: fn(DatePickerEvent) -> Msg,
+    on_input: fn(move ui.FieldChange) -> Msg,
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let tok = resolve_tokens(scheme, shapes, spec.style.elevation)
+    let vp = v.vp()
+
+    match presentation {
+        .Docked => {
+            let modal_w = resolve_container_width(vp.w)
+            let est_w = if vp.w > 0.0 && vp.w <= CONTAINER_WIDTH {
+                std.num.min<f32>(modal_w, std.num.max<f32>(vp.w - 68.0, 236.0))
+            } else {
+                modal_w
+            }
+            let amb_st = v.style(tok.shape.apply(tok.shadows.ambient.apply(ui.Style {
+                bg: .None
+                pad: ui.Insets.zero()
+                clip_children: false
+                transition: .Inherit
+            })))
+            let face_st = v.style(tok.shape.apply(tok.shadows.key.apply(ui.Style {
+                bg: .Some(tok.container)
+                color: .Some(tok.day_text)
+                pad: ui.Insets.zero()
+                clip_children: true
+                transition: .Inherit
+            })))
+
+            let og: ui.Group = v.open_stack(key, ui.Box {
+                w: .Fill
+                h: .Hug
+                max_w: modal_w
+                style: amb_st
+            })
+            defer v.end(move og)
+
+            let fg: ui.Group = v.open_col("face", ui.Box {
+                w: .Fill
+                h: .Hug
+                style: face_st
+            })
+            defer v.end(move fg)
+
+            draw_picker_inner(
+                mut v, state, input_field, spec, tok, ty, est_w, false, false, false, on_event, on_input,
+            )
+        }
+        .Modal => {
+            let modal_w = resolve_container_width(vp.w)
+            let vh = ui.nonneg_f32(vp.h)
+            let avail_h = if vh > 2.0 * VIEWPORT_MARGIN { vh - 2.0 * VIEWPORT_MARGIN } else { vh }
+            let is_input = state.mode is .Input
+            let scroll_clamped = if is_input {
+                avail_h > 0.0 && avail_h < 360.0
+            } else {
+                avail_h > 0.0 && avail_h < CONTAINER_HEIGHT
+            }
+            let standard_calendar_modal = !scroll_clamped && !is_input && (avail_h <= 0.0 || avail_h >= CONTAINER_HEIGHT)
+            let face_h: ui.Sizing = if scroll_clamped {
+                .Fixed { pt: avail_h }
+            } else if standard_calendar_modal {
+                .Fixed { pt: CONTAINER_HEIGHT }
+            } else {
+                .Hug
+            }
+
+            let scrim_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(tok.scrim)
+                fade_enter: true
+                fade_exit: true
+                transition: .Inherit
+            })
+            let amb_st = v.style(tok.shape.apply(tok.shadows.ambient.apply(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .None
+                pad: ui.Insets.zero()
+                clip_children: false
+                fade_enter: true
+                fade_exit: true
+                transition: .Inherit
+            })))
+            let face_st = v.style(tok.shape.apply(tok.shadows.key.apply(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(tok.container)
+                color: .Some(tok.day_text)
+                pad: ui.Insets.zero()
+                clip_children: true
+                fade_enter: true
+                fade_exit: true
+                transition: .Inherit
+            })))
+
+            let sg: ui.Group = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+            defer v.end(move sg)
+
+            let backdrop_st = v.style(ui.Style {
+                bg: .Some(tok.scrim.with_alpha(0.0))
+                pad: ui.Insets.zero()
+                transition: .Inherit
+            })
+            v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+            if spec.style.dismiss_on_scrim {
+                v.on_click(on_event(.Dismiss))
+            }
+            v.decorative()
+
+            let cg: ui.Group = v.open_col("center", ui.Box {
+                w: .Fill
+                h: .Fill
+                pad: ui.Insets.all(VIEWPORT_MARGIN)
+                align: .Center
+                justify: .Center
+            })
+            defer v.end(move cg)
+
+            let ag: ui.Group = v.open_stack("surface", ui.Box {
+                w: .Fixed { pt: modal_w }
+                h: face_h
+                style: amb_st
+            })
+            defer v.end(move ag)
+
+            let fg: ui.Group = v.open_col("face", ui.Box {
+                w: .Fixed { pt: modal_w }
+                h: face_h
+                style: face_st
+            })
+            defer v.end(move fg)
+
+            v.describe_dialog()
+            let pane = if !spec.pane_title.is_empty() { spec.pane_title } else { DEFAULT_PANE_TITLE }
+            v.describe_pane_title(pane)
+            if spec.style.dismiss_on_escape {
+                v.key(.Escape, ui.Mods {}, on_event(.Dismiss))
+            }
+
+            draw_picker_inner(
+                mut v, state, input_field, spec, tok, ty, modal_w, true, scroll_clamped, standard_calendar_modal, on_event, on_input,
+            )
+        }
+    }
+}
+
+/// Emits a Material 3 Expressive DatePicker (`Docked` inline card or `Modal` dialog overlay
+/// per `spec.style.presentation`), supporting single-date and range selection, month stepping,
+/// year-grid selection, live `YYYY-MM-DD` `Input` mode, Dark & Light schemes, LTR & RTL,
+/// `320` px narrow clamping, and short-viewport scroll clamping (`680×250`).
+pub fn date_picker<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: DatePickerState,
+    input_field: ui.TextField,
+    spec: DatePickerSpec,
+    on_event: fn(DatePickerEvent) -> Msg,
+    on_input: fn(move ui.FieldChange) -> Msg,
+) needs { material.Theme } {
+    draw_date_picker_impl(mut v, key, state, input_field, spec, spec.style.presentation, on_event, on_input)
+}
+
+/// Emits a Material 3 Modal DatePicker dialog overlay (`Scrim @ 0.32`, `Role.Dialog`,
+/// `Escape` + scrim dismissal, Cancel / OK buttons, scroll-clamped on short viewports).
+///
+/// Emits 0 nodes when `open` is `false`.
+pub fn modal_date_picker<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    state: DatePickerState,
+    input_field: ui.TextField,
+    spec: DatePickerSpec,
+    on_event: fn(DatePickerEvent) -> Msg,
+    on_input: fn(move ui.FieldChange) -> Msg,
+) needs { material.Theme } {
+    if !open { return }
+    draw_date_picker_impl(mut v, key, state, input_field, spec, .Modal, on_event, on_input)
+}

@@ -1,0 +1,1462 @@
+/// Material 3 Expressive (M3E) Sliders (`Continuous`, `Centered`, `Discrete` with stop
+/// indicators, and `RangeSlider`) built on `material.Theme`, `material.color`,
+/// `material.motion`, and `material.typography`.
+///
+/// Implements `androidx.compose.material3:material3:1.4.0` (`SliderTokens.kt` & `Slider.kt`):
+/// - `16.0 pt` active & inactive track height (`8.0 pt` `CornerFull` outer ends, `2.0 pt` inner
+///   corners adjacent to the handle gap).
+/// - `4.0 × 44.0 pt` capsule handle morphing smoothly to `2.0 × 44.0 pt` when pressed, dragged,
+///   or keyboard-focused via `View.spring` (`MotionScheme.fast_spatial`), flanked by `6.0 pt`
+///   (`ACTIVE_HANDLE_PADDING`) gaps on both sides.
+/// - `4.0 pt` circular stop indicators (`6.0 pt` inset from track ends) rendered via portable
+///   `View.canvas_static` + `View.rect` (zero `View.tris`), matching WebGPU and Canvas 2D
+///   identically across Continuous, Centered, Discrete (`steps > 0`), and Range modes.
+/// - Optional `inverse_surface` / `inverse_on_surface` `LabelLarge` value indicator pill
+///   (`12.0 pt` above the handle) controlled by `ValueIndicatorMode` (`.Never`, `.OnActive`,
+///   `.Always`).
+/// - RTL-aware `View.on_drag` + click-to-seek + full keyboard navigation (`Left`/`Right` mirrored
+///   in RTL, `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`), `>= 48.0 pt` vertical hit targets
+///   (`52.0 pt` with `4.0 pt` focus margin so `+3.5 pt` focus rings never clip), `describe_range`
+///   slider accessibility (separate start & end controls on `range_slider`), `Style.transition:
+///   .Inherit`, and zero warm-frame heap allocations.
+namespace material.slider
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Material 3 Expressive Slider Tokens (`SliderTokens.kt`)
+// ---------------------------------------------------------------------------
+
+/// Active and inactive track height in logical points (`SliderTokens.ActiveTrackHeight`).
+pub const TRACK_HEIGHT: f32 = 16.0
+/// Outer track corner radius (`CornerFull` on `16.0 pt` track = `8.0 pt`).
+pub const TRACK_OUTER_RADIUS: f32 = 8.0
+/// Inner track corner radius adjacent to the handle gap (`2.0 pt`).
+pub const TRACK_INNER_RADIUS: f32 = 2.0
+
+/// Resting handle (thumb) width in logical points (`SliderTokens.HandleWidth`).
+pub const HANDLE_WIDTH: f32 = 4.0
+/// Active (pressed / dragged / focused) handle width (`SliderTokens.PressedHandleWidth` / `FocusHandleWidth`).
+pub const ACTIVE_HANDLE_WIDTH: f32 = 2.0
+/// Handle height in logical points (`SliderTokens.HandleHeight`).
+pub const HANDLE_HEIGHT: f32 = 44.0
+/// Horizontal gap on both sides of the handle (`SliderTokens.ActiveHandlePadding`).
+pub const ACTIVE_HANDLE_PADDING: f32 = 6.0
+
+/// Stop indicator circular dot diameter (`SliderTokens.StopIndicatorSize`).
+pub const STOP_INDICATOR_SIZE: f32 = 4.0
+/// Inset from track ends to the stop indicator edge (`SliderTokens.StopIndicatorTrailingSpace`).
+pub const STOP_INDICATOR_TRAILING_SPACE: f32 = 6.0
+
+/// Vertical gap between value indicator pill bottom and handle top (`SliderTokens.ValueIndicatorActiveBottomSpace`).
+pub const VALUE_INDICATOR_GAP: f32 = 12.0
+/// Value indicator pill container height in logical points (`LabelLarge` + `4 pt` vertical pad).
+pub const VALUE_INDICATOR_HEIGHT: f32 = 28.0
+/// Minimum value indicator pill width in logical points.
+pub const VALUE_INDICATOR_MIN_WIDTH: f32 = 32.0
+
+/// Vertical inset above and below the `44.0 pt` handle so `+3.5 pt` focus rings never clip.
+pub const SLIDER_FOCUS_INSET: f32 = 4.0
+/// Interactive hit-target height (`44.0 + 2 * 4.0 = 52.0 pt`, exceeding M3's `48.0 pt` minimum).
+pub const SLIDER_TOUCH_HEIGHT: f32 = HANDLE_HEIGHT + SLIDER_FOCUS_INSET * 2.0
+/// Default horizontal track width in logical points.
+pub const SLIDER_DEFAULT_WIDTH: f32 = 240.0
+/// Minimum horizontal track width in logical points.
+pub const SLIDER_MIN_WIDTH: f32 = 64.0
+
+/// Disabled opacity tokens (`SliderTokens.Disabled*Opacity`).
+pub const DISABLED_ACTIVE_TRACK_ALPHA: f32 = 0.38
+pub const DISABLED_INACTIVE_TRACK_ALPHA: f32 = 0.12
+pub const DISABLED_HANDLE_ALPHA: f32 = 0.38
+pub const DISABLED_STOP_ALPHA: f32 = 0.38
+
+/// Center inset for handle travel and end stop indicators (`6.0 + 2.0 = 8.0 pt` = `TRACK_OUTER_RADIUS`).
+priv const HANDLE_TRAVEL_INSET: f32 = STOP_INDICATOR_TRAILING_SPACE + STOP_INDICATOR_SIZE * 0.5
+/// Reserved top band height above the `52.0 pt` hit box when value indicator is enabled:
+/// pill (`28.0`) + gap (`8.0`) + handle top focus inset (`4.0`) = `12.0 pt` above handle top.
+priv const VALUE_BAND_HEIGHT: f32 = VALUE_INDICATOR_HEIGHT + VALUE_INDICATOR_GAP - SLIDER_FOCUS_INSET
+priv const VALUE_PILL_PAD_X: f32 = 12.0
+priv const MIN_SEGMENT_WIDTH: f32 = 1.5
+priv const PILL_VIS_EPS: f32 = 0.02
+priv const MAX_STOP_DOTS: u32 = 248u32
+
+// ---------------------------------------------------------------------------
+// 2. Public Types (All `@derive(Copy)` structs strictly <= 64 B)
+// ---------------------------------------------------------------------------
+
+/// Controls when the M3E value indicator pill (`inverse_surface` / `inverse_on_surface`
+/// `LabelLarge`, `12.0 pt` above the handle) is displayed.
+@derive(Copy, Eq, Hash, Show)
+pub enum ValueIndicatorMode {
+    /// Never display the value indicator pill (compact `52.0 pt` slider height).
+    Never
+    /// Display the pill while pressed, dragged, or keyboard-focused (M3E default).
+    OnActive
+    /// Always display the value indicator pill.
+    Always
+}
+
+/// Visual interaction state for `resolve_slider_tokens` (makes invalid disabled+active states unrepresentable).
+@derive(Copy, Eq, Hash, Show)
+pub enum SliderVisualState {
+    /// Resting enabled slider (`4.0 × 44.0 pt` handle).
+    Resting
+    /// Active (pressed, dragged, or focused) enabled slider (`2.0 × 44.0 pt` handle).
+    Active
+    /// Disabled slider (`on_surface @ 0.38` active/handle/stop, `on_surface @ 0.12` inactive).
+    Disabled
+}
+
+/// Identifies which thumb of a `range_slider` is active or focused.
+@derive(Copy, Eq, Hash, Show)
+pub enum RangeThumb {
+    None
+    Start
+    End
+}
+
+/// Interaction and value-change events emitted by `slider`.
+@derive(Copy, Eq, Show)
+pub enum SliderEvent {
+    /// Value updated by drag or keyboard navigation (already clamped and snapped).
+    Change(f32)
+    /// Pointer press/drag began on `id`, immediately seeking to `value`.
+    PressStart { id: ui.Id, value: f32 }
+    /// Pointer press/drag finished or was cancelled on `id`.
+    PressEnd { id: ui.Id }
+    /// Keyboard focus entered `id`.
+    Focus { id: ui.Id }
+    /// Keyboard focus left `id`.
+    Blur { id: ui.Id }
+}
+
+/// Interaction and value-change events emitted by `range_slider`.
+@derive(Copy, Eq, Show)
+pub enum RangeEvent {
+    /// Range `(start, end)` updated by drag or keyboard navigation (clamped, snapped, non-crossing).
+    Change { start: f32, end: f32 }
+    /// Pointer press/drag began on `id`, locking `thumb` and seeking immediately.
+    PressStart { id: ui.Id, thumb: RangeThumb, start: f32, end: f32 }
+    /// Pointer press/drag finished or was cancelled on `id`.
+    PressEnd { id: ui.Id }
+    /// Keyboard focus entered `thumb` of range slider `id`.
+    Focus { id: ui.Id, thumb: RangeThumb }
+    /// Keyboard focus left `thumb` of range slider `id`.
+    Blur { id: ui.Id, thumb: RangeThumb }
+}
+
+/// Lightweight per-screen interaction tracker (`24 B`, `@derive(Copy)`) serving any number of
+/// `slider` and `range_slider` controls on a screen — mirrors `material.surface.Press`.
+///
+/// Route `SliderEvent` through `tracker.route(ev)` and `RangeEvent` through
+/// `tracker.route_range(ev)` in your `on` handler to drive `4 -> 2 pt` handle morphing,
+/// `.OnActive` value indicator pills, and non-crossing range thumb locking.
+@derive(Copy, Eq)
+pub struct SliderTracker {
+    pub active: ui.Id = ui.NO_KEY
+    pub focused: ui.Id = ui.NO_KEY
+    pub active_thumb: RangeThumb = .None
+    pub focused_thumb: RangeThumb = .None
+}
+
+/// Configuration for `slider` (`20 B`, `@derive(Copy)`).
+@derive(Copy, Eq)
+pub struct SliderSpec {
+    /// Lower bound of the slider value range (`0.0` default).
+    pub min: f32 = 0.0
+    /// Upper bound of the slider value range (`1.0` default).
+    pub max: f32 = 1.0
+    /// Number of discrete interior stops (`0` = Continuous, `> 0` = Discrete with `steps + 1` intervals).
+    pub steps: u32 = 0u32
+    /// Horizontal track width in logical points (`240.0` default, clamped to `>= 64.0`).
+    pub width: f32 = SLIDER_DEFAULT_WIDTH
+    /// Centered mode: active track emanates outward from midpoint `0.5` to `value` with stop indicators at both ends.
+    pub centered: bool = false
+    /// Disables all pointer drag, click-to-seek, and keyboard changes and applies disabled tokens.
+    pub disabled: bool = false
+    /// Draws M3E `4.0 pt` stop indicator dots (`true` default).
+    pub show_stop_indicators: bool = true
+    /// Controls visibility of the `LabelLarge` value indicator pill (`.OnActive` default).
+    pub show_value_indicator: ValueIndicatorMode = .OnActive
+}
+
+/// Configuration for `range_slider` (`20 B`, `@derive(Copy)`).
+@derive(Copy, Eq)
+pub struct RangeSliderSpec {
+    /// Lower bound of the slider value range (`0.0` default).
+    pub min: f32 = 0.0
+    /// Upper bound of the slider value range (`1.0` default).
+    pub max: f32 = 1.0
+    /// Number of discrete interior stops (`0` = Continuous, `> 0` = Discrete with `steps + 1` intervals).
+    pub steps: u32 = 0u32
+    /// Horizontal track width in logical points (`240.0` default, clamped to `>= 64.0`).
+    pub width: f32 = SLIDER_DEFAULT_WIDTH
+    /// Disables all pointer drag, click-to-seek, and keyboard changes and applies disabled tokens.
+    pub disabled: bool = false
+    /// Draws M3E `4.0 pt` stop indicator dots (`true` default).
+    pub show_stop_indicators: bool = true
+    /// Controls visibility of the `LabelLarge` value indicator pill (`.OnActive` default).
+    pub show_value_indicator: ValueIndicatorMode = .OnActive
+}
+
+/// Result of `range_drag_update` (`12 B`, `@derive(Copy)`): selected thumb and updated non-crossing range.
+@derive(Copy, Eq, Show)
+pub struct RangeDragResult {
+    pub thumb: RangeThumb
+    pub start: f32
+    pub end: f32
+}
+
+/// Resolved Material 3 Expressive slider color and geometry tokens from `resolve_slider_tokens`.
+/// Non-`Copy` (passed by borrow) to keep all `@derive(Copy)` structs strictly `<= 64 B`.
+@derive(Eq)
+pub struct SliderTokens {
+    pub active_track: ui.Color
+    pub inactive_track: ui.Color
+    pub handle: ui.Color
+    pub active_stop: ui.Color
+    pub inactive_stop: ui.Color
+    pub value_bg: ui.Color
+    pub value_fg: ui.Color
+    pub track_height: f32
+    pub handle_width: f32
+    pub handle_height: f32
+    pub handle_padding: f32
+    pub stop_size: f32
+    pub stop_inset: f32
+    pub outer_radius: f32
+    pub inner_radius: f32
+}
+
+// ---------------------------------------------------------------------------
+// 3. `SliderTracker` Routing Helpers (Zero Heap Allocs)
+// ---------------------------------------------------------------------------
+
+/// Routes one `SliderEvent` through `t`, updating pressed/focused tracking and returning
+/// `.Some(value)` whenever the slider value changed.
+@budget(max_heap_allocs: 0)
+pub fn SliderTracker.route(mut t: SliderTracker, ev: SliderEvent) -> Option<f32> {
+    match ev {
+        .Change(v) => .Some(v)
+        .PressStart { id, value } => {
+            t.active = id
+            t.active_thumb = .None
+            .Some(value)
+        }
+        .PressEnd { id } => {
+            if t.active == id {
+                t.active = ui.NO_KEY
+                t.active_thumb = .None
+            }
+            .None
+        }
+        .Focus { id } => {
+            t.focused = id
+            t.focused_thumb = .None
+            .None
+        }
+        .Blur { id } => {
+            if t.focused == id {
+                t.focused = ui.NO_KEY
+                t.focused_thumb = .None
+            }
+            .None
+        }
+    }
+}
+
+/// Routes one `RangeEvent` through `t`, updating active/focused thumb tracking and returning
+/// `.Some((start, end))` whenever the range changed.
+@budget(max_heap_allocs: 0)
+pub fn SliderTracker.route_range(mut t: SliderTracker, ev: RangeEvent) -> Option<(f32, f32)> {
+    match ev {
+        .Change { start, end } => .Some((start, end))
+        .PressStart { id, thumb, start, end } => {
+            t.active = id
+            t.active_thumb = thumb
+            .Some((start, end))
+        }
+        .PressEnd { id } => {
+            if t.active == id {
+                t.active = ui.NO_KEY
+                t.active_thumb = .None
+            }
+            .None
+        }
+        .Focus { id, thumb } => {
+            t.focused = id
+            t.focused_thumb = thumb
+            .None
+        }
+        .Blur { id, thumb } => {
+            if t.focused == id && t.focused_thumb == thumb {
+                t.focused = ui.NO_KEY
+                t.focused_thumb = .None
+            }
+            .None
+        }
+    }
+}
+
+/// True while single slider `id` is pointer-pressed/dragged.
+@budget(max_heap_allocs: 0)
+pub fn SliderTracker.is_pressed(t: SliderTracker, id: ui.Id) -> bool {
+    !id.is_none() && t.active == id
+}
+
+/// True while single slider `id` holds keyboard focus.
+@budget(max_heap_allocs: 0)
+pub fn SliderTracker.is_focused(t: SliderTracker, id: ui.Id) -> bool {
+    !id.is_none() && t.focused == id
+}
+
+/// True while single slider `id` is pressed, dragged, or keyboard-focused.
+@budget(max_heap_allocs: 0)
+pub fn SliderTracker.is_active(t: SliderTracker, id: ui.Id) -> bool {
+    t.is_pressed(id) || t.is_focused(id)
+}
+
+/// True while `thumb` of range slider `id` is pressed, dragged, or keyboard-focused.
+@budget(max_heap_allocs: 0)
+pub fn SliderTracker.is_thumb_active(t: SliderTracker, id: ui.Id, thumb: RangeThumb) -> bool {
+    if id.is_none() || thumb is .None { return false }
+    (t.active == id && t.active_thumb == thumb) || (t.focused == id && t.focused_thumb == thumb)
+}
+
+/// Returns the currently pointer-locked thumb of range slider `id` (or `.None`).
+@budget(max_heap_allocs: 0)
+pub fn SliderTracker.locked_thumb(t: SliderTracker, id: ui.Id) -> RangeThumb {
+    if !id.is_none() && t.active == id { t.active_thumb } else { .None }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Pure `@budget(max_heap_allocs: 0)` Math & Token Helpers
+// ---------------------------------------------------------------------------
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn sanitize_bounds(min: f32, max: f32) -> (f32, f32) {
+    let lo = if std.f32.is_finite(min) { min } else { 0.0 }
+    let hi = if std.f32.is_finite(max) { max } else { lo + 1.0 }
+    if hi > lo { (lo, hi) } else { (lo, lo) }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn clamp01(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) {
+        0.0
+    } else if v >= 1.0 {
+        1.0
+    } else {
+        v
+    }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn clean_width(w: f32) -> f32 {
+    if !std.f32.is_finite(w) || !(w > 0.0) {
+        SLIDER_DEFAULT_WIDTH
+    } else if w < SLIDER_MIN_WIDTH {
+        SLIDER_MIN_WIDTH
+    } else {
+        w
+    }
+}
+
+/// Maps `value` in `[min, max]` to a normalized fraction in `[0.0, 1.0]`.
+/// Non-finite inputs or degenerate bounds (`max <= min`) return `0.0`.
+@budget(max_heap_allocs: 0)
+pub fn slider_fraction(value: f32, min: f32, max: f32) -> f32 {
+    let (lo, hi) = sanitize_bounds(min, max)
+    let span = hi - lo
+    if !(span > 0.0) || !std.f32.is_finite(value) {
+        return 0.0
+    }
+    clamp01((value - lo) / span)
+}
+
+/// Clamps `value` into `[min, max]` and, when `steps > 0`, snaps cleanly to the nearest of
+/// the `steps + 1` discrete intervals (`steps + 2` allowable values including `min` and `max`).
+@budget(max_heap_allocs: 0)
+pub fn snap_slider_value(value: f32, min: f32, max: f32, steps: u32) -> f32 {
+    let (lo, hi) = sanitize_bounds(min, max)
+    let span = hi - lo
+    if !(span > 0.0) {
+        return lo
+    }
+    let clamped = if !std.f32.is_finite(value) {
+        lo
+    } else {
+        std.num.clamp<f32>(value, lo, hi)
+    }
+    if steps == 0u32 {
+        return clamped
+    }
+    let intervals = (steps.to_u64() + 1u64).to_f32()
+    let raw_idx = ((clamped - lo) / span) * intervals
+    let idx = std.f32.floor(raw_idx + 0.5)
+    if idx <= 0.0 {
+        lo
+    } else if idx >= intervals {
+        hi
+    } else {
+        std.num.clamp<f32>(lo + (idx / intervals) * span, lo, hi)
+    }
+}
+
+/// Maps a logical pointer coordinate `x` across the handle's travel span
+/// `[rect_x + HANDLE_TRAVEL_INSET, rect_x + rect_w - HANDLE_TRAVEL_INSET]` (falling back to
+/// `[rect_x, rect_x + rect_w]` only when `rect_w <= 2.0 * HANDLE_TRAVEL_INSET`) to a normalized
+/// fraction in `[0.0, 1.0]`, mirroring horizontally (`1.0 - ratio`) when `rtl` is true.
+///
+/// Exact inverse of `handle_center_x`: for any `f in [0.0, 1.0]` and `w >= SLIDER_MIN_WIDTH`,
+/// `pointer_ratio(rect_x + handle_center_x(f, w, rtl), rect_x, w, rtl) == f` identically.
+@budget(max_heap_allocs: 0)
+pub fn pointer_ratio(x: f32, rect_x: f32, rect_w: f32, rtl: bool) -> f32 {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(rect_x) || !std.f32.is_finite(rect_w) || !(rect_w > 0.0) {
+        return 0.0
+    }
+    let inset_span = HANDLE_TRAVEL_INSET * 2.0
+    let raw = if rect_w > inset_span {
+        clamp01((x - (rect_x + HANDLE_TRAVEL_INSET)) / (rect_w - inset_span))
+    } else {
+        clamp01((x - rect_x) / rect_w)
+    }
+    if rtl { 1.0 - raw } else { raw }
+}
+
+/// Resolves exact Material 3 Expressive slider color and geometry tokens (`SliderTokens.kt`)
+/// from `scheme` and `state` (`Resting`, `Active`, `Disabled`) with zero heap allocs.
+@budget(max_heap_allocs: 0)
+pub fn resolve_slider_tokens(
+    scheme: material.color.ColorScheme,
+    state: SliderVisualState,
+) -> SliderTokens {
+    if state is .Disabled {
+        let dis_active = scheme.on_surface.with_alpha(DISABLED_ACTIVE_TRACK_ALPHA)
+        let dis_inactive = scheme.on_surface.with_alpha(DISABLED_INACTIVE_TRACK_ALPHA)
+        let dis_handle = scheme.on_surface.with_alpha(DISABLED_HANDLE_ALPHA)
+        let dis_stop = scheme.on_surface.with_alpha(DISABLED_STOP_ALPHA)
+        return SliderTokens {
+            active_track: dis_active
+            inactive_track: dis_inactive
+            handle: dis_handle
+            active_stop: dis_stop
+            inactive_stop: dis_stop
+            value_bg: scheme.inverse_surface
+            value_fg: scheme.inverse_on_surface
+            track_height: TRACK_HEIGHT
+            handle_width: HANDLE_WIDTH
+            handle_height: HANDLE_HEIGHT
+            handle_padding: ACTIVE_HANDLE_PADDING
+            stop_size: STOP_INDICATOR_SIZE
+            stop_inset: STOP_INDICATOR_TRAILING_SPACE
+            outer_radius: TRACK_OUTER_RADIUS
+            inner_radius: TRACK_INNER_RADIUS
+        }
+    }
+    SliderTokens {
+        active_track: scheme.primary
+        inactive_track: scheme.secondary_container
+        handle: scheme.primary
+        active_stop: scheme.secondary_container
+        inactive_stop: scheme.primary
+        value_bg: scheme.inverse_surface
+        value_fg: scheme.inverse_on_surface
+        track_height: TRACK_HEIGHT
+        handle_width: if state is .Active { ACTIVE_HANDLE_WIDTH } else { HANDLE_WIDTH }
+        handle_height: HANDLE_HEIGHT
+        handle_padding: ACTIVE_HANDLE_PADDING
+        stop_size: STOP_INDICATOR_SIZE
+        stop_inset: STOP_INDICATOR_TRAILING_SPACE
+        outer_radius: TRACK_OUTER_RADIUS
+        inner_radius: TRACK_INNER_RADIUS
+    }
+}
+
+/// Updates a `range_slider` `(start, end)` pair toward `target` without allowing thumbs to cross.
+///
+/// When `locked` is `.None`, selects the nearest thumb (breaking ties in the direction of
+/// movement so touching thumbs can always separate cleanly). When `locked` is `.Start` or
+/// `.End`, moves only that thumb clamped against the other thumb.
+@budget(max_heap_allocs: 0)
+pub fn range_drag_update(
+    start: f32,
+    end: f32,
+    target: f32,
+    min: f32,
+    max: f32,
+    steps: u32,
+    locked: RangeThumb,
+) -> RangeDragResult {
+    let (lo_b, hi_b) = sanitize_bounds(min, max)
+    let raw_s = snap_slider_value(start, lo_b, hi_b, steps)
+    let raw_e = snap_slider_value(end, lo_b, hi_b, steps)
+    let cur_s = if raw_s <= raw_e { raw_s } else { raw_e }
+    let cur_e = if raw_s <= raw_e { raw_e } else { raw_s }
+    let snapped = snap_slider_value(target, lo_b, hi_b, steps)
+
+    let chosen: RangeThumb = match locked {
+        .Start => .Start
+        .End => .End
+        .None => {
+            let ds = std.f32.abs(snapped - cur_s)
+            let de = std.f32.abs(snapped - cur_e)
+            if ds < de {
+                .Start
+            } else if de < ds {
+                .End
+            } else if snapped >= cur_e {
+                .End
+            } else {
+                .Start
+            }
+        }
+    }
+    match chosen {
+        .Start => {
+            let ns = if snapped > cur_e { cur_e } else { snapped }
+            RangeDragResult { thumb: .Start, start: ns, end: cur_e }
+        }
+        .End => {
+            let ne = if snapped < cur_s { cur_s } else { snapped }
+            RangeDragResult { thumb: .End, start: cur_s, end: ne }
+        }
+        .None => RangeDragResult { thumb: .Start, start: cur_s, end: cur_e }
+    }
+}
+
+/// Computes the next slider value for a keyboard press (`Left`/`Right` mirrored in RTL,
+/// `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`), returning `.None` for unhandled keys.
+@budget(max_heap_allocs: 0)
+pub fn slider_key_step(
+    value: f32,
+    min: f32,
+    max: f32,
+    steps: u32,
+    key: ui.KeyIn,
+    rtl: bool,
+) -> Option<f32> {
+    let (lo, hi) = sanitize_bounds(min, max)
+    let span = hi - lo
+    if !(span > 0.0) { return .None }
+    let cur = snap_slider_value(value, lo, hi, steps)
+    let step_delta = if steps > 0u32 {
+        span / (steps.to_u64() + 1u64).to_f32()
+    } else {
+        span * 0.01
+    }
+    let page_delta = if steps > 0u32 {
+        let intervals = steps.to_u64() + 1u64
+        let raw_page = intervals / 10u64
+        let page_steps = if raw_page < 1u64 { 1u64 } else if raw_page > 10u64 { 10u64 } else { raw_page }
+        step_delta * page_steps.to_f32()
+    } else {
+        span * 0.10
+    }
+    let dir_h: f32 = if rtl { -1.0 } else { 1.0 }
+    let next_raw: f32 = match key {
+        .Right => cur + dir_h * step_delta
+        .Left => cur - dir_h * step_delta
+        .Up => cur + step_delta
+        .Down => cur - step_delta
+        .PageUp => cur + page_delta
+        .PageDown => cur - page_delta
+        .Home => lo
+        .End => hi
+        _ => return .None
+    }
+    .Some(snap_slider_value(next_raw, lo, hi, steps))
+}
+
+/// Computes the next `(start, end)` range for a keyboard press on `thumb` (`.Start` or `.End`),
+/// preserving non-crossing order and returning `.None` for unhandled keys.
+@budget(max_heap_allocs: 0)
+pub fn range_key_step(
+    start: f32,
+    end: f32,
+    thumb: RangeThumb,
+    min: f32,
+    max: f32,
+    steps: u32,
+    key: ui.KeyIn,
+    rtl: bool,
+) -> Option<(f32, f32)> {
+    let (lo, hi) = sanitize_bounds(min, max)
+    let raw_s = snap_slider_value(start, lo, hi, steps)
+    let raw_e = snap_slider_value(end, lo, hi, steps)
+    let cur_s = if raw_s <= raw_e { raw_s } else { raw_e }
+    let cur_e = if raw_s <= raw_e { raw_e } else { raw_s }
+    match thumb {
+        .Start => {
+            let .Some(cand) = slider_key_step(cur_s, lo, hi, steps, key, rtl) else { return .None }
+            let ns = if cand > cur_e { cur_e } else { cand }
+            .Some((ns, cur_e))
+        }
+        .End => {
+            let .Some(cand) = slider_key_step(cur_e, lo, hi, steps, key, rtl) else { return .None }
+            let ne = if cand < cur_s { cur_s } else { cand }
+            .Some((cur_s, ne))
+        }
+        .None => .None
+    }
+}
+
+/// Formats a slider value into Blood's inline `str` (`<= 23 B`, zero heap allocations):
+/// - Unit `[0.0, 1.0]` ranges format as whole percentages (`"0%"..="100%"`).
+/// - Integer-aligned values on wider ranges format as whole integers (`"42"`, `"-10"`).
+/// - Fractional values format cleanly with 1 decimal place (`"0.5"`, `"-2.5"`).
+@budget(max_heap_allocs: 0)
+pub fn format_slider_value(value: f32, min: f32, max: f32) -> str {
+    let v = if std.f32.is_finite(value) { value } else { 0.0 }
+    let out = ""
+    let is_unit = std.f32.abs(min) < 1.0e-5 && std.f32.abs(max - 1.0) < 1.0e-5
+    if is_unit {
+        let pct_f = clamp01(v) * 100.0 + 0.5
+        let pct = pct_f.to_u64()
+        let safe_pct = if pct > 100u64 { 100u64 } else { pct }
+        std.text.push_u64(mut out, safe_pct)
+        out.push("%")
+        return out
+    }
+    let neg = v < -0.005
+    let mag = std.f32.abs(v)
+    let rounded_tenths = std.f32.floor(mag * 10.0 + 0.5).to_u64()
+    let whole = rounded_tenths / 10u64
+    let frac = rounded_tenths % 10u64
+    if neg && rounded_tenths > 0u64 {
+        out.push("-")
+    }
+    std.text.push_u64(mut out, whole)
+    if frac != 0u64 {
+        out.push(".")
+        std.text.push_u64(mut out, frac)
+    }
+    out
+}
+
+/// Physical horizontal handle center X inside `[8.0, track_w - 8.0]` for normalized `frac`
+/// and direction `rtl`.
+@budget(max_heap_allocs: 0)
+pub fn handle_center_x(frac: f32, track_w: f32, rtl: bool) -> f32 {
+    let w = clean_width(track_w)
+    let f = clamp01(frac)
+    let travel = std.num.max<f32>(w - HANDLE_TRAVEL_INSET * 2.0, 0.0)
+    let phys = if rtl { 1.0 - f } else { f }
+    HANDLE_TRAVEL_INSET + phys * travel
+}
+
+// ---------------------------------------------------------------------------
+// 5. Internal Rendering Helpers (`v.rect` Track/Handle + `v.canvas_static` Stops)
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn safe_segment_radii(seg_w: f32, seg_h: f32, r_l: f32, r_r: f32) -> ui.CornerRadii {
+    let half_h = seg_h * 0.5
+    let rl = std.num.clamp<f32>(r_l, 0.0, half_h)
+    let rr = std.num.clamp<f32>(r_r, 0.0, half_h)
+    let sum = rl + rr
+    if sum > seg_w && sum > 0.0 {
+        let k = seg_w / sum
+        ui.CornerRadii { tl: rl * k, tr: rr * k, br: rr * k, bl: rl * k }
+    } else {
+        ui.CornerRadii { tl: rl, tr: rr, br: rr, bl: rl }
+    }
+}
+
+/// Emits one horizontal track segment `[x0, x1]` centered vertically in `SLIDER_TOUCH_HEIGHT`
+/// using `v.rect` with exact outer (`8.0 pt`) and inner (`2.0 pt`) corner radii.
+priv fn emit_track_segment<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    x0: f32,
+    x1: f32,
+    r_left: f32,
+    r_right: f32,
+    color: ui.Color,
+) {
+    let w = x1 - x0
+    if !(w >= MIN_SEGMENT_WIDTH) { return }
+    let track_top = (SLIDER_TOUCH_HEIGHT - TRACK_HEIGHT) * 0.5
+    let radii = safe_segment_radii(w, TRACK_HEIGHT, r_left, r_right)
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: x0, top: track_top, right: 0.0, bottom: 0.0, specified: true }
+        direction: .LeftToRight
+    })
+    let seg_st = v.style(ui.Style {
+        bg: .Some(color)
+        corners: .Rounded
+        radii: .Some(radii)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.rect("bar", ui.Box {
+            w: .Fixed { pt: w }
+            h: .Fixed { pt: TRACK_HEIGHT }
+            style: seg_st
+        })
+    }
+}
+
+/// Emits one capsule handle (`hw × 44.0 pt`, `CornerFull`) centered at physical `hx` with
+/// `focus_for: owner` so `+3.5 pt` focus rings wrap the handle cleanly without clipping.
+priv fn emit_handle<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    hx: f32,
+    hw: f32,
+    color: ui.Color,
+    focus_owner: ui.Id,
+) {
+    let left = std.num.max<f32>(hx - hw * 0.5, 0.0)
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left, top: SLIDER_FOCUS_INSET, right: 0.0, bottom: 0.0, specified: true }
+        direction: .LeftToRight
+    })
+    let handle_st = v.style(ui.Style {
+        bg: .Some(color)
+        corners: .Capsule
+        focus_for: focus_owner
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.rect("knob", ui.Box {
+            w: .Fixed { pt: hw }
+            h: .Fixed { pt: HANDLE_HEIGHT }
+            style: handle_st
+        })
+    }
+}
+
+/// Returns true when a stop indicator dot centered at physical `x` sits clear of the handle gap
+/// `[hx - hw/2 - 6, hx + hw/2 + 6]`.
+@inline
+@budget(max_heap_allocs: 0)
+priv fn dot_clear_of_handle(x: f32, hx: f32, hw: f32) -> bool {
+    let half_gap = hw * 0.5 + ACTIVE_HANDLE_PADDING + STOP_INDICATOR_SIZE * 0.5 - 0.25
+    std.f32.abs(x - hx) >= half_gap
+}
+
+/// Paints `4.0 pt` circular stop indicators for single `slider` (Continuous, Centered, Discrete)
+/// onto a `track_w × TRACK_HEIGHT` portable `v.canvas_static` (zero `v.tris`).
+priv fn emit_single_stops<Msg>(
+    mut v: ui.View<Msg>,
+    track_w: f32,
+    frac: f32,
+    hx: f32,
+    hw: f32,
+    steps: u32,
+    centered: bool,
+    rtl: bool,
+    active_stop: ui.Color,
+    inactive_stop: ui.Color,
+) {
+    let track_top = (SLIDER_TOUCH_HEIGHT - TRACK_HEIGHT) * 0.5
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: 0.0, top: track_top, right: 0.0, bottom: 0.0, specified: true }
+        direction: .LeftToRight
+    })
+    let cy = TRACK_HEIGHT * 0.5
+    let travel = std.num.max<f32>(track_w - HANDLE_TRAVEL_INSET * 2.0, 0.0)
+    let st_active = ui.canvas.StrokeStyle { width: STOP_INDICATOR_SIZE, ink: active_stop, caps: ui.CAP_ROUND }
+    let st_inactive = ui.canvas.StrokeStyle { width: STOP_INDICATOR_SIZE, ink: inactive_stop, caps: ui.CAP_ROUND }
+
+    v.col("stops_wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.canvas_static("stops", ui.Size { w: track_w, h: TRACK_HEIGHT }) { mut c =>
+            if steps > 0u32 {
+                let capped_steps = if steps > MAX_STOP_DOTS { MAX_STOP_DOTS } else { steps }
+                let intervals = capped_steps.to_u64() + 1u64
+                let inv = 1.0 / intervals.to_f32()
+                let lo_f = if centered { std.num.min<f32>(0.5, frac) } else { 0.0 }
+                let hi_f = if centered { std.num.max<f32>(0.5, frac) } else { frac }
+                for i in 0u64..=intervals {
+                    let f = i.to_f32() * inv
+                    let phys = if rtl { 1.0 - f } else { f }
+                    let x = HANDLE_TRAVEL_INSET + phys * travel
+                    if !dot_clear_of_handle(x, hx, hw) { continue }
+                    let on_active = f >= lo_f - 1.0e-4 && f <= hi_f + 1.0e-4
+                    let p = ui.canvas.Pt.new(x, cy)
+                    c.line(p, p, if on_active { st_active } else { st_inactive })
+                }
+            } else if centered {
+                let x_l = HANDLE_TRAVEL_INSET
+                let x_r = track_w - HANDLE_TRAVEL_INSET
+                if dot_clear_of_handle(x_l, hx, hw) {
+                    let pl = ui.canvas.Pt.new(x_l, cy)
+                    c.line(pl, pl, st_inactive)
+                }
+                if dot_clear_of_handle(x_r, hx, hw) {
+                    let pr = ui.canvas.Pt.new(x_r, cy)
+                    c.line(pr, pr, st_inactive)
+                }
+            } else {
+                let x_end = if rtl { HANDLE_TRAVEL_INSET } else { track_w - HANDLE_TRAVEL_INSET }
+                if dot_clear_of_handle(x_end, hx, hw) {
+                    let pe = ui.canvas.Pt.new(x_end, cy)
+                    c.line(pe, pe, st_inactive)
+                }
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// Paints `4.0 pt` circular stop indicators for `range_slider` (Continuous end dots or Discrete ticks)
+/// onto a `track_w × TRACK_HEIGHT` portable `v.canvas_static` (zero `v.tris`).
+priv fn emit_range_stops<Msg>(
+    mut v: ui.View<Msg>,
+    track_w: f32,
+    start_frac: f32,
+    end_frac: f32,
+    start_hx: f32,
+    start_hw: f32,
+    end_hx: f32,
+    end_hw: f32,
+    steps: u32,
+    rtl: bool,
+    active_stop: ui.Color,
+    inactive_stop: ui.Color,
+) {
+    let track_top = (SLIDER_TOUCH_HEIGHT - TRACK_HEIGHT) * 0.5
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: 0.0, top: track_top, right: 0.0, bottom: 0.0, specified: true }
+        direction: .LeftToRight
+    })
+    let cy = TRACK_HEIGHT * 0.5
+    let travel = std.num.max<f32>(track_w - HANDLE_TRAVEL_INSET * 2.0, 0.0)
+    let st_active = ui.canvas.StrokeStyle { width: STOP_INDICATOR_SIZE, ink: active_stop, caps: ui.CAP_ROUND }
+    let st_inactive = ui.canvas.StrokeStyle { width: STOP_INDICATOR_SIZE, ink: inactive_stop, caps: ui.CAP_ROUND }
+
+    v.col("stops_wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.canvas_static("stops", ui.Size { w: track_w, h: TRACK_HEIGHT }) { mut c =>
+            if steps > 0u32 {
+                let capped_steps = if steps > MAX_STOP_DOTS { MAX_STOP_DOTS } else { steps }
+                let intervals = capped_steps.to_u64() + 1u64
+                let inv = 1.0 / intervals.to_f32()
+                for i in 0u64..=intervals {
+                    let f = i.to_f32() * inv
+                    let phys = if rtl { 1.0 - f } else { f }
+                    let x = HANDLE_TRAVEL_INSET + phys * travel
+                    if !dot_clear_of_handle(x, start_hx, start_hw) || !dot_clear_of_handle(x, end_hx, end_hw) {
+                        continue
+                    }
+                    let on_active = f >= start_frac - 1.0e-4 && f <= end_frac + 1.0e-4
+                    let p = ui.canvas.Pt.new(x, cy)
+                    c.line(p, p, if on_active { st_active } else { st_inactive })
+                }
+            } else {
+                let x_l = HANDLE_TRAVEL_INSET
+                let x_r = track_w - HANDLE_TRAVEL_INSET
+                if dot_clear_of_handle(x_l, start_hx, start_hw) && dot_clear_of_handle(x_l, end_hx, end_hw) {
+                    let pl = ui.canvas.Pt.new(x_l, cy)
+                    c.line(pl, pl, st_inactive)
+                }
+                if dot_clear_of_handle(x_r, start_hx, start_hw) && dot_clear_of_handle(x_r, end_hx, end_hw) {
+                    let pr = ui.canvas.Pt.new(x_r, cy)
+                    c.line(pr, pr, st_inactive)
+                }
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// Computes horizontal pill left and width clamped cleanly within `[0.0, track_w]`.
+@budget(max_heap_allocs: 0)
+priv fn clamp_pill_x(hx: f32, pill_w: f32, track_w: f32) -> (f32, f32) {
+    let eff_w = std.num.min<f32>(std.num.max<f32>(pill_w, VALUE_INDICATOR_MIN_WIDTH), track_w)
+    let max_left = std.num.max<f32>(track_w - eff_w, 0.0)
+    let left = std.num.clamp<f32>(hx - eff_w * 0.5, 0.0, max_left)
+    (left, eff_w)
+}
+
+/// Emits one decorative `inverse_surface` / `inverse_on_surface` `LabelLarge` value indicator pill
+/// positioned at physical `left` inside a `VALUE_BAND_HEIGHT` (`36.0 pt`) top band (`12.0 pt`
+/// above the `44.0 pt` handle).
+priv fn emit_value_pill<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    text: str,
+    left: f32,
+    pill_w: f32,
+    opacity: f32,
+    bg: ui.Color,
+    fg: ui.Color,
+    font: ui.Font,
+) {
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+        direction: .LeftToRight
+    })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(bg)
+        corners: .Capsule
+        opacity: clamp01(opacity)
+    })
+    let txt_st = v.style(ui.Style {
+        font
+        text_align: .Some(.Center)
+        color: .Some(fg)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.row("pill", ui.Box {
+            w: .Fixed { pt: pill_w }
+            h: .Fixed { pt: VALUE_INDICATOR_HEIGHT }
+            align: .Center
+            justify: .Center
+            style: pill_st
+        }) { mut v =>
+            v.decorative()
+            v.text_box("val", text, .Fill, .Hug, txt_st)
+            v.decorative()
+        }
+    }
+}
+
+/// Builds a concise, zero-allocation default accessible thumb label (`<= 23 B` inline `str`).
+@budget(max_heap_allocs: 0)
+priv fn default_thumb_label(base: str, is_start: bool) -> str {
+    let suffix = if is_start { " start" } else { " end" }
+    let fallback = if is_start { "Range start" } else { "Range end" }
+    if base.is_empty() { return fallback }
+    if base.len() + suffix.len() <= 23u64 {
+        let out = ""
+        out.push(base)
+        out.push(suffix)
+        out
+    } else {
+        fallback
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Public M3E `slider` Component (Continuous, Centered, Discrete)
+// ---------------------------------------------------------------------------
+
+/// Emits a Material 3 Expressive Slider supporting `Continuous` (`steps: 0`), `Centered`
+/// (`centered: true`, active track radiating from midpoint `0.5` outward with stop indicators
+/// at both ends), and `Discrete` (`steps > 0`, snapping cleanly across `steps + 1` intervals
+/// with `4.0 pt` stop indicators at every step).
+///
+/// Features `16.0 pt` track height (`8.0 pt` outer / `2.0 pt` inner corners), `4.0 -> 2.0 pt`
+/// `FastSpatial` spring-morphed `44.0 pt` capsule handle with `6.0 pt` gaps on both sides,
+/// optional `LabelLarge` `inverse_surface` value indicator pill (`12.0 pt` above handle),
+/// RTL-aware `View.on_drag` + click-to-seek + keyboard navigation, `52.0 pt` hit target with
+/// unclipped `+3.5 pt` focus ring, and `describe_range` slider accessibility.
+pub fn slider<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: f32,
+    spec: SliderSpec,
+    tracker: SliderTracker,
+    on_event: (SliderEvent) -> Msg,
+    value_label: str = "",
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let ty = material.Theme.typography()
+    let rtl = v.rtl()
+
+    let (lo, hi) = sanitize_bounds(spec.min, spec.max)
+    let clamped = snap_slider_value(value, lo, hi, spec.steps)
+    let frac = slider_fraction(clamped, lo, hi)
+    let track_w = clean_width(spec.width)
+
+    let has_pill_band = !(spec.show_value_indicator is .Never)
+    let control_id = if has_pill_band {
+        v.scope_id().child(key).child("track_hit")
+    } else {
+        v.scope_id().child(key)
+    }
+    let active = !spec.disabled && tracker.is_active(control_id)
+    let vis_state: SliderVisualState = if spec.disabled { .Disabled } else if active { .Active } else { .Resting }
+    let tok = resolve_slider_tokens(scheme, vis_state)
+
+    // Unconditional spring sampling (zero warm-frame heap allocations).
+    let target_hw = tok.handle_width
+    let show_pill_now = !spec.disabled && match spec.show_value_indicator {
+        .Never => false
+        .OnActive => active
+        .Always => true
+    }
+    let target_pill: f32 = if show_pill_now { 1.0 } else { 0.0 }
+    let cur_hw: f32 = target_hw
+    let cur_pill: f32 = target_pill
+    let sp_spatial = mo.token(.FastSpatial)
+    let sp_effects = mo.token(.FastEffects)
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        cur_hw = sv.spring("handle_w", target_hw, sp_spatial)
+        cur_pill = sv.spring("pill_vis", target_pill, sp_effects)
+    }
+    let hw = std.num.clamp<f32>(cur_hw, 1.5, 5.0)
+    let pill_vis = if spec.show_value_indicator is .Always && !spec.disabled {
+        1.0
+    } else {
+        clamp01(cur_pill)
+    }
+
+    let hx = handle_center_x(frac, track_w, rtl)
+    let gap_l = std.num.clamp<f32>(hx - hw * 0.5 - ACTIVE_HANDLE_PADDING, 0.0, track_w)
+    let gap_r = std.num.clamp<f32>(hx + hw * 0.5 + ACTIVE_HANDLE_PADDING, 0.0, track_w)
+
+    let outer_col: Option<ui.Group> = if has_pill_band {
+        let og = v.open_col(key, ui.Box {
+            w: .Fixed { pt: track_w }
+            h: .Hug
+        })
+        let pill_font = ty.get(.LabelLarge).font_aligned(.Center)
+        let pill_text = if !value_label.is_empty() {
+            value_label
+        } else {
+            format_slider_value(clamped, lo, hi)
+        }
+        let text_w = if pill_vis > PILL_VIS_EPS {
+            v.measure_text(pill_text, pill_font)
+        } else {
+            0.0
+        }
+        let (pill_left, pill_w) = clamp_pill_x(hx, std.f32.ceil(text_w * 1.18) + VALUE_PILL_PAD_X * 2.0, track_w)
+        v.stack("value_band", ui.Box {
+            w: .Fixed { pt: track_w }
+            h: .Fixed { pt: VALUE_BAND_HEIGHT }
+        }) { mut v =>
+            v.decorative()
+            if pill_vis > PILL_VIS_EPS {
+                emit_value_pill(
+                    mut v, "pill_wrap", pill_text, pill_left, pill_w,
+                    pill_vis, tok.value_bg, tok.value_fg, pill_font,
+                )
+            }
+        }
+        .Some(move og)
+    } else {
+        .None
+    }
+
+    let hit_key = if has_pill_band { "track_hit" } else { key }
+    {
+        let hg: ui.Group = v.open_stack(hit_key, ui.Box {
+            w: .Fixed { pt: track_w }
+            h: .Fixed { pt: SLIDER_TOUCH_HEIGHT }
+        })
+        defer v.end(move hg)
+
+        // 1. Track segments via `v.rect` (8 pt outer corners, 2 pt inner corners adjacent to handle gap).
+        if spec.centered {
+            let mid_x = track_w * 0.5
+            if hx > mid_x {
+                // Handle is physically right of center:
+                // Left inactive [0, min(mid_x, gap_l)], Active [mid_x, gap_l], Right inactive [gap_r, track_w].
+                if gap_l > mid_x + MIN_SEGMENT_WIDTH {
+                    emit_track_segment(mut v, "inact_l", 0.0, mid_x, TRACK_OUTER_RADIUS, 0.0, tok.inactive_track)
+                    emit_track_segment(mut v, "act", mid_x, gap_l, 0.0, TRACK_INNER_RADIUS, tok.active_track)
+                } else {
+                    emit_track_segment(mut v, "inact_l", 0.0, gap_l, TRACK_OUTER_RADIUS, TRACK_INNER_RADIUS, tok.inactive_track)
+                }
+                emit_track_segment(mut v, "inact_r", gap_r, track_w, TRACK_INNER_RADIUS, TRACK_OUTER_RADIUS, tok.inactive_track)
+            } else if hx < mid_x {
+                // Handle is physically left of center:
+                // Left inactive [0, gap_l], Active [gap_r, mid_x], Right inactive [max(mid_x, gap_r), track_w].
+                emit_track_segment(mut v, "inact_l", 0.0, gap_l, TRACK_OUTER_RADIUS, TRACK_INNER_RADIUS, tok.inactive_track)
+                if mid_x > gap_r + MIN_SEGMENT_WIDTH {
+                    emit_track_segment(mut v, "act", gap_r, mid_x, TRACK_INNER_RADIUS, 0.0, tok.active_track)
+                    emit_track_segment(mut v, "inact_r", mid_x, track_w, 0.0, TRACK_OUTER_RADIUS, tok.inactive_track)
+                } else {
+                    emit_track_segment(mut v, "inact_r", gap_r, track_w, TRACK_INNER_RADIUS, TRACK_OUTER_RADIUS, tok.inactive_track)
+                }
+            } else {
+                emit_track_segment(mut v, "inact_l", 0.0, gap_l, TRACK_OUTER_RADIUS, TRACK_INNER_RADIUS, tok.inactive_track)
+                emit_track_segment(mut v, "inact_r", gap_r, track_w, TRACK_INNER_RADIUS, TRACK_OUTER_RADIUS, tok.inactive_track)
+            }
+        } else if rtl {
+            // RTL: inactive on left [0, gap_l], active on right [gap_r, track_w].
+            if frac < 0.9999 {
+                emit_track_segment(mut v, "inact", 0.0, gap_l, TRACK_OUTER_RADIUS, TRACK_INNER_RADIUS, tok.inactive_track)
+            }
+            if frac > 0.0001 {
+                emit_track_segment(mut v, "act", gap_r, track_w, TRACK_INNER_RADIUS, TRACK_OUTER_RADIUS, tok.active_track)
+            }
+        } else {
+            // LTR: active on left [0, gap_l], inactive on right [gap_r, track_w].
+            if frac > 0.0001 {
+                emit_track_segment(mut v, "act", 0.0, gap_l, TRACK_OUTER_RADIUS, TRACK_INNER_RADIUS, tok.active_track)
+            }
+            if frac < 0.9999 {
+                emit_track_segment(mut v, "inact", gap_r, track_w, TRACK_INNER_RADIUS, TRACK_OUTER_RADIUS, tok.inactive_track)
+            }
+        }
+
+        // 2. Expressive `4 pt` stop indicators via `v.canvas_static` (zero `v.tris`).
+        if spec.show_stop_indicators {
+            emit_single_stops(
+                mut v, track_w, frac, hx, hw, spec.steps, spec.centered, rtl,
+                tok.active_stop, tok.inactive_stop,
+            )
+        }
+
+        // 3. `4 -> 2 pt × 44 pt` capsule handle via `v.rect` with `focus_for: control_id`.
+        let focus_owner = if spec.disabled { ui.NO_KEY } else { control_id }
+        emit_handle(mut v, "handle_wrap", hx, hw, tok.handle, focus_owner)
+    }
+
+    // 4. Interaction (RTL-aware drag + click-to-seek + keyboard + focus/blur) & Accessibility.
+    let a11y_label = if label.is_empty() { "Slider" } else { label }
+    v.describe_label(a11y_label)
+    v.describe_range(clamped, lo, hi, !spec.disabled, true)
+    if spec.disabled {
+        v.describe(ui.DISABLED, "")
+    } else {
+        let span = hi - lo
+        v.on_drag(|ev| {
+            match ev.kind {
+                .Start => {
+                    let ratio = pointer_ratio(ev.x, ev.rect.x, ev.rect.w, rtl)
+                    let next = snap_slider_value(lo + ratio * span, lo, hi, spec.steps)
+                    .Some(on_event(.PressStart { id: control_id, value: next }))
+                }
+                .Move => {
+                    let ratio = pointer_ratio(ev.x, ev.rect.x, ev.rect.w, rtl)
+                    let next = snap_slider_value(lo + ratio * span, lo, hi, spec.steps)
+                    .Some(on_event(.Change(next)))
+                }
+                .End | .Cancel => .Some(on_event(.PressEnd { id: control_id }))
+            }
+        })
+        let mask = ui.InputMask.of(.Focus).with(.Blur).with(.Key)
+        v.on_input_masked(mask) { move e =>
+            match e.kind {
+                .Focus => .Send(on_event(.Focus { id: control_id }))
+                .Blur => .Send(on_event(.Blur { id: control_id }))
+                .Key { key: k, .. } => {
+                    match slider_key_step(clamped, lo, hi, spec.steps, k, rtl) {
+                        .Some(next) => {
+                            if std.f32.abs(next - clamped) > 1.0e-6 {
+                                .Send(on_event(.Change(next)))
+                            } else {
+                                .Take
+                            }
+                        }
+                        .None => .Pass
+                    }
+                }
+                _ => .Pass
+            }
+        }
+    }
+
+    if move outer_col is .Some(og) {
+        v.end(move og)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Public M3E `range_slider` Component (Dual Non-Crossing Thumbs)
+// ---------------------------------------------------------------------------
+
+/// Emits a Material 3 Expressive Range Slider with dual `4 -> 2 pt × 44 pt` handles, active
+/// track spanning `[start, end]`, non-crossing nearest-thumb drag & click-to-seek, optional
+/// `steps > 0` discrete snapping with `4.0 pt` stop indicators, optional `LabelLarge` value
+/// indicator pills, RTL mirroring, and separate accessible start & end thumb controls with
+/// `describe_range` and unclipped `+3.5 pt` focus rings.
+pub fn range_slider<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    start: f32,
+    end: f32,
+    spec: RangeSliderSpec,
+    tracker: SliderTracker,
+    on_event: (RangeEvent) -> Msg,
+    start_label: str = "",
+    end_label: str = "",
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let ty = material.Theme.typography()
+    let rtl = v.rtl()
+
+    let (lo, hi) = sanitize_bounds(spec.min, spec.max)
+    let raw_s = snap_slider_value(start, lo, hi, spec.steps)
+    let raw_e = snap_slider_value(end, lo, hi, spec.steps)
+    let cur_s = if raw_s <= raw_e { raw_s } else { raw_e }
+    let cur_e = if raw_s <= raw_e { raw_e } else { raw_s }
+    let start_frac = slider_fraction(cur_s, lo, hi)
+    let end_frac = slider_fraction(cur_e, lo, hi)
+    let track_w = clean_width(spec.width)
+
+    let has_pill_band = !(spec.show_value_indicator is .Never)
+    let range_id = v.scope_id().child(key)
+    let hit_id = if has_pill_band { range_id.child("track_hit") } else { range_id }
+    let thumbs_id = hit_id.child("thumbs")
+    let start_id = thumbs_id.child("start")
+    let end_id = thumbs_id.child("end")
+
+    let start_active = !spec.disabled && tracker.is_thumb_active(range_id, .Start)
+    let end_active = !spec.disabled && tracker.is_thumb_active(range_id, .End)
+    let locked_thumb = tracker.locked_thumb(range_id)
+
+    let tok_s = resolve_slider_tokens(scheme, if spec.disabled { .Disabled } else if start_active { .Active } else { .Resting })
+    let tok_e = resolve_slider_tokens(scheme, if spec.disabled { .Disabled } else if end_active { .Active } else { .Resting })
+
+    // Unconditional spring sampling for both handles and both value pills (0 warm allocs).
+    let show_s_pill = !spec.disabled && match spec.show_value_indicator {
+        .Never => false
+        .OnActive => start_active
+        .Always => true
+    }
+    let show_e_pill = !spec.disabled && match spec.show_value_indicator {
+        .Never => false
+        .OnActive => end_active
+        .Always => true
+    }
+    let s_hw: f32 = tok_s.handle_width
+    let e_hw: f32 = tok_e.handle_width
+    let s_pill_f: f32 = if show_s_pill { 1.0 } else { 0.0 }
+    let e_pill_f: f32 = if show_e_pill { 1.0 } else { 0.0 }
+    let sp_spatial = mo.token(.FastSpatial)
+    let sp_effects = mo.token(.FastEffects)
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        s_hw = sv.spring("start_hw", tok_s.handle_width, sp_spatial)
+        e_hw = sv.spring("end_hw", tok_e.handle_width, sp_spatial)
+        s_pill_f = sv.spring("start_pill", if show_s_pill { 1.0 } else { 0.0 }, sp_effects)
+        e_pill_f = sv.spring("end_pill", if show_e_pill { 1.0 } else { 0.0 }, sp_effects)
+    }
+    let start_hw = std.num.clamp<f32>(s_hw, 1.5, 5.0)
+    let end_hw = std.num.clamp<f32>(e_hw, 1.5, 5.0)
+    let start_pill_vis = if spec.show_value_indicator is .Always && !spec.disabled { 1.0 } else { clamp01(s_pill_f) }
+    let end_pill_vis = if spec.show_value_indicator is .Always && !spec.disabled { 1.0 } else { clamp01(e_pill_f) }
+
+    let start_hx = handle_center_x(start_frac, track_w, rtl)
+    let end_hx = handle_center_x(end_frac, track_w, rtl)
+
+    // Physical left/right handle ordering (in LTR start <= end; in RTL end <= start).
+    let (left_hx, left_hw, right_hx, right_hw): (f32, f32, f32, f32) = if start_hx <= end_hx {
+        (start_hx, start_hw, end_hx, end_hw)
+    } else {
+        (end_hx, end_hw, start_hx, start_hw)
+    }
+    let left_gap_l = std.num.clamp<f32>(left_hx - left_hw * 0.5 - ACTIVE_HANDLE_PADDING, 0.0, track_w)
+    let left_gap_r = std.num.clamp<f32>(left_hx + left_hw * 0.5 + ACTIVE_HANDLE_PADDING, 0.0, track_w)
+    let right_gap_l = std.num.clamp<f32>(right_hx - right_hw * 0.5 - ACTIVE_HANDLE_PADDING, 0.0, track_w)
+    let right_gap_r = std.num.clamp<f32>(right_hx + right_hw * 0.5 + ACTIVE_HANDLE_PADDING, 0.0, track_w)
+
+    let outer_col: Option<ui.Group> = if has_pill_band {
+        let og = v.open_col(key, ui.Box {
+            w: .Fixed { pt: track_w }
+            h: .Hug
+        })
+        let pill_font = ty.get(.LabelLarge).font_aligned(.Center)
+        let s_txt = format_slider_value(cur_s, lo, hi)
+        let e_txt = format_slider_value(cur_e, lo, hi)
+        let s_tw = if start_pill_vis > PILL_VIS_EPS { v.measure_text(s_txt, pill_font) } else { 0.0 }
+        let e_tw = if end_pill_vis > PILL_VIS_EPS { v.measure_text(e_txt, pill_font) } else { 0.0 }
+        let (sl0, sw) = clamp_pill_x(start_hx, std.f32.ceil(s_tw * 1.18) + VALUE_PILL_PAD_X * 2.0, track_w)
+        let (el0, ew) = clamp_pill_x(end_hx, std.f32.ceil(e_tw * 1.18) + VALUE_PILL_PAD_X * 2.0, track_w)
+        let sl = sl0
+        let el = el0
+        // Prevent pill overlap when both start and end pills are visible simultaneously.
+        if start_pill_vis > PILL_VIS_EPS && end_pill_vis > PILL_VIS_EPS {
+            let min_gap: f32 = 4.0
+            if !rtl {
+                if sl + sw + min_gap > el {
+                    let mid = (sl + sw + el) * 0.5
+                    let ns = std.num.clamp<f32>(mid - min_gap * 0.5 - sw, 0.0, std.num.max<f32>(track_w - sw - ew - min_gap, 0.0))
+                    sl = ns
+                    el = std.num.min<f32>(ns + sw + min_gap, std.num.max<f32>(track_w - ew, 0.0))
+                }
+            } else {
+                if el + ew + min_gap > sl {
+                    let mid = (el + ew + sl) * 0.5
+                    let ne = std.num.clamp<f32>(mid - min_gap * 0.5 - ew, 0.0, std.num.max<f32>(track_w - sw - ew - min_gap, 0.0))
+                    el = ne
+                    sl = std.num.min<f32>(ne + ew + min_gap, std.num.max<f32>(track_w - sw, 0.0))
+                }
+            }
+        }
+        v.stack("value_band", ui.Box {
+            w: .Fixed { pt: track_w }
+            h: .Fixed { pt: VALUE_BAND_HEIGHT }
+        }) { mut v =>
+            v.decorative()
+            if start_pill_vis > PILL_VIS_EPS {
+                emit_value_pill(
+                    mut v, "start_pill", s_txt, sl, sw,
+                    start_pill_vis, tok_s.value_bg, tok_s.value_fg, pill_font,
+                )
+            }
+            if end_pill_vis > PILL_VIS_EPS {
+                emit_value_pill(
+                    mut v, "end_pill", e_txt, el, ew,
+                    end_pill_vis, tok_e.value_bg, tok_e.value_fg, pill_font,
+                )
+            }
+        }
+        .Some(move og)
+    } else {
+        .None
+    }
+
+    // Partition [0, track_w] at the exact midpoint between handles so start & end thumb controls
+    // are non-overlapping (`>= 24 pt` each), cover 100% of the track, and preserve Tab order.
+    let min_half = std.num.min<f32>(24.0, track_w * 0.5)
+    let split_x = std.num.clamp<f32>((left_hx + right_hx) * 0.5, min_half, track_w - min_half)
+    let start_slot_w = if rtl { track_w - split_x } else { split_x }
+    let span = hi - lo
+    let default_s_a11y = default_thumb_label(label, true)
+    let default_e_a11y = default_thumb_label(label, false)
+
+    let hit_key = if has_pill_band { "track_hit" } else { key }
+    {
+        let hg: ui.Group = v.open_stack(hit_key, ui.Box {
+            w: .Fixed { pt: track_w }
+            h: .Fixed { pt: SLIDER_TOUCH_HEIGHT }
+        })
+        defer v.end(move hg)
+
+        // 1. Track segments via `v.rect`: left inactive, center active [start..end], right inactive.
+        let left_val = if rtl { 1.0 - end_frac } else { start_frac }
+        let right_val = if rtl { 1.0 - start_frac } else { end_frac }
+        if left_val > 0.0001 {
+            emit_track_segment(mut v, "inact_l", 0.0, left_gap_l, TRACK_OUTER_RADIUS, TRACK_INNER_RADIUS, tok_s.inactive_track)
+        }
+        if right_gap_l > left_gap_r + MIN_SEGMENT_WIDTH {
+            emit_track_segment(mut v, "act", left_gap_r, right_gap_l, TRACK_INNER_RADIUS, TRACK_INNER_RADIUS, tok_s.active_track)
+        }
+        if right_val < 0.9999 {
+            emit_track_segment(mut v, "inact_r", right_gap_r, track_w, TRACK_INNER_RADIUS, TRACK_OUTER_RADIUS, tok_s.inactive_track)
+        }
+
+        // 2. Expressive `4 pt` stop indicators via `v.canvas_static` (zero `v.tris`).
+        if spec.show_stop_indicators {
+            emit_range_stops(
+                mut v, track_w, start_frac, end_frac,
+                start_hx, start_hw, end_hx, end_hw,
+                spec.steps, rtl, tok_s.active_stop, tok_s.inactive_stop,
+            )
+        }
+
+        // 3. Start & End `4 -> 2 pt × 44 pt` handles bound to their respective accessible controls.
+        emit_handle(
+            mut v, "start_handle", start_hx, start_hw, tok_s.handle,
+            if spec.disabled { ui.NO_KEY } else { start_id },
+        )
+        emit_handle(
+            mut v, "end_handle", end_hx, end_hw, tok_e.handle,
+            if spec.disabled { ui.NO_KEY } else { end_id },
+        )
+
+        // 4. Separate accessible Start & End thumb hit controls partitioning the full track.
+        v.row("thumbs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // Start thumb (physical left in LTR, physical right in RTL).
+            v.rect("start", ui.Box { w: .Fixed { pt: start_slot_w }, h: .Fill })
+            if !start_label.is_empty() {
+                v.describe_label(start_label)
+            } else {
+                v.describe_label(default_s_a11y)
+            }
+            v.describe_range(cur_s, lo, hi, !spec.disabled, true)
+            if spec.disabled {
+                v.describe(ui.DISABLED, "")
+            } else {
+                v.on_drag(|ev| {
+                    // Track origin stays invariant across the drag even as `split_x` moves:
+                    // physical left child anchors at `ev.rect.x`; physical right child anchors at
+                    // `ev.rect.x + ev.rect.w - track_w`.
+                    let origin_x = if rtl { ev.rect.x + ev.rect.w - track_w } else { ev.rect.x }
+                    match ev.kind {
+                        .Start => {
+                            let ratio = pointer_ratio(ev.x, origin_x, track_w, rtl)
+                            let res = range_drag_update(cur_s, cur_e, lo + ratio * span, lo, hi, spec.steps, .None)
+                            .Some(on_event(.PressStart { id: range_id, thumb: res.thumb, start: res.start, end: res.end }))
+                        }
+                        .Move => {
+                            let ratio = pointer_ratio(ev.x, origin_x, track_w, rtl)
+                            let lock = if locked_thumb is .None { RangeThumb.Start } else { locked_thumb }
+                            let res = range_drag_update(cur_s, cur_e, lo + ratio * span, lo, hi, spec.steps, lock)
+                            .Some(on_event(.Change { start: res.start, end: res.end }))
+                        }
+                        .End | .Cancel => .Some(on_event(.PressEnd { id: range_id }))
+                    }
+                })
+                let mask = ui.InputMask.of(.Focus).with(.Blur).with(.Key)
+                v.on_input_masked(mask) { move e =>
+                    match e.kind {
+                        .Focus => .Send(on_event(.Focus { id: range_id, thumb: .Start }))
+                        .Blur => .Send(on_event(.Blur { id: range_id, thumb: .Start }))
+                        .Key { key: k, .. } => {
+                            match range_key_step(cur_s, cur_e, .Start, lo, hi, spec.steps, k, rtl) {
+                                .Some((ns, ne)) => {
+                                    if std.f32.abs(ns - cur_s) > 1.0e-6 || std.f32.abs(ne - cur_e) > 1.0e-6 {
+                                        .Send(on_event(.Change { start: ns, end: ne }))
+                                    } else {
+                                        .Take
+                                    }
+                                }
+                                .None => .Pass
+                            }
+                        }
+                        _ => .Pass
+                    }
+                }
+            }
+
+            // End thumb (physical right in LTR, physical left in RTL).
+            v.rect("end", ui.Box { w: .Fill, h: .Fill })
+            if !end_label.is_empty() {
+                v.describe_label(end_label)
+            } else {
+                v.describe_label(default_e_a11y)
+            }
+            v.describe_range(cur_e, lo, hi, !spec.disabled, true)
+            if spec.disabled {
+                v.describe(ui.DISABLED, "")
+            } else {
+                v.on_drag(|ev| {
+                    let origin_x = if rtl { ev.rect.x } else { ev.rect.x + ev.rect.w - track_w }
+                    match ev.kind {
+                        .Start => {
+                            let ratio = pointer_ratio(ev.x, origin_x, track_w, rtl)
+                            let res = range_drag_update(cur_s, cur_e, lo + ratio * span, lo, hi, spec.steps, .None)
+                            .Some(on_event(.PressStart { id: range_id, thumb: res.thumb, start: res.start, end: res.end }))
+                        }
+                        .Move => {
+                            let ratio = pointer_ratio(ev.x, origin_x, track_w, rtl)
+                            let lock = if locked_thumb is .None { RangeThumb.End } else { locked_thumb }
+                            let res = range_drag_update(cur_s, cur_e, lo + ratio * span, lo, hi, spec.steps, lock)
+                            .Some(on_event(.Change { start: res.start, end: res.end }))
+                        }
+                        .End | .Cancel => .Some(on_event(.PressEnd { id: range_id }))
+                    }
+                })
+                let mask = ui.InputMask.of(.Focus).with(.Blur).with(.Key)
+                v.on_input_masked(mask) { move e =>
+                    match e.kind {
+                        .Focus => .Send(on_event(.Focus { id: range_id, thumb: .End }))
+                        .Blur => .Send(on_event(.Blur { id: range_id, thumb: .End }))
+                        .Key { key: k, .. } => {
+                            match range_key_step(cur_s, cur_e, .End, lo, hi, spec.steps, k, rtl) {
+                                .Some((ns, ne)) => {
+                                    if std.f32.abs(ns - cur_s) > 1.0e-6 || std.f32.abs(ne - cur_e) > 1.0e-6 {
+                                        .Send(on_event(.Change { start: ns, end: ne }))
+                                    } else {
+                                        .Take
+                                    }
+                                }
+                                .None => .Pass
+                            }
+                        }
+                        _ => .Pass
+                    }
+                }
+            }
+        }
+    }
+
+    if move outer_col is .Some(og) {
+        v.end(move og)
+    }
+}

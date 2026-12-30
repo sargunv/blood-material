@@ -1,0 +1,555 @@
+namespace material.time_picker_tests
+
+enum Msg {
+    Picker(material.time_picker.TimePickerEvent)
+    HourInput(ui.FieldChange)
+    MinuteInput(ui.FieldChange)
+}
+
+fn wrap_event(ev: material.time_picker.TimePickerEvent) -> Msg {
+    .Picker(ev)
+}
+
+fn wrap_hour(move ch: ui.FieldChange) -> Msg {
+    .HourInput(move ch)
+}
+
+fn wrap_minute(move ch: ui.FieldChange) -> Msg {
+    .MinuteInput(move ch)
+}
+
+struct Harness {
+    state: material.time_picker.TimePickerState = material.time_picker.TimePickerState {
+        hour: 9u8
+        minute: 30u8
+        is_24_hour: false
+        selection: .Hour
+        mode: .Dial
+    }
+    hour_field: ui.TextField = ui.TextField {}
+    minute_field: ui.TextField = ui.TextField {}
+    dark: bool = true
+    rtl: bool = false
+    outer_pad_x: f32 = 16.0
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, f32, f32, f32, f32) {
+    let n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if n == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if n == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            n += 1u64
+        }
+    }
+    (n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+priv fn assert_focus_ring_emitted(quads: [ui.engine.QuadInst], target_r: ui.Rect, vw: f32, vh: f32) {
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            assert r[0u64] <= target_r.x + 1.0 && r[1u64] <= target_r.y + 1.0
+            assert r[0u64] + r[2u64] >= target_r.x + target_r.w - 1.0
+            assert r[1u64] + r[3u64] >= target_r.y + target_r.h - 1.0
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        direction: dir
+        transition: .Inherit
+    })
+    v.col("root", ui.Box {
+        w: .Fill
+        h: .Fill
+        pad: ui.Insets.xy(s.outer_pad_x, 16.0)
+        style: root_st
+    }) { mut v =>
+        material.time_picker.time_picker(
+            mut v, "tp", s.state, s.hour_field, s.minute_field,
+            material.time_picker.TimePickerSpec {},
+            wrap_event, wrap_hour, wrap_minute,
+        )
+    }
+}
+
+fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+fn apply_msg(mut s: Harness, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m {
+        .Picker(ev) => {
+            s.state.apply(ev)
+        }
+        .HourInput(ch) => {
+            let _ = s.hour_field.apply_change(ch)
+            let _ = s.state.apply_hour_text(s.hour_field.value)
+        }
+        .MinuteInput(ch) => {
+            let _ = s.minute_field.apply_change(ch)
+            let _ = s.state.apply_minute_text(s.minute_field.value)
+        }
+    }
+    move cmds
+}
+
+@budget(max_heap_allocs: 0)
+fn zero_alloc_time_math() -> (u8, bool, u8, u8) {
+    let st = material.time_picker.TimePickerState.new(0u8, 15u8, false)
+    let dh0 = st.display_hour()
+    let pm0 = st.is_pm()
+    st.set_period(true)
+    // 12:15 PM -> dial click at 3 o'clock -> 3:15 PM (hour 15)
+    st.set_from_dial_angle(100.0, 0.0, false)
+    let h_after = st.hour
+    st.selection = .Minute
+    // 9 o'clock -> 45 min
+    st.set_from_dial_angle(-100.0, 0.0, false)
+    let m_after = st.minute
+    let _ = st.format_24h()
+    let _ = st.format_display()
+    (dh0, pm0, h_after, m_after)
+}
+
+@budget(max_heap_allocs: 0)
+fn warm_step(mut w: ui.Scene<Msg>, s: Harness, mut sh: ui.Window) {
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.presented.len() > 0u64
+}
+
+test "TimePicker Copy structs obey size budgets" {
+    assert std.mem.size_of<material.time_picker.TimePickerState>() <= 32u64
+    assert std.mem.size_of<material.time_picker.TimePickerEvent>() <= 32u64
+    assert std.mem.size_of<material.time_picker.TimePickerStyle>() <= 64u64
+}
+
+test "Pure TimePickerState math covers 12h/24h display_hour, AM/PM, dial angles, inner ring, and input parsing" {
+    let (dh0, pm0, h_after, m_after) = zero_alloc_time_math()
+    assert dh0 == 12u8
+    assert !pm0
+    assert h_after == 15u8
+    assert m_after == 45u8
+
+    // 12h display_hour & period toggling
+    let s12 = material.time_picker.TimePickerState.new(12u8, 5u8, false)
+    assert s12.display_hour() == 12u8 && s12.is_pm()
+    assert s12.format_display() == "12:05 PM"
+    s12.set_period(false)
+    assert s12.hour == 0u8 && s12.display_hour() == 12u8 && !s12.is_pm()
+    assert s12.format_display() == "12:05 AM"
+    assert s12.format_24h() == "00:05"
+
+    // 24h outer vs inner ring selection
+    let s24 = material.time_picker.TimePickerState.new(0u8, 0u8, true)
+    // 12 o'clock outer -> 00, inner -> 12
+    s24.set_from_dial_angle(0.0, -100.0, false)
+    assert s24.hour == 0u8 && !s24.is_inner_ring()
+    s24.set_from_dial_angle(0.0, -60.0, true)
+    assert s24.hour == 12u8 && s24.is_inner_ring()
+    // 3 o'clock inner -> 15
+    s24.set_from_dial_angle(60.0, 0.0, true)
+    assert s24.hour == 15u8 && s24.display_hour() == 15u8
+    // 6 o'clock outer -> 6
+    s24.set_from_dial_angle(0.0, 100.0, false)
+    assert s24.hour == 6u8 && !s24.is_inner_ring()
+    // 9 o'clock inner -> 21
+    s24.set_from_dial_angle(-60.0, 0.0, true)
+    assert s24.hour == 21u8 && s24.format_display() == "21:00"
+
+    // Step wrapping
+    s24.step(3i32)
+    assert s24.hour == 0u8
+    s24.step(-1i32)
+    assert s24.hour == 23u8
+
+    // Input text parsing & bounds
+    assert s24.apply_hour_text("17") && s24.hour == 17u8
+    assert !s24.apply_hour_text("24")
+    assert s24.apply_minute_text("59") && s24.minute == 59u8
+    assert !s24.apply_minute_text("60")
+    assert !s12.apply_hour_text("0")
+    assert s12.apply_hour_text("11") && s12.hour == 11u8
+}
+
+test "TimePicker Dial Mode (12h & 24h) matches Compose 1.4.0 tokens, ZERO v.tris, two-layer Level3 shadows, and 0 lint/contrast findings (Dark & Light)" {
+    let modes: [(bool, bool); 4] = [(true, false), (false, false), (true, true), (false, true)]
+    for (dark, is_24h) in modes {
+        let s = Harness {
+            state: material.time_picker.TimePickerState.new(if is_24h { 15u8 } else { 9u8 }, 30u8, is_24h)
+            dark
+        }
+        let w = ui.Scene.open<Msg>(1024, 600.0, 720.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 600.0, 720.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let contrast_findings: Vec<ui.LayoutFinding> = []
+        ui.lint_contrast(w, ui.ContrastConfig { theme: if dark { .Dark } else { .Light } }, mut contrast_findings)
+        assert contrast_findings.len() == 0u64
+
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let tp_id = ui.key("root").child("tp")
+        let face_id = tp_id.child("face")
+        let dial_id = material.time_picker.time_dial_id(tp_id)
+
+        let .Some(face_ix) = w.slab.shown.find(face_id) else { assert false; return }
+        assert w.slab.shown.style[face_ix].bg == .Some(sc.surface_container_high)
+        assert w.slab.shown.style[face_ix].radius == 28.0
+        assert w.slab.shown.style[face_ix].transition is .Inherit
+
+        // 256x256 circular clock face in surface_container_highest
+        let .Some(dial_r) = rect_of(w.slab.shown, dial_id) else { assert false; return }
+        assert std.f32.abs(dial_r.w - 256.0) < 0.1 && std.f32.abs(dial_r.h - 256.0) < 0.1
+        let .Some(dial_ix) = w.slab.shown.find(dial_id) else { assert false; return }
+        assert w.slab.shown.style[dial_ix].bg == .Some(sc.surface_container_highest)
+        assert w.slab.shown.style[dial_ix].corners is .Circle
+
+        // 48x48 circular primary handle via v.rect
+        let handle_id = dial_id.child("handle_wrap").child("handle")
+        let .Some(hr) = rect_of(w.slab.shown, handle_id) else { assert false; return }
+        assert std.f32.abs(hr.w - 48.0) < 0.1 && std.f32.abs(hr.h - 48.0) < 0.1
+        let .Some(h_ix) = w.slab.shown.find(handle_id) else { assert false; return }
+        assert w.slab.shown.style[h_ix].bg == .Some(sc.primary)
+
+        // Header selector dimensions: 96x80 (12h) or 114x80 (24h)
+        let hour_btn = face_id.child("display_row").child("hour_btn")
+        let .Some(hbr) = rect_of(w.slab.shown, hour_btn) else { assert false; return }
+        let exp_w: f32 = if is_24h { 114.0 } else { 96.0 }
+        assert std.f32.abs(hbr.w - exp_w) < 0.1 && std.f32.abs(hbr.h - 80.0) < 0.1
+        let .Some(hb_ix) = w.slab.shown.find(hour_btn) else { assert false; return }
+        assert w.slab.shown.style[hb_ix].bg == .Some(sc.primary_container)
+        let .Some(hb_sem) = w.a11y.node(hour_btn) else { assert false; return }
+        assert (hb_sem.flags & ui.SELECTABLE) != 0u8 && (hb_sem.flags & ui.SELECTED) != 0u8
+        let .Some(dial_sem) = w.a11y.node(dial_id) else { assert false; return }
+        assert dial_sem.label > 0u64
+
+        // Encode GPU buffers: assert TWO Level3 shadow quads AND ZERO v.tris!
+        let fb = ui.engine.FrameBuffers.empty()
+        fb.ensure_for(w.slab.v.decl, w.slab.shown)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+        assert fb.tris.len() == 0u64
+        let (n_sh, amb_blur, amb_alpha, key_blur, key_alpha) = count_shadow_quads(fb.quads.view_of())
+        let p3 = material.surface.Shadow.pair_for_level(.Level3, dark)
+        assert n_sh == 2u64
+        assert std.f32.abs(amb_blur - p3.ambient.blur) < 0.1
+        assert std.f32.abs(amb_alpha - p3.ambient.alpha) < 0.02
+        assert std.f32.abs(key_blur - p3.key.blur) < 0.1
+        assert std.f32.abs(key_alpha - p3.key.alpha) < 0.02
+    }
+}
+
+test "TimePicker Dial click, drag scrubbing, 24h inner ring, AM/PM toggle, Hour/Minute switch, and keyboard stepping" {
+    // 1. 12h Dial interaction
+    let s = Harness { state: material.time_picker.TimePickerState.new(9u8, 0u8, false), dark: true }
+    let w = ui.Scene.open<Msg>(1024, 600.0, 720.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let tp_id = ui.key("root").child("tp")
+    let face_id = tp_id.child("face")
+    let dial_id = material.time_picker.time_dial_id(tp_id)
+    let .Some(dr) = rect_of(w.slab.shown, dial_id) else { assert false; return }
+    let cx = dr.x + dr.w * 0.5
+    let cy = dr.y + dr.h * 0.5
+
+    // Drag from 3 o'clock to 6 o'clock on the dial
+    w.input_with(mut s, .Down { x: cx + 100.0, y: cy }, draw_harness, apply_msg)
+    assert s.state.hour == 3u8
+    w.input_with(mut s, .Move { x: cx, y: cy + 100.0 }, draw_harness, apply_msg)
+    assert s.state.hour == 6u8
+    w.input_with(mut s, .Up { x: cx, y: cy + 100.0 }, draw_harness, apply_msg)
+    assert s.state.hour == 6u8
+
+    // Click PM button -> hour shifts 6 -> 18 (6:00 PM)
+    let pm_id = face_id.child("display_row").child("period").child("pm")
+    let .Some(pmr) = rect_of(w.slab.shown, pm_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: pmr.x + pmr.w * 0.5, y: pmr.y + pmr.h * 0.5 }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: pmr.x + pmr.w * 0.5, y: pmr.y + pmr.h * 0.5 }, draw_harness, apply_msg)
+    assert s.state.is_pm() && s.state.hour == 18u8
+
+    // Switch to Minute selection via Minute header box
+    let min_btn = face_id.child("display_row").child("minute_btn")
+    let .Some(mbr) = rect_of(w.slab.shown, min_btn) else { assert false; return }
+    w.input_with(mut s, .Down { x: mbr.x + mbr.w * 0.5, y: mbr.y + mbr.h * 0.5 }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: mbr.x + mbr.w * 0.5, y: mbr.y + mbr.h * 0.5 }, draw_harness, apply_msg)
+    assert s.state.selection is .Minute
+
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Click 9 o'clock on Minute dial -> minute = 45
+    w.input_with(mut s, .Down { x: cx - 100.0, y: cy }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: cx - 100.0, y: cy }, draw_harness, apply_msg)
+    assert s.state.minute == 45u8
+
+    // Keyboard Up/Down stepping on focused dial
+    w.input_with(mut s, .Focus { id: dial_id }, draw_harness, apply_msg)
+    w.input_with(mut s, .Key { key: .Up, mods: ui.Mods {} }, draw_harness, apply_msg)
+    assert s.state.minute == 46u8
+    w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, draw_harness, apply_msg)
+    assert s.state.minute == 45u8
+
+    // 2. 24h Dial inner ring click (r = 65 < 85 -> inner ring 3 o'clock = 15!)
+    s.state = material.time_picker.TimePickerState.new(0u8, 0u8, true)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(dr24) = rect_of(w.slab.shown, dial_id) else { assert false; return }
+    let cx24 = dr24.x + dr24.w * 0.5
+    let cy24 = dr24.y + dr24.h * 0.5
+    w.input_with(mut s, .Down { x: cx24 + 65.0, y: cy24 }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: cx24 + 65.0, y: cy24 }, draw_harness, apply_msg)
+    assert s.state.hour == 15u8 && s.state.is_inner_ring()
+}
+
+test "TimePicker Input Mode matches TimeInputTokens (96x72 fields, 52x72 AM/PM), mode toggle, and live validation" {
+    let s = Harness { state: material.time_picker.TimePickerState.new(9u8, 30u8, false), dark: false }
+    let w = ui.Scene.open<Msg>(1024, 600.0, 720.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let tp_id = ui.key("root").child("tp")
+    let face_id = tp_id.child("face")
+    let toggle_id = face_id.child("footer").child("mode_toggle")
+    let .Some(tr) = rect_of(w.slab.shown, toggle_id) else { assert false; return }
+    assert tr.w >= 48.0 - 0.1 && tr.h >= 48.0 - 0.1
+
+    // Toggle Dial -> Input mode
+    w.input_with(mut s, .Down { x: tr.x + tr.w * 0.5, y: tr.y + tr.h * 0.5 }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: tr.x + tr.w * 0.5, y: tr.y + tr.h * 0.5 }, draw_harness, apply_msg)
+    assert s.state.mode is .Input
+
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 600.0, 720.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    let hframe = face_id.child("input_row").child("hour_col").child("hour_frame")
+    let mframe = face_id.child("input_row").child("min_col").child("min_frame")
+    let pframe = face_id.child("input_row").child("period")
+    let .Some(hr) = rect_of(w.slab.shown, hframe) else { assert false; return }
+    let .Some(mr) = rect_of(w.slab.shown, mframe) else { assert false; return }
+    let .Some(pr) = rect_of(w.slab.shown, pframe) else { assert false; return }
+    assert std.f32.abs(hr.w - 96.0) < 0.1 && std.f32.abs(hr.h - 72.0) < 0.1
+    assert std.f32.abs(mr.w - 96.0) < 0.1 && std.f32.abs(mr.h - 72.0) < 0.1
+    assert std.f32.abs(pr.w - 52.0) < 0.1 && std.f32.abs(pr.h - 72.0) < 0.1
+
+    // Type live into Hour and Minute View.text_field inputs
+    let hin_id = material.time_picker.time_hour_input_id(tp_id)
+    let min_id = material.time_picker.time_minute_input_id(tp_id)
+    w.input_with(mut s, .Focus { id: hin_id }, draw_harness, apply_msg)
+    w.input_with(mut s, .Commit { text: "11" }, draw_harness, apply_msg)
+    assert s.state.hour == 11u8
+
+    w.input_with(mut s, .Focus { id: min_id }, draw_harness, apply_msg)
+    w.input_with(mut s, .Commit { text: "42" }, draw_harness, apply_msg)
+    assert s.state.minute == 42u8
+
+    // Out-of-range input highlights frame with scheme.error and fails is_valid_input
+    assert material.time_picker.is_valid_input(s.state, s.hour_field.value, s.minute_field.value)
+    s.minute_field.set("99")
+    assert !material.time_picker.is_valid_input(s.state, s.hour_field.value, s.minute_field.value)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let sc = material.color.ColorScheme.baseline_light()
+    let .Some(mf_ix) = w.slab.shown.find(mframe) else { assert false; return }
+    assert w.slab.shown.style[mf_ix].border == .Some(sc.error)
+}
+
+test "TimePicker fits cleanly inside narrow 320 px showcase cards (252 pt inner width) and preserves clockwise dial under RTL" {
+    let cases: [(bool, bool, bool, material.time_picker.TimePickerMode); 4] = [
+        (true, false, false, .Dial),
+        (false, true, false, .Dial),
+        (true, false, true, .Dial),
+        (true, false, false, .Input),
+    ]
+    for (dark, rtl, is_24h, mode) in cases {
+        let st = material.time_picker.TimePickerState.new(if is_24h { 15u8 } else { 10u8 }, 20u8, is_24h)
+        st.mode = mode
+        // Simulate 320 px viewport with 34 px horizontal margins/card padding each side -> 252 pt inner width!
+        let s = Harness { state: st, dark, rtl, outer_pad_x: 34.0 }
+        let w = ui.Scene.open<Msg>(1024, 320.0, 728.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 320.0, 728.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let tp_id = ui.key("root").child("tp")
+        let .Some(tp_r) = rect_of(w.slab.shown, tp_id) else { assert false; return }
+        assert tp_r.w <= 252.5
+    }
+}
+
+test "TimePicker emits unclipped focus rings on Clock Dial, AM, and PM selectors with zero sibling occlusion (Dark & Light)" {
+    let modes: [bool; 2] = [true, false]
+    for dark in modes {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(1024, 600.0, 720.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let tp_id = ui.key("root").child("tp")
+        let face_id = tp_id.child("face")
+        let dial_id = material.time_picker.time_dial_id(tp_id)
+        let period_id = face_id.child("display_row").child("period")
+        let am_id = period_id.child("am")
+        let pm_id = period_id.child("pm")
+        let am_anchor = am_id.child("focus_pad").child("focus_anchor")
+        let pm_anchor = pm_id.child("focus_pad").child("focus_anchor")
+
+        // 1. Dial focus ring
+        w.input_with(mut s, .Focus { id: dial_id }, draw_harness, apply_msg)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let fb = ui.engine.FrameBuffers.empty()
+        fb.ensure_for(w.slab.v.decl, w.slab.shown)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+        let .Some(dr) = rect_of(w.slab.shown, dial_id) else { assert false; return }
+        assert_focus_ring_emitted(fb.quads.view_of(), dr, 600.0, 720.0)
+
+        // 2. AM concentric focus ring: strictly inside `am` rect (zero occlusion by `pm`) and `period` clip
+        w.input_with(mut s, .Focus { id: am_id }, draw_harness, apply_msg)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let fb_am = ui.engine.FrameBuffers.empty()
+        fb_am.ensure_for(w.slab.v.decl, w.slab.shown)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb_am)
+        let .Some(am_ar) = rect_of(w.slab.shown, am_anchor) else { assert false; return }
+        let .Some(am_r) = rect_of(w.slab.shown, am_id) else { assert false; return }
+        let .Some(pm_r) = rect_of(w.slab.shown, pm_id) else { assert false; return }
+        assert_focus_ring_emitted(fb_am.quads.view_of(), am_ar, 600.0, 720.0)
+        // Verify ring does not cross into PM sibling!
+        let saw_am_ring = false
+        for q in fb_am.quads.view_of() {
+            let b = std.simd.f16x4.to_array(q.border)
+            let f = std.simd.f16x4.to_array(q.fill)
+            let ink = std.simd.f16x4.to_array(q.second_ink)
+            if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+                let r = std.simd.f32x4.to_array(q.rect)
+                assert r[0u64] >= am_r.x - 0.5 && r[1u64] >= am_r.y - 0.5
+                assert r[0u64] + r[2u64] <= am_r.x + am_r.w + 0.5
+                assert r[1u64] + r[3u64] <= pm_r.y + 0.5
+                saw_am_ring = true
+                break
+            }
+        }
+        assert saw_am_ring
+
+        // 3. PM concentric focus ring: strictly inside `pm` rect and `period` clip
+        w.input_with(mut s, .Focus { id: pm_id }, draw_harness, apply_msg)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let fb_pm = ui.engine.FrameBuffers.empty()
+        fb_pm.ensure_for(w.slab.v.decl, w.slab.shown)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb_pm)
+        let .Some(pm_ar) = rect_of(w.slab.shown, pm_anchor) else { assert false; return }
+        assert_focus_ring_emitted(fb_pm.quads.view_of(), pm_ar, 600.0, 720.0)
+        let saw_pm_ring = false
+        for q in fb_pm.quads.view_of() {
+            let b = std.simd.f16x4.to_array(q.border)
+            let f = std.simd.f16x4.to_array(q.fill)
+            let ink = std.simd.f16x4.to_array(q.second_ink)
+            if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+                let r = std.simd.f32x4.to_array(q.rect)
+                assert r[0u64] >= pm_r.x - 0.5 && r[1u64] >= pm_r.y - 0.5
+                assert r[0u64] + r[2u64] <= pm_r.x + pm_r.w + 0.5
+                assert r[1u64] + r[3u64] <= pm_r.y + pm_r.h + 0.5
+                saw_pm_ring = true
+                break
+            }
+        }
+        assert saw_pm_ring
+    }
+}
+
+test "TimePicker performs zero warm-frame heap allocations across Dial 12h, Dial 24h, and Input" {
+    let s = Harness { state: material.time_picker.TimePickerState.new(9u8, 30u8, false), dark: true }
+    let w = ui.Scene.open<Msg>(1024, 600.0, 720.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    warm_step(mut w, s, mut sh)
+
+    // 24h Dial
+    s.state = material.time_picker.TimePickerState.new(15u8, 45u8, true)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    warm_step(mut w, s, mut sh)
+
+    // Input Mode
+    s.state.mode = .Input
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    warm_step(mut w, s, mut sh)
+}

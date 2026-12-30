@@ -36,11 +36,12 @@ pub enum Page {
     Containment
     Overlays
     Navigation
+    Inputs
 }
 
 @budget(max_heap_allocs: 0)
-pub fn Page.all() -> [Page; 13] {
-    [.Home, .Color, .Typography, .MotionShapes, .Surfaces, .Icons, .Buttons, .Actions, .Progress, .Selection, .Containment, .Overlays, .Navigation]
+pub fn Page.all() -> [Page; 14] {
+    [.Home, .Color, .Typography, .MotionShapes, .Surfaces, .Icons, .Buttons, .Actions, .Progress, .Selection, .Containment, .Overlays, .Navigation, .Inputs]
 }
 
 /// Five primary destinations for the Compact bottom Navigation Bar per M3's 3–5 item rule
@@ -55,7 +56,7 @@ pub fn Page.bar_pages() -> [Page; 5] {
 pub fn Page.in_bar(p: Page) -> bool {
     match p {
         .Home | .Color | .Buttons | .Progress | .Selection => true
-        .Typography | .MotionShapes | .Surfaces | .Icons | .Actions | .Containment | .Overlays | .Navigation => false
+        .Typography | .MotionShapes | .Surfaces | .Icons | .Actions | .Containment | .Overlays | .Navigation | .Inputs => false
     }
 }
 
@@ -75,6 +76,7 @@ pub fn Page.label(p: Page) -> str {
         .Containment => "Containment & Chips"
         .Overlays => "Overlays & Menus"
         .Navigation => "Navigation & Chrome"
+        .Inputs => "Inputs & Pickers"
     }
 }
 
@@ -94,6 +96,7 @@ pub fn Page.short_label(p: Page) -> str {
         .Containment => "Cards"
         .Overlays => "Overlays"
         .Navigation => "Nav"
+        .Inputs => "Inputs"
     }
 }
 
@@ -115,6 +118,7 @@ pub fn Page.compact_title(p: Page) -> str {
         .Containment => "Cards"
         .Overlays => "Overlays"
         .Navigation => "Navigation"
+        .Inputs => "Inputs"
     }
 }
 
@@ -134,6 +138,7 @@ pub fn Page.key(p: Page) -> str {
         .Containment => "nav_containment"
         .Overlays => "nav_overlays"
         .Navigation => "nav_navigation"
+        .Inputs => "nav_inputs"
     }
 }
 
@@ -153,6 +158,7 @@ pub fn Page.wrap_key(p: Page) -> str {
         .Containment => "nav_containment_wrap"
         .Overlays => "nav_overlays_wrap"
         .Navigation => "nav_navigation_wrap"
+        .Inputs => "nav_inputs_wrap"
     }
 }
 
@@ -172,6 +178,7 @@ pub fn Page.page_key(p: Page) -> str {
         .Containment => "page_containment"
         .Overlays => "page_overlays"
         .Navigation => "page_navigation"
+        .Inputs => "page_inputs"
     }
 }
 
@@ -193,6 +200,7 @@ pub fn Page.body_key(p: Page) -> str {
         .Containment => "body_containment"
         .Overlays => "body_overlays"
         .Navigation => "body_navigation"
+        .Inputs => "body_inputs"
     }
 }
 
@@ -212,6 +220,7 @@ pub fn Page.icon(p: Page) -> material.icon.Icon {
         .Containment => .Star
         .Overlays => .Menu
         .Navigation => .Search
+        .Inputs => .Tune
     }
 }
 
@@ -328,12 +337,34 @@ pub enum Action {
     OpenFullScreenSearch
     PickSearchPage { page: Page }
     RailScroll { ev: material.navigation.NavRailScrollEvent }
+    SliderContEv { ev: material.slider.SliderEvent }
+    SliderCenteredEv { ev: material.slider.SliderEvent }
+    SliderDiscreteEv { ev: material.slider.SliderEvent }
+    SliderRangeEv { ev: material.slider.RangeEvent }
+    ToggleTextFieldError
+    FilledFieldAct { act: material.text_field.TextFieldAction }
+    OutlinedFieldAct { act: material.text_field.TextFieldAction }
+    DatePickerEv { ev: material.date_picker.DatePickerEvent }
+    ModalDatePickerEv { ev: material.date_picker.DatePickerEvent }
+    ToggleDateRangeMode
+    OpenModalDatePicker
+    TimePickerEv { ev: material.time_picker.TimePickerEvent }
+    ToggleTime24Hour
+    SetCarouselStrategy { index: u64 }
+    CarouselEv { ev: material.carousel.CarouselEvent }
+    InputsNoop
 }
 
 pub enum Msg {
     Interact(material.surface.PressAction<Action>)
     Direct(Action)
     SearchChange(ui.FieldChange)
+    FilledFieldChange(ui.FieldChange)
+    OutlinedFieldChange(ui.FieldChange)
+    DateInputChange(ui.FieldChange)
+    ModalDateInputChange(ui.FieldChange)
+    TimeHourChange(ui.FieldChange)
+    TimeMinChange(ui.FieldChange)
 }
 
 pub fn wrap_interact(move pa: material.surface.PressAction<Action>) -> Msg {
@@ -571,6 +602,37 @@ pub struct Model {
     pub search_docked_open: bool = false
     pub search_fullscreen_open: bool = false
     pub search_last_pick: str = "None"
+    pub slider_tracker: material.slider.SliderTracker = material.slider.SliderTracker {}
+    pub slider_cont: f32 = 64.0
+    pub slider_centered: f32 = 25.0
+    pub slider_discrete: f32 = 60.0
+    pub slider_range_start: f32 = 22.0
+    pub slider_range_end: f32 = 76.0
+    pub tf_filled: ui.TextField = ui.TextField { value: "blood-material" }
+    pub tf_outlined: ui.TextField = ui.TextField { value: "240" }
+    pub tf_filled_focused: bool = false
+    pub tf_outlined_focused: bool = false
+    pub tf_error: bool = false
+    pub tf_submits: u64 = 0u64
+    pub date_picker: material.date_picker.DatePickerState = material.date_picker.DatePickerState.new(
+        material.date_picker.Date.new(2026i32, 6u8, 15u8),
+        .Some(material.date_picker.Date.new(2026i32, 6u8, 15u8)),
+        false,
+    )
+    pub date_input_field: ui.TextField = ui.TextField { value: "2026-06-15" }
+    pub date_modal_draft: material.date_picker.DatePickerState = material.date_picker.DatePickerState.new(
+        material.date_picker.Date.new(2026i32, 6u8, 15u8),
+        .Some(material.date_picker.Date.new(2026i32, 6u8, 15u8)),
+        false,
+    )
+    pub date_modal_input: ui.TextField = ui.TextField { value: "2026-06-15" }
+    pub date_modal_open: bool = false
+    pub date_last: str = "Ready"
+    pub time_picker: material.time_picker.TimePickerState = material.time_picker.TimePickerState.new(9u8, 30u8, false)
+    pub time_hour_field: ui.TextField = ui.TextField { value: "09" }
+    pub time_min_field: ui.TextField = ui.TextField { value: "30" }
+    pub carousel_state: material.carousel.CarouselState = material.carousel.CarouselState {}
+    pub carousel_strategy: u64 = 0u64
     pub rail_scroll: material.navigation.NavRailScrollState = material.navigation.NavRailScrollState {}
     pub press: material.surface.Press = material.surface.Press {}
     pub scheme: material.color.ColorScheme = material.color.ColorScheme.from_seed(
@@ -893,7 +955,7 @@ priv fn draw_navigation(
             let brand_bg = v.style(ui.Style { bg: .Some(c.primary_container), corners: .Capsule })
             let brand_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(c.on_surface) }))
             let sub_st = v.style(ty.get(.LabelSmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
-            let rail_dests: [material.navigation.NavDestination; 13] = [
+            let rail_dests: [material.navigation.NavDestination; 14] = [
                 material.navigation.NavDestination { id: pages[0].key(), label: if expanded { pages[0].label() } else { pages[0].short_label() }, icon: pages[0].icon() },
                 material.navigation.NavDestination { id: pages[1].key(), label: if expanded { pages[1].label() } else { pages[1].short_label() }, icon: pages[1].icon() },
                 material.navigation.NavDestination { id: pages[2].key(), label: if expanded { pages[2].label() } else { pages[2].short_label() }, icon: pages[2].icon() },
@@ -907,6 +969,7 @@ priv fn draw_navigation(
                 material.navigation.NavDestination { id: pages[10].key(), label: if expanded { pages[10].label() } else { pages[10].short_label() }, icon: pages[10].icon() },
                 material.navigation.NavDestination { id: pages[11].key(), label: if expanded { pages[11].label() } else { pages[11].short_label() }, icon: pages[11].icon() },
                 material.navigation.NavDestination { id: pages[12].key(), label: if expanded { pages[12].label() } else { pages[12].short_label() }, icon: pages[12].icon() },
+                material.navigation.NavDestination { id: pages[13].key(), label: if expanded { pages[13].label() } else { pages[13].short_label() }, icon: pages[13].icon() },
             ]
             let is_dark = s.brightness is .Dark
             material.navigation.press_navigation_rail_scrollable_with(
@@ -1032,6 +1095,7 @@ priv fn draw_top_bar(
     v.key(.Char { ch: 'c' }, ui.Mods {}, .Direct(.SetPage { page: .Containment }))
     v.key(.Char { ch: 'o' }, ui.Mods {}, .Direct(.SetPage { page: .Overlays }))
     v.key(.Char { ch: 'n' }, ui.Mods {}, .Direct(.SetPage { page: .Navigation }))
+    v.key(.Char { ch: 'i' }, ui.Mods {}, .Direct(.SetPage { page: .Inputs }))
 
     let title_role: material.typography.TypeRole = if narrow_bar { .TitleMedium } else { .TitleLarge }
     let title_font = ty.emphasized(title_role).font()
@@ -1043,6 +1107,7 @@ priv fn draw_top_bar(
             .Surfaces => "Surfaces"
             .Overlays => "Overlays"
             .Navigation => "Navigation"
+            .Inputs => "Inputs"
             _ => s.page.label()
         }
     } else {
@@ -1268,6 +1333,11 @@ pub fn draw_settings_pane(
                         material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Search), fill: true, min_touch_target: true },
                         s.press, wrap_interact, .OpenPageFromDrawer { page: .Navigation },
                     )
+                    material.press_toggle_button(
+                        mut v, "mp_inputs", "Inputs", s.page is .Inputs,
+                        material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, icon: .Some(.Tune), fill: true, min_touch_target: true },
+                        s.press, wrap_interact, .OpenPageFromDrawer { page: .Inputs },
+                    )
                 }
             }
         }
@@ -1447,6 +1517,7 @@ priv fn draw_active_page(
         .Containment => draw_page_containment(s, content_wc, mut v)
         .Overlays => draw_page_overlays(s, content_wc, mut v)
         .Navigation => draw_page_navigation(s, content_wc, mut v)
+        .Inputs => draw_page_inputs(s, content_wc, mut v)
     }
 }
 
@@ -2090,6 +2161,115 @@ priv fn apply_action(mut s: Model, action: Action, mut cmds: ui.Cmds<Msg>) {
         .RailScroll { ev } => {
             s.rail_scroll.apply_cmds(ev, mut cmds)
         }
+        .SliderContEv { ev } => {
+            if s.slider_tracker.route(ev) is .Some(val) {
+                s.slider_cont = val
+            }
+        }
+        .SliderCenteredEv { ev } => {
+            if s.slider_tracker.route(ev) is .Some(val) {
+                s.slider_centered = val
+            }
+        }
+        .SliderDiscreteEv { ev } => {
+            if s.slider_tracker.route(ev) is .Some(val) {
+                s.slider_discrete = val
+            }
+        }
+        .SliderRangeEv { ev } => {
+            if s.slider_tracker.route_range(ev) is .Some((st, en)) {
+                s.slider_range_start = st
+                s.slider_range_end = en
+            }
+        }
+        .ToggleTextFieldError => {
+            s.tf_error = !s.tf_error
+        }
+        .FilledFieldAct { act } => {
+            match act {
+                .FocusChanged(f) => { s.tf_filled_focused = f }
+                .TrailingClick => { s.tf_filled.set("") }
+                .Submit => { s.tf_submits += 1u64 }
+            }
+        }
+        .OutlinedFieldAct { act } => {
+            match act {
+                .FocusChanged(f) => { s.tf_outlined_focused = f }
+                .TrailingClick => { s.tf_outlined.set("") }
+                .Submit => { s.tf_submits += 1u64 }
+            }
+        }
+        .DatePickerEv { ev } => {
+            s.date_picker.apply(ev)
+            match ev {
+                .SelectDate(d) => {
+                    s.date_input_field.set(d.format_iso())
+                    s.date_last = "Picked"
+                }
+                _ => {}
+            }
+        }
+        .ModalDatePickerEv { ev } => {
+            s.date_modal_draft.apply(ev)
+            match ev {
+                .SelectDate(d) => {
+                    s.date_modal_input.set(d.format_iso())
+                }
+                .Confirm => {
+                    s.date_picker = s.date_modal_draft
+                    s.date_input_field.set(s.date_modal_input.value)
+                    s.date_modal_open = false
+                    s.date_last = "Confirmed"
+                }
+                .Dismiss => {
+                    s.date_modal_open = false
+                    s.date_last = "Dismissed"
+                }
+                _ => {}
+            }
+        }
+        .ToggleDateRangeMode => {
+            let next = !s.date_picker.range_mode
+            s.date_picker.set_range_mode(next)
+            s.date_last = if next { "Range on" } else { "Single date" }
+        }
+        .OpenModalDatePicker => {
+            s.date_modal_draft = s.date_picker
+            s.date_modal_input.set(s.date_input_field.value)
+            s.date_modal_open = true
+        }
+        .TimePickerEv { ev } => {
+            s.time_picker.apply(ev, false)
+            s.time_hour_field.set(material.time_picker.two_digit(s.time_picker.display_hour()))
+            s.time_min_field.set(material.time_picker.two_digit(s.time_picker.minute))
+        }
+        .ToggleTime24Hour => {
+            s.time_picker.is_24_hour = !s.time_picker.is_24_hour
+            s.time_hour_field.set(material.time_picker.two_digit(s.time_picker.display_hour()))
+        }
+        .SetCarouselStrategy { index } => {
+            s.carousel_strategy = index % 4u64
+            s.carousel_state.scroll_offset = 0.0
+        }
+        .CarouselEv { ev } => {
+            match ev {
+                .Select(ix) => { s.carousel_state.select(ix, DEMO_CAROUSEL_COUNT) }
+                .Prev => { s.carousel_state.step_prev(DEMO_CAROUSEL_COUNT) }
+                .Next => { s.carousel_state.step_next(DEMO_CAROUSEL_COUNT) }
+                .Scrub { avail_w, .. } => {
+                    let eff_w = if avail_w > 0.0 { avail_w } else { material.carousel.DEFAULT_HERO_MAX_ITEM_WIDTH }
+                    s.carousel_state.apply(
+                        ev,
+                        demo_carousel_strategy(s.carousel_strategy),
+                        eff_w,
+                        material.carousel.DEFAULT_ITEM_SPACING,
+                        DEMO_CAROUSEL_COUNT,
+                        s.rtl,
+                    )
+                }
+            }
+        }
+        .InputsNoop => {}
     }
 }
 
@@ -2103,6 +2283,28 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .SearchChange(ch) => {
             let _ = s.search_field.apply_change(ch)
+        }
+        .FilledFieldChange(ch) => {
+            let _ = s.tf_filled.apply_change(ch)
+        }
+        .OutlinedFieldChange(ch) => {
+            let _ = s.tf_outlined.apply_change(ch)
+        }
+        .DateInputChange(ch) => {
+            let _ = s.date_input_field.apply_change(ch)
+            let _ = s.date_picker.apply_input_text(s.date_input_field.value)
+        }
+        .ModalDateInputChange(ch) => {
+            let _ = s.date_modal_input.apply_change(ch)
+            let _ = s.date_modal_draft.apply_input_text(s.date_modal_input.value)
+        }
+        .TimeHourChange(ch) => {
+            let _ = s.time_hour_field.apply_change(ch)
+            let _ = s.time_picker.apply_hour_text(s.time_hour_field.value)
+        }
+        .TimeMinChange(ch) => {
+            let _ = s.time_min_field.apply_change(ch)
+            let _ = s.time_picker.apply_minute_text(s.time_min_field.value)
         }
     }
     move cmds

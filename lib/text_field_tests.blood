@@ -1,0 +1,1060 @@
+namespace material.text_field_tests
+
+enum Msg {
+    FieldEvent(material.text_field.TextFieldEvent)
+    PressChange(ui.FieldChange)
+    PressAction(material.surface.PressAction<material.text_field.TextFieldAction>)
+    FocusOther
+}
+
+fn wrap_event(move ev: material.text_field.TextFieldEvent) -> Msg {
+    .FieldEvent(move ev)
+}
+
+fn wrap_press_change(move ch: ui.FieldChange) -> Msg {
+    .PressChange(move ch)
+}
+
+fn wrap_press_action(move act: material.surface.PressAction<material.text_field.TextFieldAction>) -> Msg {
+    .PressAction(move act)
+}
+
+@derive(Copy, Eq)
+enum Mode {
+    FilledBasic
+    OutlinedBasic
+    FilledRich
+    OutlinedRich
+    FilledEmptyPlaceholder
+    LabellessCounterOnly
+    PressOutlined
+    DisabledBoth
+    ReadOnlyField
+    ReadOnlyStyle
+}
+
+struct Harness {
+    mode: Mode = .FilledBasic
+    dark: bool = true
+    rtl: bool = false
+    focused: bool = false
+    is_error: bool = false
+    field: ui.TextField = ui.TextField {}
+    press: material.surface.Press = material.surface.Press {}
+    trailing_clicks: u64 = 0u64
+    submits: u64 = 0u64
+    focus_events: u64 = 0u64
+    changes: u64 = 0u64
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn count_text_nodes_matching(decl: ui.engine.Decl, expected: str) -> (u64, u64) {
+    let plain_text_count: u64 = 0u64
+    let field_count: u64 = 0u64
+    for i in 0u64..decl.len() {
+        let start = decl.text_at[i].to_u64()
+        let len = decl.text_len[i].to_u64()
+        if len == expected.len() && start + len <= decl.bytes.len() {
+            let slice = decl.bytes.view_of()[start..(start + len)]
+            let eq = true
+            for k in 0u64..expected.len() {
+                if slice[k] != expected.byte(k) {
+                    eq = false
+                    break
+                }
+            }
+            if eq {
+                if decl.kind[i] is ui.engine.Kind.Text {
+                    plain_text_count += 1u64
+                } else if decl.kind[i] is ui.engine.Kind.Button {
+                    field_count += 1u64
+                }
+            }
+        }
+    }
+    (plain_text_count, field_count)
+}
+
+priv fn has_flag_mark(decl: ui.engine.Decl, target_id: ui.Id, flag: u8) -> bool {
+    let target_node: Option<u32> = .None
+    for i in 0u64..decl.len() {
+        if decl.id[i] == target_id {
+            target_node = .Some(i.to_u32())
+            break
+        }
+    }
+    let .Some(node_ix) = target_node else { return false }
+    for mk in decl.marks {
+        if mk.node == node_ix && (mk.flags & flag) != 0u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn text_of_node(decl: ui.engine.Decl, target_id: ui.Id) -> str {
+    for i in 0u64..decl.len() {
+        if decl.id[i] == target_id {
+            let start = decl.text_at[i].to_u64()
+            let len = decl.text_len[i].to_u64()
+            if start + len <= decl.bytes.len() {
+                return std.text.from_utf8_slice(decl.bytes.view_of()[start..(start + len)]) ?? ""
+            }
+        }
+    }
+    ""
+}
+
+priv fn a11y_node_info(a: ui.engine.Access, target_id: ui.Id) -> (bool, u8, str) {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = a.pack_full(mut nodes, mut removed, mut bytes)
+    for n in nodes {
+        if n.id == target_id.bits {
+            let start = n.label_at.to_u64()
+            let end = start + n.label_len.to_u64()
+            let name = if end <= bytes.len() {
+                std.text.from_utf8_slice(bytes.view_of()[start..end]) ?? ""
+            } else {
+                ""
+            }
+            return (true, n.role, name)
+        }
+    }
+    (false, 0u8, "")
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        direction: dir
+        transition: .Inherit
+    })
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 16.0, style: root_st }) { mut v =>
+        match s.mode {
+            .FilledBasic => {
+                material.text_field.text_field(
+                    mut v, "tf", "Email", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Filled
+                        focused: s.focused
+                        is_error: s.is_error
+                        leading_icon: .Some(.Search)
+                        show_clear: true
+                        max_chars: 10u32
+                    },
+                    wrap_event,
+                    material.text_field.TextFieldDecor {
+                        placeholder: "name@example.com"
+                        supporting_text: if s.is_error { "Invalid email" } else { "Work email" }
+                    },
+                )
+            }
+            .OutlinedBasic => {
+                material.text_field.text_field(
+                    mut v, "tf", "Username", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Outlined
+                        focused: s.focused
+                        is_error: s.is_error
+                        leading_icon: .Some(.Info)
+                        show_clear: true
+                        max_chars: 10u32
+                    },
+                    wrap_event,
+                    material.text_field.TextFieldDecor {
+                        placeholder: "Enter handle"
+                        supporting_text: if s.is_error { "Too long" } else { "Public handle" }
+                    },
+                )
+            }
+            .FilledRich => {
+                material.text_field.text_field(
+                    mut v, "tf", "Budget", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Filled
+                        focused: s.focused
+                        is_error: s.is_error
+                        leading_icon: .Some(.Tune)
+                        trailing_icon: .Some(.Info)
+                        trailing_interactive: true
+                        max_chars: 12u32
+                    },
+                    wrap_event,
+                    material.text_field.TextFieldDecor {
+                        placeholder: "128"
+                        prefix: "$"
+                        suffix: "USD"
+                        supporting_text: "Monthly cap"
+                        trailing_label: "Budget info"
+                    },
+                )
+            }
+            .OutlinedRich => {
+                material.text_field.text_field(
+                    mut v, "tf", "Amount", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Outlined
+                        focused: s.focused
+                        is_error: s.is_error
+                        leading_icon: .Some(.Tune)
+                        trailing_icon: .Some(.Close)
+                        trailing_interactive: true
+                        max_chars: 12u32
+                    },
+                    wrap_event,
+                    material.text_field.TextFieldDecor {
+                        placeholder: "0.00"
+                        prefix: "$"
+                        suffix: "kg"
+                        supporting_text: "Net weight"
+                        trailing_label: "Clear amount"
+                    },
+                )
+            }
+            .FilledEmptyPlaceholder => {
+                material.text_field.text_field(
+                    mut v, "tf", "Display name", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Filled
+                        focused: s.focused
+                    },
+                    wrap_event,
+                )
+            }
+            .LabellessCounterOnly => {
+                material.text_field.text_field(
+                    mut v, "tf_f", "", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Filled
+                        focused: s.focused
+                        max_chars: 16u32
+                    },
+                    wrap_event,
+                    material.text_field.TextFieldDecor {
+                        placeholder: "Quick note"
+                    },
+                )
+                material.text_field.text_field(
+                    mut v, "tf_o", "", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Outlined
+                        focused: s.focused
+                        max_chars: 16u32
+                    },
+                    wrap_event,
+                    material.text_field.TextFieldDecor {
+                        placeholder: "Tag"
+                    },
+                )
+            }
+            .PressOutlined => {
+                material.text_field.press_text_field(
+                    mut v, "tf", "Query", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Outlined
+                        focused: s.focused
+                        is_error: s.is_error
+                        show_clear: true
+                        max_chars: 20u32
+                    },
+                    s.press,
+                    wrap_press_change,
+                    wrap_press_action,
+                    material.text_field.TextFieldDecor {
+                        placeholder: "Type query"
+                        supporting_text: "Press clear"
+                    },
+                )
+            }
+            .DisabledBoth => {
+                material.text_field.text_field(
+                    mut v, "tf_filled", "Locked filled", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Filled
+                        disabled: true
+                        leading_icon: .Some(.Info)
+                        trailing_icon: .Some(.Close)
+                        trailing_interactive: true
+                        max_chars: 16u32
+                    },
+                    wrap_event,
+                    material.text_field.TextFieldDecor {
+                        placeholder: "Unavailable"
+                        supporting_text: "Read-only archive"
+                    },
+                )
+                material.text_field.text_field(
+                    mut v, "tf_outlined", "Locked outlined", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Outlined
+                        disabled: true
+                        leading_icon: .Some(.Info)
+                        trailing_icon: .Some(.Close)
+                        trailing_interactive: true
+                    },
+                    wrap_event,
+                    material.text_field.TextFieldDecor {
+                        placeholder: "Unavailable"
+                        supporting_text: "Disabled field"
+                    },
+                )
+            }
+            .ReadOnlyField => {
+                material.text_field.text_field(
+                    mut v, "tf", "Account ID", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Outlined
+                        focused: s.focused
+                        read_only: true
+                    },
+                    wrap_event,
+                    material.text_field.TextFieldDecor {
+                        supporting_text: "Immutable ID"
+                    },
+                )
+            }
+            .ReadOnlyStyle => {
+                material.text_field.text_field(
+                    mut v, "tf", "Token", s.field,
+                    material.text_field.TextFieldStyle {
+                        variant: .Filled
+                        read_only: true
+                    },
+                    wrap_event,
+                    material.text_field.TextFieldDecor {
+                        supporting_text: "Style read-only"
+                    },
+                )
+            }
+        }
+
+        material.button(
+            mut v, "other", "Other",
+            material.ButtonStyle { variant: .Tonal, size: .Small },
+            .FocusOther,
+        )
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn apply_msg(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .FieldEvent(.Change(ch)) | .PressChange(ch) => {
+            s.changes += 1u64
+            let _ = s.field.apply_change(ch)
+        }
+        .FieldEvent(.FocusChanged(f)) => {
+            s.focused = f
+            s.focus_events += 1u64
+        }
+        .FieldEvent(.TrailingClick) => {
+            s.trailing_clicks += 1u64
+            s.field.set("")
+        }
+        .FieldEvent(.Submit) => {
+            s.submits += 1u64
+        }
+        .PressAction(act) => {
+            if s.press.route(move act) is .Some(a) {
+                match a {
+                    .FocusChanged(f) => {
+                        s.focused = f
+                        s.focus_events += 1u64
+                    }
+                    .TrailingClick => {
+                        s.trailing_clicks += 1u64
+                        s.field.set("")
+                    }
+                    .Submit => {
+                        s.submits += 1u64
+                    }
+                }
+            }
+        }
+        .FocusOther => ()
+    }
+    move cmds
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_zero_alloc_tokens_and_counters() {
+    let sh = material.shape.Shapes.baseline()
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+
+        // Filled resting / hover / focused / error / disabled.
+        let fr = material.text_field.resolve_tokens(sc, sh, .Filled, material.text_field.TextFieldState {})
+        assert fr.container == .Some(sc.surface_container_highest)
+        assert fr.indicator == sc.on_surface_variant
+        assert fr.indicator_hover == sc.on_surface
+        assert fr.indicator_focused == sc.primary
+        assert fr.indicator_w == 1.0
+        assert fr.input_text == sc.on_surface
+        assert fr.placeholder == sc.on_surface_variant
+        assert fr.label == sc.on_surface_variant
+        assert fr.label_focused == sc.primary
+        assert fr.label_hover == sc.on_surface_variant
+        assert fr.caret == sc.primary
+        assert fr.leading_icon == sc.on_surface_variant
+        assert fr.trailing_icon == sc.on_surface_variant
+        assert fr.supporting_text == sc.on_surface_variant
+        assert fr.shape == material.shape.Shape.top(4.0)
+        assert fr.min_height == 56.0
+
+        let fh = material.text_field.resolve_tokens(sc, sh, .Filled, material.text_field.TextFieldState { hovered: true })
+        assert fh.indicator == sc.on_surface
+        assert fh.indicator_w == 1.0
+        assert fh.label == sc.on_surface_variant
+
+        let ff = material.text_field.resolve_tokens(sc, sh, .Filled, material.text_field.TextFieldState { focused: true })
+        assert ff.indicator == sc.primary
+        assert ff.indicator_w == 2.0
+        assert ff.label == sc.primary
+
+        let fe = material.text_field.resolve_tokens(sc, sh, .Filled, material.text_field.TextFieldState { is_error: true })
+        assert fe.indicator == sc.error
+        assert fe.indicator_w == 1.0
+        assert fe.label == sc.error
+        assert fe.leading_icon == sc.on_surface_variant
+        assert fe.trailing_icon == sc.error
+        assert fe.supporting_text == sc.error
+        assert fe.caret == sc.error
+
+        let feh = material.text_field.resolve_tokens(sc, sh, .Filled, material.text_field.TextFieldState { is_error: true, hovered: true })
+        assert feh.indicator == sc.on_error_container
+        assert feh.label == sc.on_error_container
+        assert feh.trailing_icon == sc.on_error_container
+        assert feh.supporting_text == sc.error
+
+        let fef = material.text_field.resolve_tokens(sc, sh, .Filled, material.text_field.TextFieldState { is_error: true, focused: true })
+        assert fef.indicator == sc.error
+        assert fef.indicator_w == 2.0
+        assert fef.label == sc.error
+        assert fef.trailing_icon == sc.error
+
+        let fd = material.text_field.resolve_tokens(sc, sh, .Filled, material.text_field.TextFieldState { disabled: true })
+        assert fd.container == .Some(sc.on_surface.with_alpha(0.04))
+        assert fd.indicator == sc.on_surface.with_alpha(0.38)
+        assert fd.indicator_w == 1.0
+        assert fd.input_text == sc.on_surface.with_alpha(0.38)
+        assert fd.label == sc.on_surface.with_alpha(0.38)
+        assert fd.leading_icon == sc.on_surface.with_alpha(0.38)
+        assert fd.trailing_icon == sc.on_surface.with_alpha(0.38)
+        assert fd.supporting_text == sc.on_surface.with_alpha(0.38)
+
+        // Outlined resting / hover / focused / error / disabled.
+        let or_ = material.text_field.resolve_tokens(sc, sh, .Outlined, material.text_field.TextFieldState {})
+        assert or_.container is .None
+        assert or_.indicator == sc.outline
+        assert or_.indicator_hover == sc.on_surface
+        assert or_.indicator_focused == sc.primary
+        assert or_.indicator_w == 1.0
+        assert or_.label == sc.on_surface_variant
+        assert or_.label_hover == sc.on_surface
+        assert or_.shape == sh.get(.ExtraSmall)
+        assert or_.min_height == 56.0
+
+        let oh = material.text_field.resolve_tokens(sc, sh, .Outlined, material.text_field.TextFieldState { hovered: true })
+        assert oh.indicator == sc.on_surface
+        assert oh.indicator_w == 1.0
+        assert oh.label == sc.on_surface
+
+        let of = material.text_field.resolve_tokens(sc, sh, .Outlined, material.text_field.TextFieldState { focused: true })
+        assert of.indicator == sc.primary
+        assert of.indicator_w == 2.0
+        assert of.label == sc.primary
+
+        let oe = material.text_field.resolve_tokens(sc, sh, .Outlined, material.text_field.TextFieldState { is_error: true })
+        assert oe.indicator == sc.error
+        assert oe.indicator_w == 1.0
+        assert oe.label == sc.error
+        assert oe.leading_icon == sc.on_surface_variant
+        assert oe.trailing_icon == sc.error
+        assert oe.supporting_text == sc.error
+
+        let oeh = material.text_field.resolve_tokens(sc, sh, .Outlined, material.text_field.TextFieldState { is_error: true, hovered: true })
+        assert oeh.indicator == sc.on_error_container
+        assert oeh.label == sc.on_error_container
+        assert oeh.trailing_icon == sc.on_error_container
+
+        let od = material.text_field.resolve_tokens(sc, sh, .Outlined, material.text_field.TextFieldState { disabled: true })
+        assert od.container is .None
+        assert od.indicator == sc.on_surface.with_alpha(0.12)
+        assert od.indicator_w == 1.0
+        assert od.input_text == sc.on_surface.with_alpha(0.38)
+        assert od.label == sc.on_surface.with_alpha(0.38)
+    }
+
+    // Zero-alloc char count, over-limit, and counter formatting.
+    assert material.text_field.char_count("") == 0u64
+    assert material.text_field.char_count("hello") == 5u64
+    assert material.text_field.char_count("café") == 4u64
+    assert !material.text_field.is_over_limit("hello", 0u32)
+    assert !material.text_field.is_over_limit("hello", 5u32)
+    assert material.text_field.is_over_limit("hello!", 5u32)
+    assert material.text_field.format_char_counter(0u64, 32u32) == "0 / 32"
+    assert material.text_field.format_char_counter(12u64, 32u32) == "12 / 32"
+}
+
+test "pure Compose 1.4.0 text field token resolver and char counter match spec with zero allocations" {
+    check_zero_alloc_tokens_and_counters()
+}
+
+test "all Copy text field types stay <= 64 bytes" {
+    assert std.mem.size_of<material.text_field.TextFieldVariant>() <= 64u64
+    assert std.mem.size_of<material.text_field.TextFieldAction>() <= 64u64
+    assert std.mem.size_of<material.text_field.TextFieldState>() <= 64u64
+    assert std.mem.size_of<material.text_field.TextFieldStyle>() <= 64u64
+}
+
+test "Filled and Outlined text fields satisfy 56 pt height, non-overlapping label, zero duplicate placeholder, and strict lint in Dark and Light" {
+    for dark in [true, false] {
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+
+        // Filled
+        let sf = Harness { mode: .FilledBasic, dark }
+        let wf = ui.Scene.open<Msg>(512, 640.0, 400.0)
+        wf.prefer(.Instant)
+        let shf = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = wf.step_with(sf, mut shf, ui.OutlineText {}, draw_harness)
+
+        let f_findings = ui.lint_layout(wf, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 640.0, 400.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert f_findings.len() == 0u64
+
+        let f_contrast: Vec<ui.LayoutFinding> = []
+        ui.lint_contrast(wf, ui.ContrastConfig { theme: if dark { .Dark } else { .Light } }, mut f_contrast)
+        assert f_contrast.len() == 0u64
+
+        let tf_id = ui.key("root").child("tf")
+        let box_id = tf_id.child("box")
+        let ind_id = box_id.child("indicator")
+        let lbl_id = box_id.child("row").child("main").child("label")
+        let inp_id = material.text_field.input_id(tf_id)
+
+        let .Some(box_r) = rect_of(wf.slab.shown, box_id) else { assert false; return }
+        let .Some(lbl_r) = rect_of(wf.slab.shown, lbl_id) else { assert false; return }
+        let .Some(inp_r) = rect_of(wf.slab.shown, inp_id) else { assert false; return }
+        let .Some(ind_r) = rect_of(wf.slab.shown, ind_id) else { assert false; return }
+
+        assert std.f32.abs(box_r.h - 56.0) < 0.1
+        assert lbl_r.y + lbl_r.h <= inp_r.y + 0.1
+        assert inp_r.y + inp_r.h < ind_r.y + 0.1
+        assert std.f32.abs(ind_r.h - 1.0) < 0.1
+
+        let .Some(box_ix) = wf.slab.shown.find(box_id) else { assert false; return }
+        assert wf.slab.shown.style[box_ix].bg == .Some(sc.surface_container_highest)
+        assert wf.slab.shown.style[box_ix].radii == .Some(ui.CornerRadii.new(4.0, 4.0, 0.0, 0.0))
+        assert wf.slab.shown.style[box_ix].transition is .Inherit
+
+        let .Some(ind_ix) = wf.slab.shown.find(ind_id) else { assert false; return }
+        assert wf.slab.shown.style[ind_ix].bg == .Some(sc.on_surface_variant)
+
+        // Live View.text_field must use explicit transparent bg (alpha == 0.0) so pkg/ui
+        // does not paint a default white/dark Kind.Button box over surface_container_highest.
+        let .Some(finp_ix) = wf.slab.shown.find(inp_id) else { assert false; return }
+        assert wf.slab.shown.style[finp_ix].bg is .Some(c) && c.a == 0.0
+
+        // Zero duplicate Blood v.text placeholder over v.text_field!
+        let (plain_n, field_n) = count_text_nodes_matching(wf.slab.v.decl, "name@example.com")
+        assert plain_n == 0u64 && field_n == 1u64
+
+        // Outlined
+        let so = Harness { mode: .OutlinedBasic, dark }
+        let wo = ui.Scene.open<Msg>(512, 640.0, 400.0)
+        wo.prefer(.Instant)
+        let sho = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = wo.step_with(so, mut sho, ui.OutlineText {}, draw_harness)
+
+        let o_findings = ui.lint_layout(wo, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 640.0, 400.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert o_findings.len() == 0u64
+
+        let o_contrast: Vec<ui.LayoutFinding> = []
+        ui.lint_contrast(wo, ui.ContrastConfig { theme: if dark { .Dark } else { .Light } }, mut o_contrast)
+        assert o_contrast.len() == 0u64
+
+        let above_id = tf_id.child("above_label")
+        let .Some(abv_r) = rect_of(wo.slab.shown, above_id) else { assert false; return }
+        let .Some(obox_r) = rect_of(wo.slab.shown, box_id) else { assert false; return }
+        let .Some(oinp_r) = rect_of(wo.slab.shown, inp_id) else { assert false; return }
+
+        assert std.f32.abs(obox_r.h - 56.0) < 0.1
+        assert abv_r.y + abv_r.h <= obox_r.y + 0.1
+        assert oinp_r.y >= obox_r.y + 2.0
+        assert oinp_r.y + oinp_r.h <= obox_r.y + obox_r.h - 2.0
+
+        let .Some(obox_ix) = wo.slab.shown.find(box_id) else { assert false; return }
+        assert wo.slab.shown.style[obox_ix].bg is .None
+        assert wo.slab.shown.style[obox_ix].border == .Some(sc.outline)
+        assert std.f32.abs(wo.slab.shown.style[obox_ix].border_w - 1.0) < 0.05
+        assert wo.slab.shown.style[obox_ix].radius == 4.0
+        assert wo.slab.shown.style[obox_ix].transition is .Inherit
+
+        let .Some(oinp_ix) = wo.slab.shown.find(inp_id) else { assert false; return }
+        assert wo.slab.shown.style[oinp_ix].bg is .Some(c) && c.a == 0.0
+
+        let (o_plain_n, o_field_n) = count_text_nodes_matching(wo.slab.v.decl, "Enter handle")
+        assert o_plain_n == 0u64 && o_field_n == 1u64
+    }
+
+    // Empty placeholder falls back to label as native hint without overlapping label row.
+    let se = Harness { mode: .FilledEmptyPlaceholder, dark: true }
+    let we = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    we.prefer(.Instant)
+    let she = ui.Window.headless(.Dark)
+    let _ = we.step_with(se, mut she, ui.OutlineText {}, draw_harness)
+    let (ep_plain, ep_field) = count_text_nodes_matching(we.slab.v.decl, "Display name")
+    // 1 plain text in top label row + 1 field hint node (non-overlapping rects).
+    assert ep_plain == 1u64 && ep_field == 1u64
+}
+
+test "live TextField focus tracking, editing, char counter, auto over-limit error, Enter submit, clear button, and press_text_field ripple" {
+    let s = Harness { mode: .FilledBasic, dark: true }
+    let w = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let sc = material.color.ColorScheme.baseline_dark()
+    let tf_id = ui.key("root").child("tf")
+    let box_id = tf_id.child("box")
+    let ind_id = box_id.child("indicator")
+    let lbl_txt_id = box_id.child("row").child("main").child("label").child("text")
+    let inp_id = material.text_field.input_id(tf_id)
+    let trail_id = material.text_field.trailing_id(tf_id)
+    let ctr_id = tf_id.child("supporting_row").child("counter")
+    let other_id = ui.key("root").child("other")
+
+    // Empty initially: clear button hidden, counter reads "0 / 10".
+    assert w.slab.shown.find(trail_id) is .None
+    assert text_of_node(w.slab.v.decl, ctr_id) == "0 / 10"
+
+    // Focus -> FocusChanged(true) -> 2 pt primary indicator & primary label!
+    w.input_with(mut s, .Focus { id: inp_id }, draw_harness, apply_msg)
+    assert s.focused && s.focus_events == 1u64
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ind_r_f) = rect_of(w.slab.shown, ind_id) else { assert false; return }
+    assert std.f32.abs(ind_r_f.h - 2.0) < 0.1
+    let .Some(ind_ix_f) = w.slab.shown.find(ind_id) else { assert false; return }
+    assert w.slab.shown.style[ind_ix_f].bg == .Some(sc.primary)
+    let .Some(lbl_ix_f) = w.slab.shown.find(lbl_txt_id) else { assert false; return }
+    assert w.slab.shown.style[lbl_ix_f].color == .Some(sc.primary)
+
+    // Type "hello" -> live value, on_surface ink, "5 / 10" counter, 48x48 Clear button appears!
+    w.input_with(mut s, .Commit { text: "hello" }, draw_harness, apply_msg)
+    assert s.field.value == "hello" && s.changes >= 1u64
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert text_of_node(w.slab.v.decl, ctr_id) == "5 / 10"
+    let .Some(inp_ix) = w.slab.shown.find(inp_id) else { assert false; return }
+    assert w.slab.shown.style[inp_ix].color == .Some(sc.on_surface)
+    let .Some(clr_r) = rect_of(w.slab.shown, trail_id) else { assert false; return }
+    assert std.f32.abs(clr_r.w - 48.0) < 0.1 && std.f32.abs(clr_r.h - 48.0) < 0.1
+
+    // Press Enter -> Submit!
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_harness, apply_msg)
+    assert s.submits == 1u64
+
+    // Type 6 more chars -> "hello123456" (11 / 10) -> automatically triggers error colors!
+    w.input_with(mut s, .Commit { text: "123456" }, draw_harness, apply_msg)
+    assert s.field.value == "hello123456"
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert text_of_node(w.slab.v.decl, ctr_id) == "11 / 10"
+    let .Some(ind_ix_e) = w.slab.shown.find(ind_id) else { assert false; return }
+    assert w.slab.shown.style[ind_ix_e].bg == .Some(sc.error)
+    let .Some(ctr_ix_e) = w.slab.shown.find(ctr_id) else { assert false; return }
+    assert w.slab.shown.style[ctr_ix_e].color == .Some(sc.error)
+
+    // Click 48x48 Clear button -> TrailingClick clears text and hides clear button.
+    let ccx = clr_r.x + clr_r.w * 0.5
+    let ccy = clr_r.y + clr_r.h * 0.5
+    w.input_with(mut s, .Down { x: ccx, y: ccy }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: ccx, y: ccy }, draw_harness, apply_msg)
+    assert s.trailing_clicks == 1u64 && s.field.value == ""
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(trail_id) is .None
+
+    // Move focus away -> FocusChanged(false) -> 1 pt resting indicator.
+    w.input_with(mut s, .Focus { id: other_id }, draw_harness, apply_msg)
+    assert !s.focused
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ind_r_u) = rect_of(w.slab.shown, ind_id) else { assert false; return }
+    assert std.f32.abs(ind_r_u.h - 1.0) < 0.1
+
+    // press_text_field tracks Press down/up ripple on trailing button.
+    let sp = Harness { mode: .PressOutlined, dark: false }
+    sp.field.set("abc")
+    let wp = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    wp.prefer(.Instant)
+    let shp = ui.Window.headless(.Light)
+    let _ = wp.step_with(sp, mut shp, ui.OutlineText {}, draw_harness)
+    let .Some(pt_r) = rect_of(wp.slab.shown, trail_id) else { assert false; return }
+    let px = pt_r.x + pt_r.w * 0.5
+    let py = pt_r.y + pt_r.h * 0.5
+    wp.input_with(mut sp, .Down { x: px, y: py }, draw_harness, apply_msg)
+    assert sp.press.is_pressed(trail_id)
+    wp.input_with(mut sp, .Up { x: px, y: py }, draw_harness, apply_msg)
+    assert !sp.press.is_pressed(trail_id)
+    assert sp.trailing_clicks == 1u64 && sp.field.value == ""
+}
+
+test "disabled and read-only text fields enforce non-editability, disabled tokens, and zero lint/contrast findings" {
+    for dark in [true, false] {
+        let s = Harness { mode: .DisabledBoth, dark }
+        s.field.set("Locked value")
+        let w = ui.Scene.open<Msg>(512, 640.0, 480.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 640.0, 480.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let contrast: Vec<ui.LayoutFinding> = []
+        ui.lint_contrast(w, ui.ContrastConfig { theme: if dark { .Dark } else { .Light } }, mut contrast)
+        assert contrast.len() == 0u64
+
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let filled_id = ui.key("root").child("tf_filled")
+        let outlined_id = ui.key("root").child("tf_outlined")
+        assert has_flag_mark(w.slab.v.decl, filled_id, ui.DISABLED)
+        assert has_flag_mark(w.slab.v.decl, outlined_id, ui.DISABLED)
+
+        let .Some(fbox_ix) = w.slab.shown.find(filled_id.child("box")) else { assert false; return }
+        assert w.slab.shown.style[fbox_ix].bg == .Some(sc.on_surface.with_alpha(0.04))
+
+        let .Some(obox_ix) = w.slab.shown.find(outlined_id.child("box")) else { assert false; return }
+        assert w.slab.shown.style[obox_ix].bg is .None
+        assert w.slab.shown.style[obox_ix].border == .Some(sc.on_surface.with_alpha(0.12))
+
+        // Clicking disabled trailing icon emits zero TrailingClick events.
+        let .Some(tr_r) = rect_of(w.slab.shown, material.text_field.trailing_id(filled_id)) else { assert false; return }
+        w.input_with(mut s, .Down { x: tr_r.x + tr_r.w * 0.5, y: tr_r.y + tr_r.h * 0.5 }, draw_harness, apply_msg)
+        w.input_with(mut s, .Up { x: tr_r.x + tr_r.w * 0.5, y: tr_r.y + tr_r.h * 0.5 }, draw_harness, apply_msg)
+        assert s.trailing_clicks == 0u64
+    }
+
+    // Native field.read_only = true: focusable, READ_ONLY mark, edits blocked.
+    let sr = Harness { mode: .ReadOnlyField, dark: true }
+    sr.field.set("ACC-42")
+    sr.field.read_only = true
+    let wr = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    wr.prefer(.Instant)
+    let shr = ui.Window.headless(.Dark)
+    let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_harness)
+    let ro_inp = material.text_field.input_id(ui.key("root").child("tf"))
+    assert has_flag_mark(wr.slab.v.decl, ro_inp, ui.READ_ONLY)
+    wr.input_with(mut sr, .Focus { id: ro_inp }, draw_harness, apply_msg)
+    wr.input_with(mut sr, .Commit { text: "MUTATE" }, draw_harness, apply_msg)
+    assert sr.field.value == "ACC-42"
+
+    // Style-only read_only: true (even with field.read_only == false): READ_ONLY mark, edits blocked.
+    let ss = Harness { mode: .ReadOnlyStyle, dark: false }
+    ss.field.set("TOK-99")
+    let ws = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    ws.prefer(.Instant)
+    let shs = ui.Window.headless(.Light)
+    let _ = ws.step_with(ss, mut shs, ui.OutlineText {}, draw_harness)
+    assert has_flag_mark(ws.slab.v.decl, ro_inp, ui.READ_ONLY)
+    let ro_findings = ui.lint_layout(ws, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 640.0, 400.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert ro_findings.len() == 0u64
+}
+
+test "Filled and Outlined text fields mirror cleanly under RTL and fit narrow 320 px viewports with zero lint findings" {
+    for mode in [Mode.FilledRich, Mode.OutlinedRich] {
+        let s = Harness { mode, dark: false, rtl: true, is_error: true }
+        s.field.set("42")
+        let w = ui.Scene.open<Msg>(512, 320.0, 480.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 320.0, 480.0)
+            theme: .Light
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let tf_id = ui.key("root").child("tf")
+        let row_id = tf_id.child("box").child("row")
+        let ir_id = row_id.child("main").child("input_row")
+        let .Some(lead_r) = rect_of(w.slab.shown, row_id.child("leading")) else { assert false; return }
+        let .Some(pref_r) = rect_of(w.slab.shown, ir_id.child("prefix")) else { assert false; return }
+        let .Some(inp_r) = rect_of(w.slab.shown, ir_id.child("input")) else { assert false; return }
+        let .Some(suff_r) = rect_of(w.slab.shown, ir_id.child("suffix")) else { assert false; return }
+        let .Some(trail_r) = rect_of(w.slab.shown, row_id.child("trailing")) else { assert false; return }
+        let .Some(sup_r) = rect_of(w.slab.shown, tf_id.child("supporting_row").child("supporting")) else { assert false; return }
+        let .Some(ctr_r) = rect_of(w.slab.shown, tf_id.child("supporting_row").child("counter")) else { assert false; return }
+
+        // RTL horizontal ordering: leading > prefix > input > suffix > trailing; supporting > counter.
+        assert lead_r.x > pref_r.x
+        assert pref_r.x > inp_r.x
+        assert inp_r.x > suff_r.x
+        assert suff_r.x > trail_r.x
+        assert sup_r.x > ctr_r.x
+    }
+
+    // Asymmetric RTL padding verification (leading icon on right = 4 pt, no trailing icon on left = 16 pt).
+    let sa = Harness { mode: .FilledBasic, dark: false, rtl: true }
+    let wa = ui.Scene.open<Msg>(512, 320.0, 480.0)
+    wa.prefer(.Instant)
+    let sha = ui.Window.headless(.Light)
+    let _ = wa.step_with(sa, mut sha, ui.OutlineText {}, draw_harness)
+    let tf_id = ui.key("root").child("tf")
+    let .Some(box_r) = rect_of(wa.slab.shown, tf_id.child("box")) else { assert false; return }
+    let .Some(lead_r) = rect_of(wa.slab.shown, tf_id.child("box").child("row").child("leading")) else { assert false; return }
+    let .Some(inp_r) = rect_of(wa.slab.shown, material.text_field.input_id(tf_id)) else { assert false; return }
+    assert std.f32.abs((box_r.x + box_r.w) - (lead_r.x + lead_r.w) - 4.0) < 0.5
+    assert std.f32.abs((inp_r.x - box_r.x) - 16.0) < 0.5
+}
+
+test "label-less counter-only fields, Outlined focus/error styling, and MotionPref.Full spring interpolation work cleanly" {
+    // Label-less Filled and Outlined with counter-only supporting row.
+    let sl = Harness { mode: .LabellessCounterOnly, dark: true }
+    sl.field.set("note")
+    let wl = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    wl.prefer(.Instant)
+    let shl = ui.Window.headless(.Dark)
+    let _ = wl.step_with(sl, mut shl, ui.OutlineText {}, draw_harness)
+    let ll_findings = ui.lint_layout(wl, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 640.0, 400.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert ll_findings.len() == 0u64
+    let f_id = ui.key("root").child("tf_f")
+    let o_id = ui.key("root").child("tf_o")
+    assert wl.slab.shown.find(f_id.child("box").child("row").child("main").child("label")) is .None
+    assert wl.slab.shown.find(o_id.child("above_label")) is .None
+    assert text_of_node(wl.slab.v.decl, f_id.child("supporting_row").child("counter")) == "4 / 16"
+    assert text_of_node(wl.slab.v.decl, o_id.child("supporting_row").child("counter")) == "4 / 16"
+
+    // Outlined focus & error border transitions + MotionPref.Full spring mid-flight progression.
+    let so = Harness { mode: .OutlinedBasic, dark: false, focused: false, is_error: false }
+    let wo = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    wo.prefer(.Full)
+    let sho = ui.Window.headless(.Light)
+    let _ = wo.step_with(so, mut sho, ui.OutlineText {}, draw_harness)
+
+    let sc = material.color.ColorScheme.baseline_light()
+    let tf_id = ui.key("root").child("tf")
+    let box_id = tf_id.child("box")
+    let .Some(b0) = wo.slab.shown.find(box_id) else { assert false; return }
+    assert std.f32.abs(wo.slab.shown.style[b0].border_w - 1.0) < 0.05
+    assert wo.slab.shown.style[b0].border == .Some(sc.outline)
+
+    // Focus under MotionPref.Full: mid-flight border width smoothly animates between 1.0 and 2.0.
+    so.focused = true
+    wo.invalidate()
+    let _ = wo.step_with(so, mut sho, ui.OutlineText {}, draw_harness)
+    wo.input_with(mut so, .Tick { now_ns: 24_000_000u64 }, draw_harness, apply_msg)
+    let _ = wo.step_with(so, mut sho, ui.OutlineText {}, draw_harness)
+    let .Some(b_mid) = wo.slab.shown.find(box_id) else { assert false; return }
+    let mid_w = wo.slab.shown.style[b_mid].border_w
+    assert mid_w > 1.01 && mid_w <= 2.01
+
+    // Settled after 800 ms: exact 2.0 pt primary border.
+    wo.input_with(mut so, .Tick { now_ns: 800_000_000u64 }, draw_harness, apply_msg)
+    let _ = wo.step_with(so, mut sho, ui.OutlineText {}, draw_harness)
+    let .Some(b_end) = wo.slab.shown.find(box_id) else { assert false; return }
+    assert std.f32.abs(wo.slab.shown.style[b_end].border_w - 2.0) < 0.05
+    assert wo.slab.shown.style[b_end].border == .Some(sc.primary)
+
+    // Error toggle switches Outlined border & above-label to scheme.error.
+    so.is_error = true
+    wo.prefer(.Instant)
+    wo.invalidate()
+    let _ = wo.step_with(so, mut sho, ui.OutlineText {}, draw_harness)
+    let .Some(b_err) = wo.slab.shown.find(box_id) else { assert false; return }
+    assert wo.slab.shown.style[b_err].border == .Some(sc.error)
+    let .Some(lbl_err) = wo.slab.shown.find(tf_id.child("above_label").child("text")) else { assert false; return }
+    assert wo.slab.shown.style[lbl_err].color == .Some(sc.error)
+}
+
+priv fn assert_focus_ring_unclipped(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.Window,
+    dark: bool,
+    vw: f32,
+    vh: f32,
+    id: ui.Id,
+) {
+    w.eph.focus = id
+    w.eph.pointer_focus = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.focus_anchor != ui.NO_NODE
+
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+
+    let quads = fb.quads.view_of()
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+test "Filled and Outlined inputs and trailing icon buttons emit unclipped focus rings in Dark and Light" {
+    for dark in [true, false] {
+        for mode in [Mode.FilledRich, Mode.OutlinedRich] {
+            let s = Harness { mode, dark, focused: true }
+            s.field.set("100")
+            let w = ui.Scene.open<Msg>(512, 640.0, 400.0)
+            w.prefer(.Instant)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+            let tf_id = ui.key("root").child("tf")
+            assert_focus_ring_unclipped(mut w, s, mut sh, dark, 640.0, 400.0, material.text_field.input_id(tf_id))
+            assert_focus_ring_unclipped(mut w, s, mut sh, dark, 640.0, 400.0, material.text_field.trailing_id(tf_id))
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn assert_warm_zero_alloc(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.Window,
+) {
+    let before = std.perf.heap_allocs()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert std.perf.heap_allocs() == before
+    assert w.slab.shown.id.len() > 0u64
+}
+
+test "A11yNode accessible name uses label rather than placeholder, falling back to placeholder when label is empty" {
+    let tf_role = ui.engine.Role.TextField.raw()
+
+    // FilledRich: label = "Budget", placeholder = "128" -> A11yNode name MUST be "Budget" (empty & populated).
+    let sf = Harness { mode: .FilledRich, dark: false }
+    let wf = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    wf.prefer(.Instant)
+    let shf = ui.Window.headless(.Light)
+    let _ = wf.step_with(sf, mut shf, ui.OutlineText {}, draw_harness)
+    let inp_id = material.text_field.input_id(ui.key("root").child("tf"))
+    let (found_f, role_f, name_f) = a11y_node_info(wf.a11y, inp_id)
+    assert found_f && role_f == tf_role && name_f == "Budget"
+
+    sf.field.set("256")
+    wf.invalidate()
+    let _ = wf.step_with(sf, mut shf, ui.OutlineText {}, draw_harness)
+    let (found_fp, role_fp, name_fp) = a11y_node_info(wf.a11y, inp_id)
+    assert found_fp && role_fp == tf_role && name_fp == "Budget"
+
+    // OutlinedBasic: label = "Username", placeholder = "Enter handle" -> A11yNode name MUST be "Username".
+    let so = Harness { mode: .OutlinedBasic, dark: true }
+    let wo = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    wo.prefer(.Instant)
+    let sho = ui.Window.headless(.Dark)
+    let _ = wo.step_with(so, mut sho, ui.OutlineText {}, draw_harness)
+    let (found_o, role_o, name_o) = a11y_node_info(wo.a11y, inp_id)
+    assert found_o && role_o == tf_role && name_o == "Username"
+
+    // PressOutlined: label = "Query", placeholder = "Type query" -> A11yNode name MUST be "Query".
+    let sp = Harness { mode: .PressOutlined, dark: true }
+    let wp = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    wp.prefer(.Instant)
+    let shp = ui.Window.headless(.Dark)
+    let _ = wp.step_with(sp, mut shp, ui.OutlineText {}, draw_harness)
+    let (found_p, role_p, name_p) = a11y_node_info(wp.a11y, inp_id)
+    assert found_p && role_p == tf_role && name_p == "Query"
+
+    // LabellessCounterOnly: label = "", placeholder = "Quick note" / "Tag" -> falls back to placeholder.
+    let sl = Harness { mode: .LabellessCounterOnly, dark: true }
+    let wl = ui.Scene.open<Msg>(512, 640.0, 400.0)
+    wl.prefer(.Instant)
+    let shl = ui.Window.headless(.Dark)
+    let _ = wl.step_with(sl, mut shl, ui.OutlineText {}, draw_harness)
+    let f_inp = material.text_field.input_id(ui.key("root").child("tf_f"))
+    let o_inp = material.text_field.input_id(ui.key("root").child("tf_o"))
+    let (found_lf, role_lf, name_lf) = a11y_node_info(wl.a11y, f_inp)
+    let (found_lo, role_lo, name_lo) = a11y_node_info(wl.a11y, o_inp)
+    assert found_lf && role_lf == tf_role && name_lf == "Quick note"
+    assert found_lo && role_lo == tf_role && name_lo == "Tag"
+}
+
+test "warm-frame draw of Filled, Outlined, Rich, Disabled, and press_text_field allocates zero heap memory" {
+    for mode in [Mode.FilledBasic, Mode.OutlinedBasic, Mode.FilledRich, Mode.OutlinedRich, Mode.PressOutlined, Mode.DisabledBoth] {
+        let s = Harness { mode, dark: true, focused: true }
+        s.field.set("hello")
+        let w = ui.Scene.open<Msg>(512, 640.0, 480.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        // Warm up scene caches before asserting zero warm-frame heap allocations.
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        assert_warm_zero_alloc(mut w, s, mut sh)
+    }
+}

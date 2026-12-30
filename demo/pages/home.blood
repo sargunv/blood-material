@@ -270,5 +270,10 @@ pub fn draw_page_home(
             "App bars, toolbars, nav, tabs & search.",
             "app_bar · toolbar · navigation · tabs · search", s.press,
         )
+        draw_overview_card(
+            mut v, "card_inputs", .Inputs,
+            "Sliders, text fields, pickers & carousel.",
+            "slider · text_field · pickers · carousel", s.press,
+        )
     }
 }

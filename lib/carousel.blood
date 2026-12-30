@@ -1,0 +1,2608 @@
+/// Material 3 Expressive Carousel (`MultiBrowse`, `Uncontained`, `Hero` start-aligned & centered)
+/// built on `material.Theme`, `material.surface`, `material.motion`, `material.shape`, and
+/// `material.icon`.
+///
+/// Faithfully ports `androidx.compose.material3:material3:1.4.0` (`Arrangement.kt`, `Keylines.kt`,
+/// `KeylineList.kt`, and `Strategy.kt`) with zero heap allocations on warm frames:
+/// - **Arrangement solver**: priority-ordered cost heuristic (`abs(target_large_size - large_size)
+///   * priority`), resizing small items within `[min_small_w, max_small_w]`, flexing medium items
+///   within `+/- 10%` (`MEDIUM_ITEM_FLEX_PCT`), and adjusting large items only when needed.
+/// - **Three M3 strategies**: `MultiBrowse` (`Large -> Medium -> Small`), `Uncontained`
+///   (fixed-width items with a cut-off trailing edge item), and `Hero` (start-aligned or
+///   centered focal item flanked by small items).
+/// - **Smooth scroll interpolation**: fixed-capacity stack-backed `KeylineList` & `CarouselSlots`
+///   computing continuous interpolated item widths and clipped mask positions from `0.0` to
+///   `max_scroll`, animated via `View.spring` (`DefaultSpatial`) while keeping
+///   `Style.transition: .Inherit`.
+/// - **Accessible interactive renderer**: `CornerExtraLarge` (`28` pt) rounded item masks,
+///   concentric `4.0` pt inset focus anchors (`max(corner_radius - 4.0, 0.0)` so focus rings
+///   never clip `28` pt corners), horizontal `View.on_drag` scrubbing (RTL-aware), tap-to-focus
+///   items, keyboard Left/Right arrow navigation, optional `48×48` Prev/Next buttons
+///   (`ChevronLeft` / `ChevronRight`), `View.describe_label` & `View.describe_click_label`,
+///   and clean clamping from `320` px narrow mobile through `1280` px desktop with zero
+///   horizontal overflow and zero warm-frame heap allocations.
+namespace material.carousel
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Compose material3:1.4.0 Carousel Constants
+// ---------------------------------------------------------------------------
+
+/// Minimum allowable width of small carousel items (`CarouselDefaults.MinSmallItemSize = 40.dp`).
+pub const MIN_SMALL_ITEM_SIZE: f32 = 40.0
+/// Maximum allowable width of small carousel items (`CarouselDefaults.MaxSmallItemSize = 56.dp`).
+pub const MAX_SMALL_ITEM_SIZE: f32 = 56.0
+/// Offscreen anchor item width (`CarouselDefaults.AnchorSize = 10.dp`).
+pub const ANCHOR_SIZE: f32 = 10.0
+/// Default horizontal gap between adjacent carousel items (`8.dp`).
+pub const DEFAULT_ITEM_SPACING: f32 = 8.0
+/// Default Material 3 Expressive carousel item corner radius (`CornerExtraLarge = 28.dp`).
+pub const ITEM_CORNER_RADIUS: f32 = material.shape.RADIUS_EXTRA_LARGE
+/// Medium item flex percentage in Compose `Arrangement.kt` (`0.1f` = `+/- 10%`).
+pub const MEDIUM_ITEM_FLEX_PCT: f32 = 0.1
+
+/// Default preferred item width for `MultiBrowse` and `Uncontained` strategies (`186.dp`).
+pub const DEFAULT_PREFERRED_ITEM_WIDTH: f32 = 186.0
+/// Default maximum item width for `Hero` strategies (`240.dp`).
+pub const DEFAULT_HERO_MAX_ITEM_WIDTH: f32 = 240.0
+/// Default carousel track height (`200.dp`).
+pub const DEFAULT_CAROUSEL_HEIGHT: f32 = 200.0
+/// Minimum visible touch-target size for carousel Prev/Next buttons (`48.dp`).
+pub const NAV_BUTTON_HIT_SIZE: f32 = 48.0
+/// Visual container diameter for carousel Prev/Next circular tonal pills (`40.dp`).
+pub const NAV_BUTTON_VISUAL_SIZE: f32 = 40.0
+/// Inset (pt) for each carousel item's concentric `focus_for` anchor (`4.0` pt so `pkg/ui`'s
+/// `+3.5` pt outset focus ring sits `0.5` pt inside the `28` pt rounded item mask).
+pub const FOCUS_INSET: f32 = 4.0
+
+/// Fixed stack capacity for `KeylineList` and `CarouselSlots` (zero heap allocations).
+pub const MAX_KEYLINES: u64 = 24u64
+
+priv const MEDIUM_LARGE_DIFF_THRESHOLD: f32 = 0.85
+priv const HERO_VISIBLE_THRESHOLD: f32 = 0.85
+priv const MIN_VISIBLE_SLOT_W: f32 = 1.0
+priv const MIN_INTERACTIVE_SLOT_W: f32 = 24.0
+priv const DRAG_SLOP: f32 = 6.0
+priv const NAV_BAR_GAP: f32 = 8.0
+priv const DOT_SIZE: f32 = 6.0
+priv const ACTIVE_DOT_W: f32 = 20.0
+priv const MAX_DOTS: u64 = 8u64
+priv const F32_MAX_COST: f32 = 3.4028235e38
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if !std.f32.is_finite(v) { return lo }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+// ---------------------------------------------------------------------------
+// 2. Compose 1.4.0 Arrangement.kt — Exact Zero-Alloc Port
+// ---------------------------------------------------------------------------
+
+/// Combination of large, medium, and small item counts and fitted sizes matching
+/// `androidx.compose.material3.carousel.Arrangement` (`28` bytes, `@derive(Copy)`).
+@derive(Copy, Eq, Show)
+pub struct Arrangement {
+    pub priority: u32 = 0u32
+    pub small_size: f32 = 0.0
+    pub small_count: u32 = 0u32
+    pub medium_size: f32 = 0.0
+    pub medium_count: u32 = 0u32
+    pub large_size: f32 = 0.0
+    pub large_count: u32 = 0u32
+}
+
+/// Returns total number of non-anchor items (`large_count + medium_count + small_count`).
+@budget(max_heap_allocs: 0)
+pub fn Arrangement.item_count(a: Arrangement) -> u32 {
+    a.large_count + a.medium_count + a.small_count
+}
+
+/// Returns `true` when item sizes strictly respect `large > medium > small` (when present)
+/// and all active sizes are finite and positive.
+@budget(max_heap_allocs: 0)
+pub fn Arrangement.is_valid(a: Arrangement) -> bool {
+    if a.large_count > 0u32 && (!std.f32.is_finite(a.large_size) || !(a.large_size > 0.0)) {
+        return false
+    }
+    if a.large_count > 0u32 && a.small_count > 0u32 && a.medium_count > 0u32 {
+        a.large_size > a.medium_size && a.medium_size > a.small_size
+    } else if a.large_count > 0u32 && a.small_count > 0u32 {
+        a.large_size > a.small_size
+    } else {
+        true
+    }
+}
+
+/// Calculates desirability cost matching Compose `Arrangement.cost`:
+/// `abs(target_large_size - large_size) * priority`, or `F32_MAX_COST` when invalid.
+@budget(max_heap_allocs: 0)
+pub fn Arrangement.cost(a: Arrangement, target_large_size: f32) -> f32 {
+    if !a.is_valid() {
+        return F32_MAX_COST
+    }
+    std.f32.abs(target_large_size - a.large_size) * a.priority.to_f32()
+}
+
+/// Solves `available_space = large * large_count + ((large + small) / 2) * medium_count +
+/// small * small_count` for `large`, matching Compose `Arrangement.calculateLargeSize`.
+@budget(max_heap_allocs: 0)
+priv fn calculate_large_size(
+    available_space: f32,
+    small_count: u32,
+    small_size: f32,
+    medium_count: u32,
+    large_count: u32,
+) -> f32 {
+    let denom = large_count.to_f32() + medium_count.to_f32() * 0.5
+    if !(denom > 0.0) { return 0.0 }
+    (available_space - (small_count.to_f32() + medium_count.to_f32() * 0.5) * small_size) / denom
+}
+
+/// Fits `(small_count, medium_count, large_count)` into `available_space` by adjusting small
+/// items first, then flexing medium items within `MEDIUM_ITEM_FLEX_PCT` (`+/- 10%`), and
+/// adjusting large items only if still required (exact port of Compose `Arrangement.fit`).
+@budget(max_heap_allocs: 0)
+priv fn fit_arrangement(
+    priority: u32,
+    available_space: f32,
+    item_spacing: f32,
+    small_count: u32,
+    small_size: f32,
+    min_small_size: f32,
+    max_small_size: f32,
+    medium_count: u32,
+    medium_size: f32,
+    large_count: u32,
+    large_size: f32,
+) -> Arrangement {
+    let total_item_count = large_count + medium_count + small_count
+    let spacing_total = if total_item_count > 1u32 {
+        (total_item_count - 1u32).to_f32() * item_spacing
+    } else {
+        0.0
+    }
+    let available_space_without_spacing = available_space - spacing_total
+    let eff_min_small = clean_nonneg(min_small_size)
+    let eff_max_small = std.num.max<f32>(eff_min_small, clean_nonneg(max_small_size))
+    let arranged_small_size = clamp_f32(small_size, eff_min_small, eff_max_small)
+    let arranged_medium_size = medium_size
+    let arranged_large_size = large_size
+
+    let total_space_taken =
+        arranged_large_size * large_count.to_f32()
+        + arranged_medium_size * medium_count.to_f32()
+        + arranged_small_size * small_count.to_f32()
+    let delta = available_space_without_spacing - total_space_taken
+
+    // First, resize small items within [min_small_size, max_small_size].
+    if small_count > 0u32 && delta > 0.0 {
+        arranged_small_size += std.num.min<f32>(
+            delta / small_count.to_f32(),
+            eff_max_small - arranged_small_size,
+        )
+    } else if small_count > 0u32 && delta < 0.0 {
+        arranged_small_size += std.num.max<f32>(
+            delta / small_count.to_f32(),
+            eff_min_small - arranged_small_size,
+        )
+    }
+
+    // Zero out small size when there are no small items.
+    arranged_small_size = if small_count > 0u32 { arranged_small_size } else { 0.0 }
+    arranged_large_size = calculate_large_size(
+        available_space_without_spacing,
+        small_count,
+        arranged_small_size,
+        medium_count,
+        large_count,
+    )
+    arranged_medium_size = (arranged_large_size + arranged_small_size) * 0.5
+
+    // If large size moved away from target, counter-adjust medium within its +/- 10% flex range.
+    if medium_count > 0u32 && large_count > 0u32 && arranged_large_size != large_size {
+        let target_adjustment = (large_size - arranged_large_size) * large_count.to_f32()
+        let available_medium_flex =
+            arranged_medium_size * MEDIUM_ITEM_FLEX_PCT * medium_count.to_f32()
+        let distribute = std.num.min<f32>(std.f32.abs(target_adjustment), available_medium_flex)
+        if target_adjustment > 0.0 {
+            arranged_medium_size -= distribute / medium_count.to_f32()
+            arranged_large_size += distribute / large_count.to_f32()
+        } else {
+            arranged_medium_size += distribute / medium_count.to_f32()
+            arranged_large_size -= distribute / large_count.to_f32()
+        }
+    }
+
+    Arrangement {
+        priority
+        small_size: arranged_small_size
+        small_count
+        medium_size: arranged_medium_size
+        medium_count
+        large_size: arranged_large_size
+        large_count
+    }
+}
+
+/// Evaluates all permutations of `(large_counts, medium_counts, small_counts)` in priority order
+/// and returns the fitted `Arrangement` with minimum cost, matching Compose
+/// `Arrangement.findLowestCostArrangement` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn find_lowest_cost_arrangement(
+    available_space: f32,
+    item_spacing: f32,
+    target_small_size: f32,
+    min_small_size: f32,
+    max_small_size: f32,
+    small_counts: [u32],
+    target_medium_size: f32,
+    medium_counts: [u32],
+    target_large_size: f32,
+    large_counts: [u32],
+) -> Option<Arrangement> {
+    let best: Option<Arrangement> = .None
+    let best_cost: f32 = F32_MAX_COST
+    let priority: u32 = 1u32
+
+    for li in 0u64..large_counts.len {
+        let large_count = large_counts[li]
+        for mi in 0u64..medium_counts.len {
+            let medium_count = medium_counts[mi]
+            for si in 0u64..small_counts.len {
+                let small_count = small_counts[si]
+                let cand = fit_arrangement(
+                    priority,
+                    available_space,
+                    item_spacing,
+                    small_count,
+                    target_small_size,
+                    min_small_size,
+                    max_small_size,
+                    medium_count,
+                    target_medium_size,
+                    large_count,
+                    target_large_size,
+                )
+                let c = cand.cost(target_large_size)
+                if best is .None || c < best_cost {
+                    best = .Some(cand)
+                    best_cost = c
+                    if best_cost == 0.0 {
+                        return best
+                    }
+                }
+                priority += 1u32
+            }
+        }
+    }
+    best
+}
+
+// ---------------------------------------------------------------------------
+// 3. Keylines, Stack-Backed KeylineList & Strategy Interpolation
+// ---------------------------------------------------------------------------
+
+/// Alignment of the focal range within the carousel container.
+@derive(Copy, Eq, Hash, Show)
+pub enum CarouselAlignment {
+    Start
+    Center
+    End
+}
+
+/// Material 3 Carousel layout strategy (`MultiBrowse`, `Uncontained`, or `Hero`).
+@derive(Copy, Eq, Hash, Show)
+pub enum CarouselStrategy {
+    /// Multi-browse: fits large, medium, and small items cleanly into the viewport.
+    MultiBrowse {
+        preferred_item_w: f32 = DEFAULT_PREFERRED_ITEM_WIDTH
+        min_small_w: f32 = MIN_SMALL_ITEM_SIZE
+        max_small_w: f32 = MAX_SMALL_ITEM_SIZE
+    }
+    /// Uncontained: displays fixed-size items with one partially cut-off item at the edge.
+    Uncontained {
+        item_w: f32 = DEFAULT_PREFERRED_ITEM_WIDTH
+    }
+    /// Hero: highlights one or more large hero items with flanking small items (start-aligned
+    /// or centered). Set `max_item_w: 0.0` to let a single hero expand to fill the viewport.
+    Hero {
+        max_item_w: f32 = DEFAULT_HERO_MAX_ITEM_WIDTH
+        centered: bool = false
+        min_small_w: f32 = MIN_SMALL_ITEM_SIZE
+        max_small_w: f32 = MAX_SMALL_ITEM_SIZE
+    }
+}
+
+/// Single keyline along the carousel main axis, matching Compose `Keyline` (`20` bytes).
+@derive(Copy, Eq, Show)
+pub struct Keyline {
+    pub size: f32 = 0.0
+    pub offset: f32 = 0.0
+    pub unadjusted_offset: f32 = 0.0
+    pub cutoff: f32 = 0.0
+    pub is_focal: bool = false
+    pub is_anchor: bool = false
+    pub is_pivot: bool = false
+}
+
+/// Fixed-capacity stack-backed keyline list (zero heap allocations on warm frames).
+/// Non-`Copy` (passed by borrow) to stay within Blood's `<= 64` B `Copy` struct budget.
+@derive(Eq, Show)
+pub struct KeylineList {
+    pub len: u64 = 0u64
+    pub focal_start: u64 = 0u64
+    pub focal_end: u64 = 0u64
+    pub focal_size: f32 = 0.0
+    pub available_w: f32 = 0.0
+    pub item_spacing: f32 = 0.0
+    pub items: [Keyline; 24] = [Keyline {}; 24]
+}
+
+/// Returns an empty `KeylineList` with zero allocations.
+@budget(max_heap_allocs: 0)
+pub fn KeylineList.empty() -> KeylineList {
+    KeylineList {}
+}
+
+/// True when `kl` contains no keylines.
+@budget(max_heap_allocs: 0)
+pub fn KeylineList.is_empty(kl: KeylineList) -> bool {
+    kl.len == 0u64
+}
+
+/// Returns the keyline at `index`, or `.None` when out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn KeylineList.get(kl: KeylineList, index: u64) -> Option<Keyline> {
+    if index < kl.len { .Some(kl.items[index]) } else { .None }
+}
+
+/// Number of non-anchor keylines (`len - 2` when both anchors are present).
+@budget(max_heap_allocs: 0)
+pub fn KeylineList.non_anchor_count(kl: KeylineList) -> u64 {
+    if kl.len >= 2u64 { kl.len - 2u64 } else { 0u64 }
+}
+
+/// Number of focal (large) keylines.
+@budget(max_heap_allocs: 0)
+pub fn KeylineList.focal_count(kl: KeylineList) -> u64 {
+    if kl.len == 0u64 || kl.focal_end < kl.focal_start {
+        0u64
+    } else {
+        kl.focal_end - kl.focal_start + 1u64
+    }
+}
+
+/// First non-anchor keyline (`items[1]`), or `.None` when empty.
+@budget(max_heap_allocs: 0)
+pub fn KeylineList.first_non_anchor(kl: KeylineList) -> Option<Keyline> {
+    if kl.len >= 3u64 { .Some(kl.items[1u64]) } else { .None }
+}
+
+/// Last non-anchor keyline (`items[len - 2]`), or `.None` when empty.
+@budget(max_heap_allocs: 0)
+pub fn KeylineList.last_non_anchor(kl: KeylineList) -> Option<Keyline> {
+    if kl.len >= 3u64 { .Some(kl.items[kl.len - 2u64]) } else { .None }
+}
+
+/// First focal (large) keyline, or `.None` when empty.
+@budget(max_heap_allocs: 0)
+pub fn KeylineList.first_focal(kl: KeylineList) -> Option<Keyline> {
+    if kl.len > 0u64 && kl.focal_start < kl.len {
+        .Some(kl.items[kl.focal_start])
+    } else {
+        .None
+    }
+}
+
+/// Last focal (large) keyline, or `.None` when empty.
+@budget(max_heap_allocs: 0)
+pub fn KeylineList.last_focal(kl: KeylineList) -> Option<Keyline> {
+    if kl.len > 0u64 && kl.focal_end < kl.len {
+        .Some(kl.items[kl.focal_end])
+    } else {
+        .None
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn keyline_cutoff(offset: f32, size: f32, available_w: f32, is_anchor: bool) -> f32 {
+    if is_anchor { return 0.0 }
+    let left = offset - size * 0.5
+    let right = offset + size * 0.5
+    if left < 0.0 {
+        -left
+    } else if right > available_w {
+        right - available_w
+    } else {
+        0.0
+    }
+}
+
+/// Builds a positioned `KeylineList` from raw `(sizes, anchors, count)` with `alignment`,
+/// matching Compose `KeylineListScopeImpl.createWithAlignment`.
+@budget(max_heap_allocs: 0)
+priv fn build_keyline_list(
+    available_w: f32,
+    item_spacing: f32,
+    alignment: CarouselAlignment,
+    sizes: [f32; 24],
+    anchors: [bool; 24],
+    count: u64,
+) -> KeylineList {
+    if count < 3u64 || count > MAX_KEYLINES || !(available_w > 0.0) {
+        return KeylineList.empty()
+    }
+
+    // Locate focal range: contiguous non-anchor items matching the maximum non-anchor size.
+    let max_size: f32 = 0.0
+    for i in 0u64..count {
+        if !anchors[i] && sizes[i] > max_size {
+            max_size = sizes[i]
+        }
+    }
+    if !(max_size > 0.0) {
+        return KeylineList.empty()
+    }
+
+    let focal_start: u64 = count
+    let focal_end: u64 = 0u64
+    let tol = 0.01
+    for i in 0u64..count {
+        if !anchors[i] && std.f32.abs(sizes[i] - max_size) <= tol {
+            if focal_start == count {
+                focal_start = i
+            }
+            focal_end = i
+        }
+    }
+    if focal_start == count {
+        return KeylineList.empty()
+    }
+
+    let focal_count = focal_end - focal_start + 1u64
+    let focal_size = sizes[focal_start]
+    let step = focal_size + item_spacing
+
+    // Determine pivot index and center offset based on alignment.
+    let pivot_ix: u64 = focal_start
+    let pivot_offset: f32 = match alignment {
+        .Start => {
+            // Align first non-anchor's left edge to 0.0, then walk forward to `focal_start`.
+            let cur = sizes[1u64] * 0.5
+            for i in 2u64..(focal_start + 1u64) {
+                cur = cur + sizes[i - 1u64] * 0.5 + item_spacing + sizes[i] * 0.5
+            }
+            cur
+        }
+        .Center => {
+            let focal_span = focal_count.to_f32() * focal_size
+                + (focal_count - 1u64).to_f32() * item_spacing
+            (available_w - focal_span) * 0.5 + focal_size * 0.5
+        }
+        .End => {
+            // Align last non-anchor's right edge to `available_w`, then walk back to `focal_start`.
+            let last_non = count - 2u64
+            let cur = available_w - sizes[last_non] * 0.5
+            let idx = last_non
+            while idx > focal_start {
+                let prev = idx - 1u64
+                cur = cur - sizes[idx] * 0.5 - item_spacing - sizes[prev] * 0.5
+                idx = prev
+            }
+            cur
+        }
+    }
+
+    let kl = KeylineList {
+        len: count
+        focal_start
+        focal_end
+        focal_size
+        available_w
+        item_spacing
+    }
+
+    // Place pivot keyline.
+    kl.items[pivot_ix] = Keyline {
+        size: sizes[pivot_ix]
+        offset: pivot_offset
+        unadjusted_offset: pivot_offset
+        cutoff: keyline_cutoff(pivot_offset, sizes[pivot_ix], available_w, anchors[pivot_ix])
+        is_focal: true
+        is_anchor: anchors[pivot_ix]
+        is_pivot: true
+    }
+
+    // Walk right from pivot.
+    let i = pivot_ix + 1u64
+    while i < count {
+        let prev = kl.items[i - 1u64]
+        let sz = sizes[i]
+        let off = prev.offset + prev.size * 0.5 + item_spacing + sz * 0.5
+        let unadj = prev.unadjusted_offset + step
+        let is_anc = anchors[i]
+        kl.items[i] = Keyline {
+            size: sz
+            offset: off
+            unadjusted_offset: unadj
+            cutoff: keyline_cutoff(off, sz, available_w, is_anc)
+            is_focal: !is_anc && i >= focal_start && i <= focal_end
+            is_anchor: is_anc
+            is_pivot: false
+        }
+        i += 1u64
+    }
+
+    // Walk left from pivot.
+    if pivot_ix > 0u64 {
+        let j = pivot_ix
+        while j > 0u64 {
+            let cur_ix = j - 1u64
+            let next = kl.items[j]
+            let sz = sizes[cur_ix]
+            let off = next.offset - next.size * 0.5 - item_spacing - sz * 0.5
+            let unadj = next.unadjusted_offset - step
+            let is_anc = anchors[cur_ix]
+            kl.items[cur_ix] = Keyline {
+                size: sz
+                offset: off
+                unadjusted_offset: unadj
+                cutoff: keyline_cutoff(off, sz, available_w, is_anc)
+                is_focal: !is_anc && cur_ix >= focal_start && cur_ix <= focal_end
+                is_anchor: is_anc
+                is_pivot: false
+            }
+            j = cur_ix
+        }
+    }
+
+    kl
+}
+
+@budget(max_heap_allocs: 0)
+priv fn create_left_aligned_keylines(
+    available_w: f32,
+    item_spacing: f32,
+    left_anchor_size: f32,
+    right_anchor_size: f32,
+    arr: Arrangement,
+) -> KeylineList {
+    let sizes: [f32; 24] = [0.0; 24]
+    let anchors: [bool; 24] = [false; 24]
+    let n: u64 = 0u64
+
+    sizes[n] = left_anchor_size
+    anchors[n] = true
+    n += 1u64
+
+    for _ in 0u32..arr.large_count {
+        if n + 1u64 < MAX_KEYLINES {
+            sizes[n] = arr.large_size
+            anchors[n] = false
+            n += 1u64
+        }
+    }
+    for _ in 0u32..arr.medium_count {
+        if n + 1u64 < MAX_KEYLINES {
+            sizes[n] = arr.medium_size
+            anchors[n] = false
+            n += 1u64
+        }
+    }
+    for _ in 0u32..arr.small_count {
+        if n + 1u64 < MAX_KEYLINES {
+            sizes[n] = arr.small_size
+            anchors[n] = false
+            n += 1u64
+        }
+    }
+
+    sizes[n] = right_anchor_size
+    anchors[n] = true
+    n += 1u64
+
+    build_keyline_list(available_w, item_spacing, .Start, sizes, anchors, n)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn create_center_aligned_keylines(
+    available_w: f32,
+    item_spacing: f32,
+    left_anchor_size: f32,
+    right_anchor_size: f32,
+    arr: Arrangement,
+) -> KeylineList {
+    let sizes: [f32; 24] = [0.0; 24]
+    let anchors: [bool; 24] = [false; 24]
+    let n: u64 = 0u64
+
+    sizes[n] = left_anchor_size
+    anchors[n] = true
+    n += 1u64
+
+    let half_small = arr.small_count / 2u32
+    let half_med = arr.medium_count / 2u32
+
+    for _ in 0u32..half_small {
+        if n + 1u64 < MAX_KEYLINES {
+            sizes[n] = arr.small_size
+            n += 1u64
+        }
+    }
+    for _ in 0u32..half_med {
+        if n + 1u64 < MAX_KEYLINES {
+            sizes[n] = arr.medium_size
+            n += 1u64
+        }
+    }
+    for _ in 0u32..arr.large_count {
+        if n + 1u64 < MAX_KEYLINES {
+            sizes[n] = arr.large_size
+            n += 1u64
+        }
+    }
+    for _ in 0u32..half_med {
+        if n + 1u64 < MAX_KEYLINES {
+            sizes[n] = arr.medium_size
+            n += 1u64
+        }
+    }
+    for _ in 0u32..half_small {
+        if n + 1u64 < MAX_KEYLINES {
+            sizes[n] = arr.small_size
+            n += 1u64
+        }
+    }
+
+    sizes[n] = right_anchor_size
+    anchors[n] = true
+    n += 1u64
+
+    build_keyline_list(available_w, item_spacing, .Center, sizes, anchors, n)
+}
+
+/// Computes the cut-off medium item size for `Uncontained` carousels, matching Compose
+/// `Keylines.kt` (`calculateMediumChildSize`).
+@budget(max_heap_allocs: 0)
+priv fn calculate_medium_child_size(
+    minimum_medium_size: f32,
+    large_item_size: f32,
+    remaining_space: f32,
+) -> f32 {
+    let medium_item_size = std.num.max<f32>(minimum_medium_size, remaining_space * 3.0)
+    let large_item_threshold = large_item_size * MEDIUM_LARGE_DIFF_THRESHOLD
+    if medium_item_size > large_item_threshold {
+        std.num.max<f32>(large_item_threshold, remaining_space)
+    } else {
+        medium_item_size
+    }
+}
+
+/// Creates a Material 3 Multi-Browse `KeylineList` matching Compose `multiBrowseKeylineList`
+/// (`Keylines.kt`) with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn multi_browse_keylines(
+    available_w: f32,
+    preferred_item_w: f32,
+    item_spacing: f32,
+    item_count: u64,
+    min_small_w: f32 = MIN_SMALL_ITEM_SIZE,
+    max_small_w: f32 = MAX_SMALL_ITEM_SIZE,
+) -> KeylineList {
+    let avail = clean_nonneg(available_w)
+    let pref = clean_nonneg(preferred_item_w)
+    let spacing = clean_nonneg(item_spacing)
+    if !(avail > 0.0) || !(pref > 0.0) || item_count == 0u64 {
+        return KeylineList.empty()
+    }
+
+    let min_small = clean_nonneg(min_small_w)
+    let max_small = std.num.max<f32>(min_small, clean_nonneg(max_small_w))
+
+    let small_counts: [u32; 1] = [1u32]
+    let medium_counts: [u32; 2] = [1u32, 0u32]
+
+    let target_large_size = std.num.min<f32>(pref, avail)
+    let target_small_size = clamp_f32(target_large_size / 3.0, min_small, max_small)
+    let target_medium_size = (target_large_size + target_small_size) * 0.5
+
+    if avail < min_small * 2.0 {
+        small_counts[0u64] = 0u32
+    }
+
+    let max_small_count = small_counts[0u64]
+    let min_available_large_space =
+        avail - target_medium_size - max_small * max_small_count.to_f32()
+    let raw_min_large = std.f32.floor(min_available_large_space / target_large_size)
+    let min_large_count: u32 = if raw_min_large > 1.0 { raw_min_large.to_u32() } else { 1u32 }
+    let raw_max_large = std.f32.ceil(avail / target_large_size)
+    let max_large_count: u32 = std.num.max<u32>(
+        min_large_count,
+        if raw_max_large > 1.0 { raw_max_large.to_u32() } else { 1u32 },
+    )
+
+    let large_buf: [u32; 24] = [0u32; 24]
+    let large_len: u64 = 0u64
+    let cur = max_large_count
+    while large_len < MAX_KEYLINES {
+        large_buf[large_len] = cur
+        large_len += 1u64
+        if cur <= min_large_count { break }
+        cur -= 1u32
+    }
+
+    let arrangement = find_lowest_cost_arrangement(
+        avail,
+        spacing,
+        target_small_size,
+        min_small,
+        max_small,
+        small_counts,
+        target_medium_size,
+        medium_counts,
+        target_large_size,
+        large_buf[0u64..large_len],
+    )
+
+    let .Some(arr) = arrangement else {
+        return KeylineList.empty()
+    }
+
+    let item_count_u32: u32 = if item_count > 1000000u64 { 1000000u32 } else { item_count.to_u32() }
+    if arr.item_count() > item_count_u32 {
+        let surplus = arr.item_count() - item_count_u32
+        let sc = arr.small_count
+        let mc = arr.medium_count
+        while surplus > 0u32 {
+            if sc > 0u32 {
+                sc -= 1u32
+            } else if mc > 1u32 {
+                mc -= 1u32
+            }
+            surplus -= 1u32
+        }
+        let sc_arr: [u32; 1] = [sc]
+        let mc_arr: [u32; 1] = [mc]
+        if find_lowest_cost_arrangement(
+            avail,
+            spacing,
+            target_small_size,
+            min_small,
+            max_small,
+            sc_arr,
+            target_medium_size,
+            mc_arr,
+            target_large_size,
+            large_buf[0u64..large_len],
+        ) is .Some(refit) {
+            arr = refit
+        }
+    }
+
+    create_left_aligned_keylines(avail, spacing, ANCHOR_SIZE, ANCHOR_SIZE, arr)
+}
+
+/// Creates a Material 3 Uncontained `KeylineList` matching Compose `uncontainedKeylineList`
+/// (`Keylines.kt`) with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn uncontained_keylines(
+    available_w: f32,
+    item_w: f32,
+    item_spacing: f32,
+) -> KeylineList {
+    let avail = clean_nonneg(available_w)
+    let iw = clean_nonneg(item_w)
+    let spacing = clean_nonneg(item_spacing)
+    if !(avail > 0.0) || !(iw > 0.0) {
+        return KeylineList.empty()
+    }
+
+    let large_item_size = std.num.min<f32>(iw + spacing, avail)
+    let raw_large_count = std.f32.floor(avail / large_item_size)
+    let large_count: u32 = if raw_large_count > 1.0 { raw_large_count.to_u32() } else { 1u32 }
+    let remaining_space = std.num.max<f32>(0.0, avail - large_count.to_f32() * large_item_size)
+    let medium_count: u32 = if remaining_space > 0.0 { 1u32 } else { 0u32 }
+
+    let medium_item_size = calculate_medium_child_size(
+        ANCHOR_SIZE,
+        large_item_size,
+        remaining_space,
+    )
+    let arr = Arrangement {
+        priority: 0u32
+        small_size: 0.0
+        small_count: 0u32
+        medium_size: medium_item_size
+        medium_count
+        large_size: large_item_size
+        large_count
+    }
+
+    let x_small_size = std.num.min<f32>(ANCHOR_SIZE, iw)
+    let left_anchor_size = std.num.max<f32>(x_small_size, medium_item_size * 0.5)
+    create_left_aligned_keylines(avail, spacing, left_anchor_size, ANCHOR_SIZE, arr)
+}
+
+/// Creates a Material 3 Hero (start-aligned or centered) `KeylineList` matching Compose
+/// `heroKeylineList` (`Keylines.kt`) with zero heap allocations.
+///
+/// Pass `max_item_w <= 0.0` for Compose's `Dp.Unspecified` behavior (a single large hero
+/// expanding to fill the viewport minus small items).
+@budget(max_heap_allocs: 0)
+pub fn hero_keylines(
+    available_w: f32,
+    max_item_w: f32,
+    item_spacing: f32,
+    item_count: u64,
+    centered: bool = false,
+    min_small_w: f32 = MIN_SMALL_ITEM_SIZE,
+    max_small_w: f32 = MAX_SMALL_ITEM_SIZE,
+) -> KeylineList {
+    let avail = clean_nonneg(available_w)
+    let spacing = clean_nonneg(item_spacing)
+    if !(avail > 0.0) || item_count == 0u64 {
+        return KeylineList.empty()
+    }
+
+    let min_small = clean_nonneg(min_small_w)
+    let max_small = std.num.max<f32>(min_small, clean_nonneg(max_small_w))
+
+    // Force arrangements with fewer than 3 items to start-aligned (cannot be centered).
+    let should_center = centered && item_count >= 3u64
+    let small_counts: [u32; 1] = [if should_center { 2u32 } else { 1u32 }]
+    let medium_counts: [u32; 1] = [0u32]
+
+    let eff_max = clean_nonneg(max_item_w)
+    let target_large_size = if eff_max > 0.0 {
+        std.num.min<f32>(eff_max, avail)
+    } else {
+        avail
+    }
+    let target_small_size = clamp_f32(target_large_size / 3.0, min_small, max_small)
+
+    let fullscreen_threshold = (min_small * small_counts[0u64].to_f32()) + (min_small * 1.25)
+    if avail < fullscreen_threshold {
+        small_counts[0u64] = 0u32
+    }
+
+    let min_available_large_space = avail - (min_small * small_counts[0u64].to_f32())
+    let raw_min_large = std.f32.floor(min_available_large_space / target_large_size)
+    let min_large_count: u32 = if raw_min_large > 1.0 { raw_min_large.to_u32() } else { 1u32 }
+    let raw_max_large = std.f32.ceil(avail / target_large_size)
+    let max_large_count: u32 = std.num.max<u32>(
+        min_large_count,
+        if raw_max_large > 1.0 { raw_max_large.to_u32() } else { 1u32 },
+    )
+
+    let large_buf: [u32; 24] = [0u32; 24]
+    let large_len: u64 = 0u64
+    let cur = max_large_count
+    while large_len < MAX_KEYLINES {
+        large_buf[large_len] = cur
+        large_len += 1u64
+        if cur <= min_large_count { break }
+        cur -= 1u32
+    }
+
+    let arrangement = find_lowest_cost_arrangement(
+        avail,
+        spacing,
+        target_small_size,
+        min_small,
+        max_small,
+        small_counts,
+        0.0,
+        medium_counts,
+        target_large_size,
+        large_buf[0u64..large_len],
+    )
+
+    let .Some(arr) = arrangement else {
+        return KeylineList.empty()
+    }
+
+    if should_center && item_count >= arr.item_count().to_u64() {
+        create_center_aligned_keylines(avail, spacing, ANCHOR_SIZE, ANCHOR_SIZE, arr)
+    } else {
+        create_left_aligned_keylines(avail, spacing, ANCHOR_SIZE, ANCHOR_SIZE, arr)
+    }
+}
+
+/// Computes the default `KeylineList` for `strategy` at `(available_w, item_spacing, item_count)`.
+@budget(max_heap_allocs: 0)
+pub fn keylines_for_strategy(
+    strategy: CarouselStrategy,
+    available_w: f32,
+    item_spacing: f32,
+    item_count: u64,
+) -> KeylineList {
+    if item_count == 0u64 {
+        return KeylineList.empty()
+    }
+    match strategy {
+        .MultiBrowse { preferred_item_w, min_small_w, max_small_w } => {
+            multi_browse_keylines(
+                available_w,
+                preferred_item_w,
+                item_spacing,
+                item_count,
+                min_small_w,
+                max_small_w,
+            )
+        }
+        .Uncontained { item_w } => {
+            uncontained_keylines(available_w, item_w, item_spacing)
+        }
+        .Hero { max_item_w, centered, min_small_w, max_small_w } => {
+            hero_keylines(
+                available_w,
+                max_item_w,
+                item_spacing,
+                item_count,
+                centered,
+                min_small_w,
+                max_small_w,
+            )
+        }
+    }
+}
+
+/// Linearly interpolates two equal-length `KeylineList`s at progress `t` in `[0.0, 1.0]`.
+@budget(max_heap_allocs: 0)
+priv fn lerp_keyline_list(a: KeylineList, b: KeylineList, t: f32) -> KeylineList {
+    let u = clamp_f32(t, 0.0, 1.0)
+    if u <= 0.0 { return a }
+    if u >= 1.0 || a.len != b.len { return b }
+    let out = KeylineList {
+        len: a.len
+        focal_start: if u < 0.5 { a.focal_start } else { b.focal_start }
+        focal_end: if u < 0.5 { a.focal_end } else { b.focal_end }
+        focal_size: lerp_f32(a.focal_size, b.focal_size, u)
+        available_w: a.available_w
+        item_spacing: a.item_spacing
+    }
+    for i in 0u64..a.len {
+        let ka = a.items[i]
+        let kb = b.items[i]
+        out.items[i] = Keyline {
+            size: lerp_f32(ka.size, kb.size, u)
+            offset: lerp_f32(ka.offset, kb.offset, u)
+            unadjusted_offset: lerp_f32(ka.unadjusted_offset, kb.unadjusted_offset, u)
+            cutoff: lerp_f32(ka.cutoff, kb.cutoff, u)
+            is_focal: if u < 0.5 { ka.is_focal } else { kb.is_focal }
+            is_anchor: ka.is_anchor
+            is_pivot: if u < 0.5 { ka.is_pivot } else { kb.is_pivot }
+        }
+    }
+    out
+}
+
+/// Shifts `step` non-anchor keylines from before `default_kl.focal_start` to the trailing end,
+/// producing start-aligned transition keylines matching Compose `Strategy.getStartKeylineSteps`.
+@budget(max_heap_allocs: 0)
+priv fn shift_start_step(default_kl: KeylineList, step: u64) -> KeylineList {
+    if step == 0u64 || default_kl.len < 3u64 {
+        return default_kl
+    }
+    let count = default_kl.len
+    let non_count = count - 2u64
+    let eff_step = std.num.min<u64>(step, default_kl.focal_start - 1u64)
+    if eff_step == 0u64 {
+        return default_kl
+    }
+
+    let sizes: [f32; 24] = [0.0; 24]
+    let anchors: [bool; 24] = [false; 24]
+    sizes[0u64] = default_kl.items[0u64].size
+    anchors[0u64] = true
+
+    // Move `eff_step` leading non-anchor items to the trailing end (outermost stays outermost).
+    let dst: u64 = 1u64
+    for i in (1u64 + eff_step)..(count - 1u64) {
+        sizes[dst] = default_kl.items[i].size
+        dst += 1u64
+    }
+    let k = eff_step
+    while k > 0u64 {
+        sizes[dst] = default_kl.items[k].size
+        dst += 1u64
+        k -= 1u64
+    }
+    sizes[1u64 + non_count] = default_kl.items[count - 1u64].size
+    anchors[1u64 + non_count] = true
+
+    build_keyline_list(
+        default_kl.available_w,
+        default_kl.item_spacing,
+        .Start,
+        sizes,
+        anchors,
+        count,
+    )
+}
+
+/// Shifts `step` non-anchor keylines from after `default_kl.focal_end` to the leading start,
+/// producing end-aligned transition keylines matching Compose `Strategy.getEndKeylineSteps`.
+@budget(max_heap_allocs: 0)
+priv fn shift_end_step(default_kl: KeylineList, step: u64) -> KeylineList {
+    if step == 0u64 || default_kl.len < 3u64 {
+        return default_kl
+    }
+    let count = default_kl.len
+    let last_non = count - 2u64
+    let max_end = if last_non > default_kl.focal_end { last_non - default_kl.focal_end } else { 0u64 }
+    let eff_step = std.num.min<u64>(step, max_end)
+    if eff_step == 0u64 {
+        return default_kl
+    }
+
+    let sizes: [f32; 24] = [0.0; 24]
+    let anchors: [bool; 24] = [false; 24]
+    sizes[0u64] = default_kl.items[0u64].size
+    anchors[0u64] = true
+
+    // Move `eff_step` trailing non-anchor items to the leading start (outermost first).
+    let dst: u64 = 1u64
+    for s in 0u64..eff_step {
+        sizes[dst] = default_kl.items[last_non - s].size
+        dst += 1u64
+    }
+    for i in 1u64..(last_non + 1u64 - eff_step) {
+        sizes[dst] = default_kl.items[i].size
+        dst += 1u64
+    }
+    sizes[count - 1u64] = default_kl.items[count - 1u64].size
+    anchors[count - 1u64] = true
+
+    build_keyline_list(
+        default_kl.available_w,
+        default_kl.item_spacing,
+        .End,
+        sizes,
+        anchors,
+        count,
+    )
+}
+
+@derive(Copy)
+priv struct ScrollMetrics {
+    start_first_u: f32
+    default_focal_u: f32
+    step_size: f32
+    max_scroll: f32
+    start_shift_dist: f32
+    end_shift_dist: f32
+    start_step_count: u64
+    end_step_count: u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn compute_scroll_metrics(default_kl: KeylineList, item_count: u64) -> ScrollMetrics {
+    if default_kl.len < 3u64 || item_count == 0u64 {
+        return ScrollMetrics {
+            start_first_u: 0.0
+            default_focal_u: 0.0
+            step_size: 0.0
+            max_scroll: 0.0
+            start_shift_dist: 0.0
+            end_shift_dist: 0.0
+            start_step_count: 0u64
+            end_step_count: 0u64
+        }
+    }
+    let last_non = default_kl.len - 2u64
+    let start_step_count = if default_kl.focal_start > 1u64 {
+        default_kl.focal_start - 1u64
+    } else {
+        0u64
+    }
+    let end_step_count = if last_non > default_kl.focal_end {
+        last_non - default_kl.focal_end
+    } else {
+        0u64
+    }
+
+    let start_kl = shift_start_step(default_kl, start_step_count)
+    let end_kl = shift_end_step(default_kl, end_step_count)
+
+    let step_size = default_kl.focal_size + default_kl.item_spacing
+    let start_first_u = start_kl.items[1u64].unadjusted_offset
+    let default_first_u = default_kl.items[1u64].unadjusted_offset
+    let default_last_u = default_kl.items[last_non].unadjusted_offset
+    let end_last_u = end_kl.items[last_non].unadjusted_offset
+    let default_focal_u = default_kl.items[default_kl.focal_start].unadjusted_offset
+
+    let start_shift_dist = std.num.max<f32>(0.0, start_first_u - default_first_u)
+    let end_shift_dist = std.num.max<f32>(0.0, default_last_u - end_last_u)
+
+    let raw_max = if item_count <= 1u64 {
+        0.0
+    } else {
+        (start_first_u + (item_count - 1u64).to_f32() * step_size) - end_last_u
+    }
+    let max_scroll = std.num.max<f32>(0.0, raw_max)
+
+    ScrollMetrics {
+        start_first_u
+        default_focal_u
+        step_size
+        max_scroll
+        start_shift_dist
+        end_shift_dist
+        start_step_count
+        end_step_count
+    }
+}
+
+/// Evaluates the interpolated `KeylineList` at `scroll_offset` in `[0.0, max_scroll]`,
+/// smoothly transitioning across start shift steps, default keylines, and end shift steps.
+@budget(max_heap_allocs: 0)
+priv fn keyline_list_at_scroll(
+    default_kl: KeylineList,
+    metrics: ScrollMetrics,
+    scroll_offset: f32,
+) -> KeylineList {
+    if default_kl.len < 3u64 {
+        return default_kl
+    }
+    if !(metrics.max_scroll > 0.0) {
+        return shift_start_step(default_kl, metrics.start_step_count)
+    }
+
+    let scroll = clamp_f32(scroll_offset, 0.0, metrics.max_scroll)
+    let total_shift = metrics.start_shift_dist + metrics.end_shift_dist
+    let shift_scale = if total_shift > metrics.max_scroll && total_shift > 0.0 {
+        metrics.max_scroll / total_shift
+    } else {
+        1.0
+    }
+    let eff_start_dist = metrics.start_shift_dist * shift_scale
+    let eff_end_dist = metrics.end_shift_dist * shift_scale
+
+    // 1. Start shift zone: scroll in [0, eff_start_dist)
+    if metrics.start_step_count > 0u64 && eff_start_dist > 0.0 && scroll < eff_start_dist {
+        let default_first_u = default_kl.items[1u64].unadjusted_offset
+        let prev_kl = shift_start_step(default_kl, metrics.start_step_count)
+        let prev_pos: f32 = 0.0
+        let s = metrics.start_step_count
+        while s > 0u64 {
+            let next_step = s - 1u64
+            let next_kl = shift_start_step(default_kl, next_step)
+            let next_raw_dist = std.num.max<f32>(
+                0.0,
+                next_kl.items[1u64].unadjusted_offset - default_first_u,
+            )
+            let next_pos = eff_start_dist - next_raw_dist * shift_scale
+            if scroll <= next_pos || next_step == 0u64 {
+                let span = next_pos - prev_pos
+                let t = if span > 1.0e-5 { (scroll - prev_pos) / span } else { 1.0 }
+                return lerp_keyline_list(prev_kl, next_kl, t)
+            }
+            prev_kl = next_kl
+            prev_pos = next_pos
+            s = next_step
+        }
+        return default_kl
+    }
+
+    // 2. End shift zone: scroll in (max_scroll - eff_end_dist, max_scroll]
+    let end_zone_start = metrics.max_scroll - eff_end_dist
+    if metrics.end_step_count > 0u64 && eff_end_dist > 0.0 && scroll > end_zone_start {
+        let last_non = default_kl.len - 2u64
+        let default_last_u = default_kl.items[last_non].unadjusted_offset
+        let prev_kl = default_kl
+        let prev_pos = end_zone_start
+        for step in 1u64..(metrics.end_step_count + 1u64) {
+            let next_kl = shift_end_step(default_kl, step)
+            let step_dist = std.num.max<f32>(
+                0.0,
+                default_last_u - next_kl.items[last_non].unadjusted_offset,
+            )
+            let next_pos = end_zone_start + step_dist * shift_scale
+            if scroll <= next_pos || step == metrics.end_step_count {
+                let span = next_pos - prev_pos
+                let t = if span > 1.0e-5 { (scroll - prev_pos) / span } else { 1.0 }
+                return lerp_keyline_list(prev_kl, next_kl, t)
+            }
+            prev_kl = next_kl
+            prev_pos = next_pos
+        }
+    }
+
+    default_kl
+}
+
+/// One resolved visible carousel item slot with exact interpolated mask geometry (`20` bytes).
+@derive(Copy, Eq, Show)
+pub struct CarouselSlot {
+    /// Logical item index in `0..item_count`.
+    pub index: u32 = 0u32
+    /// Clipped start offset in logical points relative to the track start (`>= 0.0`).
+    pub x: f32 = 0.0
+    /// Clipped visible mask width in logical points (`> 0.0`, `x + width <= available_w`).
+    pub width: f32 = 0.0
+    /// Full interpolated keyline size before edge clipping.
+    pub mask_size: f32 = 0.0
+    /// `true` when this slot is at focal/hero width (safe to display full item copy).
+    pub is_hero: bool = false
+}
+
+/// Fixed-capacity stack-backed collection of visible `CarouselSlot`s (zero heap allocations).
+/// Non-`Copy` (passed by borrow) to stay within Blood's `<= 64` B `Copy` struct budget.
+@derive(Eq, Show)
+pub struct CarouselSlots {
+    pub len: u64 = 0u64
+    pub max_scroll: f32 = 0.0
+    pub focal_size: f32 = 0.0
+    pub available_w: f32 = 0.0
+    pub item_spacing: f32 = 0.0
+    pub items: [CarouselSlot; 24] = [CarouselSlot {}; 24]
+}
+
+/// Returns an empty `CarouselSlots` collection.
+@budget(max_heap_allocs: 0)
+pub fn CarouselSlots.empty() -> CarouselSlots {
+    CarouselSlots {}
+}
+
+/// True when no slots are visible.
+@budget(max_heap_allocs: 0)
+pub fn CarouselSlots.is_empty(slots: CarouselSlots) -> bool {
+    slots.len == 0u64
+}
+
+/// Returns the visible slot at position `slot_index`, or `.None` when out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn CarouselSlots.get(slots: CarouselSlots, slot_index: u64) -> Option<CarouselSlot> {
+    if slot_index < slots.len { .Some(slots.items[slot_index]) } else { .None }
+}
+
+/// Computes the maximum horizontal scroll distance (`>= 0.0`) for `(strategy, available_w,
+/// item_spacing, item_count)` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn carousel_max_scroll(
+    strategy: CarouselStrategy,
+    available_w: f32,
+    item_spacing: f32,
+    item_count: u64,
+) -> f32 {
+    let kl = keylines_for_strategy(strategy, available_w, item_spacing, item_count)
+    compute_scroll_metrics(kl, item_count).max_scroll
+}
+
+/// Computes the target `scroll_offset` that brings item `index` cleanly into focal Hero position.
+@budget(max_heap_allocs: 0)
+pub fn scroll_offset_for_index(
+    strategy: CarouselStrategy,
+    available_w: f32,
+    item_spacing: f32,
+    item_count: u64,
+    index: u32,
+) -> f32 {
+    if item_count <= 1u64 || index == 0u32 {
+        return 0.0
+    }
+    let kl = keylines_for_strategy(strategy, available_w, item_spacing, item_count)
+    let m = compute_scroll_metrics(kl, item_count)
+    if !(m.max_scroll > 0.0) {
+        return 0.0
+    }
+    let last_idx = (item_count - 1u64).to_u32()
+    if index >= last_idx {
+        return m.max_scroll
+    }
+    let raw = m.start_first_u + index.to_f32() * m.step_size - m.default_focal_u
+    clamp_f32(raw, 0.0, m.max_scroll)
+}
+
+/// Returns the item index closest to focal Hero position at `scroll_offset`.
+@budget(max_heap_allocs: 0)
+pub fn nearest_index_for_scroll(
+    strategy: CarouselStrategy,
+    available_w: f32,
+    item_spacing: f32,
+    item_count: u64,
+    scroll_offset: f32,
+) -> u32 {
+    if item_count <= 1u64 {
+        return 0u32
+    }
+    let kl = keylines_for_strategy(strategy, available_w, item_spacing, item_count)
+    let m = compute_scroll_metrics(kl, item_count)
+    if !(m.max_scroll > 0.0) || !(m.step_size > 0.0) {
+        return 0u32
+    }
+    let s = clamp_f32(scroll_offset, 0.0, m.max_scroll)
+    if s <= 0.5 {
+        return 0u32
+    }
+    let last_idx = (item_count - 1u64).to_u32()
+    if s >= m.max_scroll - 0.5 {
+        return last_idx
+    }
+    let est = (s + m.default_focal_u - m.start_first_u) / m.step_size
+    let rounded = std.f32.floor(est + 0.5)
+    if !(rounded > 0.0) {
+        0u32
+    } else {
+        std.num.min<u32>(rounded.to_u32(), last_idx)
+    }
+}
+
+/// Resolves all visible carousel item slots, their exact interpolated widths, clipped mask
+/// positions, and `is_hero` flags for `(strategy, available_w, item_spacing, item_count,
+/// scroll_offset)` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_carousel_slots(
+    strategy: CarouselStrategy,
+    available_w: f32,
+    item_spacing: f32,
+    item_count: u64,
+    scroll_offset: f32,
+) -> CarouselSlots {
+    let avail = clean_nonneg(available_w)
+    let spacing = clean_nonneg(item_spacing)
+    if !(avail > 0.0) || item_count == 0u64 {
+        return CarouselSlots.empty()
+    }
+
+    let default_kl = keylines_for_strategy(strategy, avail, spacing, item_count)
+    if default_kl.len < 3u64 {
+        return CarouselSlots.empty()
+    }
+
+    let metrics = compute_scroll_metrics(default_kl, item_count)
+    let clamped_scroll = clamp_f32(scroll_offset, 0.0, metrics.max_scroll)
+    let active_kl = keyline_list_at_scroll(default_kl, metrics, clamped_scroll)
+
+    let out = CarouselSlots {
+        len: 0u64
+        max_scroll: metrics.max_scroll
+        focal_size: default_kl.focal_size
+        available_w: avail
+        item_spacing: spacing
+    }
+
+    let kl_len = active_kl.len
+    let min_u = active_kl.items[0u64].unadjusted_offset
+    let max_u = active_kl.items[kl_len - 1u64].unadjusted_offset
+    let hero_cutoff = default_kl.focal_size * HERO_VISIBLE_THRESHOLD
+
+    for idx in 0u64..item_count {
+        let u = metrics.start_first_u + idx.to_f32() * metrics.step_size - clamped_scroll
+        if u < min_u || u > max_u {
+            continue
+        }
+
+        // Locate bracketing keyline pair [k, k + 1] containing `u`.
+        let k: u64 = 0u64
+        while k + 2u64 < kl_len && active_kl.items[k + 1u64].unadjusted_offset < u {
+            k += 1u64
+        }
+        let ka = active_kl.items[k]
+        let kb = active_kl.items[k + 1u64]
+        let span = kb.unadjusted_offset - ka.unadjusted_offset
+        let t = if span > 1.0e-5 { clamp_f32((u - ka.unadjusted_offset) / span, 0.0, 1.0) } else { 0.0 }
+
+        let center = lerp_f32(ka.offset, kb.offset, t)
+        let mask_size = lerp_f32(ka.size, kb.size, t)
+        let raw_left = center - mask_size * 0.5
+        let raw_right = center + mask_size * 0.5
+        let vis_left = std.num.max<f32>(raw_left, 0.0)
+        let vis_right = std.num.min<f32>(raw_right, avail)
+        let vis_w = vis_right - vis_left
+
+        if vis_w >= MIN_VISIBLE_SLOT_W && out.len < MAX_KEYLINES {
+            out.items[out.len] = CarouselSlot {
+                index: idx.to_u32()
+                x: vis_left
+                width: vis_w
+                mask_size
+                is_hero: vis_w >= hero_cutoff
+            }
+            out.len += 1u64
+        }
+    }
+
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 4. Carousel State, Events, Style & Pure Focus Geometry Helpers
+// ---------------------------------------------------------------------------
+
+/// Lightweight carousel selection and scroll state (`8` bytes, `@derive(Copy)`).
+@derive(Copy, Eq, Hash, Show)
+pub struct CarouselState {
+    pub active_index: u32 = 0u32
+    pub scroll_offset: f32 = 0.0
+}
+
+/// Steps `active_index` back by one (clamped at `0`) and resets manual scrub offset so
+/// `carousel` springs directly to the new active item's hero keyline.
+@budget(max_heap_allocs: 0)
+pub fn CarouselState.step_prev(mut s: CarouselState, count: u64) {
+    if count == 0u64 {
+        s.active_index = 0u32
+        s.scroll_offset = 0.0
+        return
+    }
+    let last = (count - 1u64).to_u32()
+    if s.active_index > last {
+        s.active_index = last
+    } else if s.active_index > 0u32 {
+        s.active_index -= 1u32
+    }
+    s.scroll_offset = 0.0
+}
+
+/// Steps `active_index` forward by one (clamped at `count - 1`) and resets manual scrub offset
+/// so `carousel` springs directly to the new active item's hero keyline.
+@budget(max_heap_allocs: 0)
+pub fn CarouselState.step_next(mut s: CarouselState, count: u64) {
+    if count == 0u64 {
+        s.active_index = 0u32
+        s.scroll_offset = 0.0
+        return
+    }
+    let last = (count - 1u64).to_u32()
+    if s.active_index < last {
+        s.active_index += 1u32
+    } else {
+        s.active_index = last
+    }
+    s.scroll_offset = 0.0
+}
+
+/// Selects `index` (clamped to `0..count-1`) and resets manual scrub offset so `carousel`
+/// springs directly to `index`'s hero keyline.
+@budget(max_heap_allocs: 0)
+pub fn CarouselState.select(mut s: CarouselState, index: u32, count: u64) {
+    if count == 0u64 {
+        s.active_index = 0u32
+        s.scroll_offset = 0.0
+        return
+    }
+    let last = (count - 1u64).to_u32()
+    s.active_index = std.num.min<u32>(index, last)
+    s.scroll_offset = 0.0
+}
+
+/// Scrubs `scroll_offset` by horizontal drag displacement `dx` (`< 0` advances forward in LTR,
+/// `> 0` advances forward in RTL), clamped to `[0.0, max_scroll]`.
+@budget(max_heap_allocs: 0)
+pub fn CarouselState.scrub_by(mut s: CarouselState, dx: f32, rtl: bool, max_scroll: f32) {
+    let hi = clean_nonneg(max_scroll)
+    if !std.f32.is_finite(dx) {
+        s.scroll_offset = clamp_f32(s.scroll_offset, 0.0, hi)
+        return
+    }
+    let delta = if rtl { dx } else { -dx }
+    let next = clamp_f32(s.scroll_offset + delta, 0.0, hi)
+    s.scroll_offset = next
+    if next <= 0.0 {
+        s.active_index = 0u32
+    }
+}
+
+/// User interaction events emitted by `carousel` and `press_carousel` (`12` bytes, `@derive(Copy)`).
+@derive(Copy, Eq, Hash, Show)
+pub enum CarouselEvent {
+    Select(u32)
+    Prev
+    Next
+    Scrub { dx: f32, avail_w: f32 = 0.0 }
+}
+
+/// Convenience zero-alloc state reducer applying `ev` with synchronized `active_index` and
+/// `scroll_offset` for `(strategy, available_w, item_spacing, count, rtl)`.
+@budget(max_heap_allocs: 0)
+pub fn CarouselState.apply(
+    mut s: CarouselState,
+    ev: CarouselEvent,
+    strategy: CarouselStrategy,
+    available_w: f32,
+    item_spacing: f32,
+    count: u64,
+    rtl: bool,
+) {
+    if count == 0u64 {
+        s.active_index = 0u32
+        s.scroll_offset = 0.0
+        return
+    }
+    let last = (count - 1u64).to_u32()
+    match ev {
+        .Select(idx) => {
+            s.active_index = std.num.min<u32>(idx, last)
+            s.scroll_offset = scroll_offset_for_index(
+                strategy, available_w, item_spacing, count, s.active_index,
+            )
+        }
+        .Prev => {
+            let cur = std.num.min<u32>(s.active_index, last)
+            s.active_index = if cur > 0u32 { cur - 1u32 } else { 0u32 }
+            s.scroll_offset = scroll_offset_for_index(
+                strategy, available_w, item_spacing, count, s.active_index,
+            )
+        }
+        .Next => {
+            let cur = std.num.min<u32>(s.active_index, last)
+            s.active_index = if cur < last { cur + 1u32 } else { last }
+            s.scroll_offset = scroll_offset_for_index(
+                strategy, available_w, item_spacing, count, s.active_index,
+            )
+        }
+        .Scrub { dx, avail_w } => {
+            let eff_w = if std.f32.is_finite(avail_w) && avail_w > 0.0 {
+                avail_w
+            } else {
+                available_w
+            }
+            let eff_max = carousel_max_scroll(strategy, eff_w, item_spacing, count)
+            if s.scroll_offset <= 0.0 && s.active_index > 0u32 {
+                s.scroll_offset = scroll_offset_for_index(
+                    strategy, eff_w, item_spacing, count, s.active_index,
+                )
+            }
+            s.scrub_by(dx, rtl, eff_max)
+            s.active_index = nearest_index_for_scroll(
+                strategy, eff_w, item_spacing, count, s.scroll_offset,
+            )
+        }
+    }
+}
+
+/// Presentation and layout options for `carousel` and `press_carousel` (`40` bytes, `@derive(Copy)`).
+@derive(Copy, Eq)
+pub struct CarouselStyle {
+    pub strategy: CarouselStrategy = CarouselStrategy.MultiBrowse {}
+    pub height: f32 = DEFAULT_CAROUSEL_HEIGHT
+    pub item_spacing: f32 = DEFAULT_ITEM_SPACING
+    pub corner_radius: f32 = ITEM_CORNER_RADIUS
+    pub show_nav_buttons: bool = true
+    /// Optional container width cap in logical points (`0.0` = auto-fit viewport width).
+    /// Set this when embedding a carousel inside a narrower card or column so keylines
+    /// compute against the container's width instead of the full window width.
+    pub max_width: f32 = 0.0
+}
+
+/// Concentric focus anchor corner radius for a carousel item mask (`max(corner_radius - 4.0, 0.0)`),
+/// keeping `pkg/ui`'s `+3.5` pt outset focus ring `0.5` pt inside `corner_radius` with zero clipping.
+@budget(max_heap_allocs: 0)
+pub fn resolve_item_focus_radius(corner_radius: f32) -> f32 {
+    std.num.max<f32>(clean_nonneg(corner_radius) - FOCUS_INSET, 0.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_effective_scroll(
+    state: CarouselState,
+    strategy: CarouselStrategy,
+    available_w: f32,
+    item_spacing: f32,
+    item_count: u64,
+    max_scroll: f32,
+) -> f32 {
+    if !(max_scroll > 0.0) {
+        return 0.0
+    }
+    if state.scroll_offset > 0.0 {
+        clamp_f32(state.scroll_offset, 0.0, max_scroll)
+    } else if state.active_index > 0u32 {
+        scroll_offset_for_index(strategy, available_w, item_spacing, item_count, state.active_index)
+    } else {
+        0.0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Deterministic Keys, IDs & Static Accessibility Labels (0 Heap Allocs)
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn item_key(index: u64) -> str {
+    match index {
+        0u64 => "0"
+        1u64 => "1"
+        2u64 => "2"
+        3u64 => "3"
+        4u64 => "4"
+        5u64 => "5"
+        6u64 => "6"
+        7u64 => "7"
+        8u64 => "8"
+        9u64 => "9"
+        10u64 => "10"
+        11u64 => "11"
+        12u64 => "12"
+        13u64 => "13"
+        14u64 => "14"
+        15u64 => "15"
+        16u64 => "16"
+        17u64 => "17"
+        18u64 => "18"
+        19u64 => "19"
+        20u64 => "20"
+        21u64 => "21"
+        22u64 => "22"
+        23u64 => "23"
+        24u64 => "24"
+        25u64 => "25"
+        26u64 => "26"
+        27u64 => "27"
+        28u64 => "28"
+        29u64 => "29"
+        30u64 => "30"
+        31u64 => "31"
+        _ => "$index"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn item_a11y_label(index: u64) -> str {
+    match index {
+        0u64 => "Carousel item 1"
+        1u64 => "Carousel item 2"
+        2u64 => "Carousel item 3"
+        3u64 => "Carousel item 4"
+        4u64 => "Carousel item 5"
+        5u64 => "Carousel item 6"
+        6u64 => "Carousel item 7"
+        7u64 => "Carousel item 8"
+        8u64 => "Carousel item 9"
+        9u64 => "Carousel item 10"
+        10u64 => "Carousel item 11"
+        11u64 => "Carousel item 12"
+        12u64 => "Carousel item 13"
+        13u64 => "Carousel item 14"
+        14u64 => "Carousel item 15"
+        15u64 => "Carousel item 16"
+        _ => "Carousel item"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn item_click_label(index: u64) -> str {
+    match index {
+        0u64 => "Focus item 1"
+        1u64 => "Focus item 2"
+        2u64 => "Focus item 3"
+        3u64 => "Focus item 4"
+        4u64 => "Focus item 5"
+        5u64 => "Focus item 6"
+        6u64 => "Focus item 7"
+        7u64 => "Focus item 8"
+        8u64 => "Focus item 9"
+        9u64 => "Focus item 10"
+        10u64 => "Focus item 11"
+        11u64 => "Focus item 12"
+        12u64 => "Focus item 13"
+        13u64 => "Focus item 14"
+        14u64 => "Focus item 15"
+        15u64 => "Focus item 16"
+        _ => "Focus item"
+    }
+}
+
+/// Deterministic `ui.Id` of the carousel's item track container under `carousel_id`.
+@budget(max_heap_allocs: 0)
+pub fn carousel_track_id(carousel_id: ui.Id) -> ui.Id {
+    carousel_id.child("track")
+}
+
+/// Deterministic `ui.Id` of carousel item `index` under `carousel_id`.
+@budget(max_heap_allocs: 0)
+pub fn carousel_item_id(carousel_id: ui.Id, index: u64) -> ui.Id {
+    carousel_id.child("track").child(item_key(index))
+}
+
+/// Deterministic `ui.Id` of the Previous `48×48` navigation button under `carousel_id`.
+@budget(max_heap_allocs: 0)
+pub fn carousel_prev_id(carousel_id: ui.Id) -> ui.Id {
+    carousel_id.child("nav").child("prev")
+}
+
+/// Deterministic `ui.Id` of the Next `48×48` navigation button under `carousel_id`.
+@budget(max_heap_allocs: 0)
+pub fn carousel_next_id(carousel_id: ui.Id) -> ui.Id {
+    carousel_id.child("nav").child("next")
+}
+
+// ---------------------------------------------------------------------------
+// 6. Internal Rendering Helpers (Focus Anchors, Chevron Buttons, Indicators)
+// ---------------------------------------------------------------------------
+
+priv fn emit_item_focus_anchor<Msg>(mut v: ui.View<Msg>, owner: ui.Id, focus_radius: f32) {
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets.all(FOCUS_INSET)
+        transition: .Inherit
+    })
+    let anchor_st = v.style(ui.Style {
+        bg: .None
+        radius: focus_radius
+        corners: .Rounded
+        focus_for: owner
+        transition: .Inherit
+    })
+    v.stack("focus_wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
+        v.decorative()
+        v.rect("focus_anchor", ui.Box { w: .Fill, h: .Fill, style: anchor_st })
+        v.decorative()
+    }
+}
+
+priv fn draw_chevron_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    is_prev: bool,
+    fg: ui.Color,
+) {
+    // LTR: Prev points left (mirrored ChevronRight), Next points right (ChevronRight).
+    // RTL: Prev points right (unmirrored ChevronRight), Next points left (mirrored ChevronRight).
+    let mirror = if is_prev { !v.rtl() } else { v.rtl() }
+    let size = material.icon.SIZE_DEFAULT
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        material.icon.paint_into(mut c, .ChevronRight, size, fg, 0.0, mirror)
+    }
+    v.decorative()
+}
+
+priv fn emit_nav_button_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    is_prev: bool,
+    enabled: bool,
+    c: material.color.ColorScheme,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let bg = if enabled {
+        c.secondary_container
+    } else {
+        material.surface.disabled_container(c)
+    }
+    let fg = if enabled {
+        c.on_secondary_container
+    } else {
+        material.surface.disabled_content(c)
+    }
+    let label = if is_prev { "Previous item" } else { "Next item" }
+    let click_label = if is_prev { "Scroll to previous item" } else { "Scroll to next item" }
+    let pill_r = NAV_BUTTON_VISUAL_SIZE * 0.5
+
+    let pill_st = if enabled {
+        v.style(ui.Style {
+            bg: .Some(bg)
+            hover_bg: .Some(material.surface.state_layer(bg, fg, material.surface.HOVER_ALPHA))
+            pressed_bg: .Some(material.surface.state_layer(bg, fg, material.surface.PRESSED_ALPHA))
+            color: .Some(fg)
+            corners: .Rounded
+            radius: pill_r
+            inherit_hover: true
+            focus_for: id
+            transition: .Inherit
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(bg)
+            color: .Some(fg)
+            corners: .Rounded
+            radius: pill_r
+            transition: .Inherit
+        })
+    }
+
+    {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: .Fixed { pt: NAV_BUTTON_HIT_SIZE }
+            h: .Fixed { pt: NAV_BUTTON_HIT_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_row("pill", ui.Box {
+            w: .Fixed { pt: NAV_BUTTON_VISUAL_SIZE }
+            h: .Fixed { pt: NAV_BUTTON_VISUAL_SIZE }
+            align: .Center
+            justify: .Center
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        draw_chevron_icon(mut v, "icon", is_prev, fg)
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    v.describe_click_label(click_label)
+    if !enabled {
+        v.describe(ui.DISABLED, "")
+    }
+}
+
+priv fn emit_nav_button_press<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    is_prev: bool,
+    enabled: bool,
+    c: material.color.ColorScheme,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<CarouselEvent>) -> Msg,
+    ev: CarouselEvent,
+) needs { material.Theme } {
+    let id = v.scope_id().child(key)
+    let eff_press = if enabled { press } else { material.surface.Press { seq: press.seq } }
+    let ripple = material.surface.sample_ripple(mut v, key, eff_press)
+    let bg = if enabled {
+        c.secondary_container
+    } else {
+        material.surface.disabled_container(c)
+    }
+    let fg = if enabled {
+        c.on_secondary_container
+    } else {
+        material.surface.disabled_content(c)
+    }
+    let label = if is_prev { "Previous item" } else { "Next item" }
+    let click_label = if is_prev { "Scroll to previous item" } else { "Scroll to next item" }
+    let pill_r = NAV_BUTTON_VISUAL_SIZE * 0.5
+
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if !enabled {
+        (.None, .None)
+    } else if ripple.active {
+        (.Some(bg), .Some(bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(bg, fg, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(bg, fg, material.surface.FOCUS_ALPHA)),
+        )
+    }
+
+    let pill_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg
+        pressed_bg
+        color: .Some(fg)
+        corners: .Rounded
+        radius: pill_r
+        clip_children: true
+        inherit_hover: enabled
+        focus_for: if enabled { id } else { ui.NO_KEY }
+        transition: .Inherit
+    })
+
+    let offset = (NAV_BUTTON_HIT_SIZE - NAV_BUTTON_VISUAL_SIZE) * 0.5
+    let local_press = material.surface.Press {
+        x: clamp_f32(press.x - offset, 0.0, NAV_BUTTON_VISUAL_SIZE)
+        y: clamp_f32(press.y - offset, 0.0, NAV_BUTTON_VISUAL_SIZE)
+        w: NAV_BUTTON_VISUAL_SIZE
+        h: NAV_BUTTON_VISUAL_SIZE
+        ..press
+    }
+
+    {
+        let g: ui.Group = v.open_row(key, ui.Box {
+            w: .Fixed { pt: NAV_BUTTON_HIT_SIZE }
+            h: .Fixed { pt: NAV_BUTTON_HIT_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: NAV_BUTTON_VISUAL_SIZE }
+            h: .Fixed { pt: NAV_BUTTON_VISUAL_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        if enabled {
+            material.surface.paint_ripple(mut v, id, local_press, ripple, fg)
+        }
+        v.row("icon_row", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_chevron_icon(mut v, "icon", is_prev, fg)
+        }
+    }
+    v.on_click(on_action(.Activate(ev)))
+    v.describe_label(label)
+    v.describe_click_label(click_label)
+    if !enabled {
+        v.describe(ui.DISABLED, "")
+    } else {
+        material.surface.attach_press(mut v, id, on_action, ev)
+    }
+}
+
+priv fn emit_page_dots<Msg>(
+    mut v: ui.View<Msg>,
+    item_count: u64,
+    active_index: u32,
+    c: material.color.ColorScheme,
+) {
+    if item_count <= 1u64 { return }
+    let shown_count = std.num.min<u64>(item_count, MAX_DOTS)
+    let active_u64 = std.num.min<u64>(active_index.to_u64(), shown_count - 1u64)
+    let active_st = v.style(ui.Style {
+        bg: .Some(c.primary)
+        corners: .Capsule
+        transition: .Inherit
+    })
+    let inactive_st = v.style(ui.Style {
+        bg: .Some(c.outline_variant)
+        corners: .Capsule
+        transition: .Inherit
+    })
+    v.row("dots", ui.Box {
+        w: .Hug
+        h: .Fixed { pt: NAV_BUTTON_HIT_SIZE }
+        gap: 6.0
+        align: .Center
+        justify: .Center
+    }) { mut v =>
+        v.decorative()
+        for i in 0u64..shown_count {
+            let is_act = i == active_u64
+            v.rect(item_key(i), ui.Box {
+                w: .Fixed { pt: if is_act { ACTIVE_DOT_W } else { DOT_SIZE } }
+                h: .Fixed { pt: DOT_SIZE }
+                style: if is_act { active_st } else { inactive_st }
+            })
+            v.decorative()
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn point_in_rect(x: f32, y: f32, r: ui.Rect) -> bool {
+    x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+}
+
+priv fn emit_carousel_item_content<Msg>(
+    mut v: ui.View<Msg>,
+    index: u64,
+    width: f32,
+    is_hero: bool,
+    item_content: (mut ui.View<Msg>, u64, f32, bool) -> (),
+) {
+    let cg: ui.Group = v.open_col("content", ui.Box { w: .Fill, h: .Fill })
+    defer v.end(move cg)
+    item_content(mut v, index, width, is_hero)
+}
+
+@derive(Copy)
+priv struct SlotGeom {
+    eff_radius: f32
+    focus_r: f32
+    ref_w: f32
+    rtl: bool
+    effective_active: u32
+}
+
+@derive(Copy)
+priv struct StatelessSink<Msg: std.Storable> {
+    on_event: fn(move CarouselEvent) -> Msg
+}
+
+@derive(Copy)
+priv struct PressSink<Msg: std.Storable> {
+    on_action: fn(move material.surface.PressAction<CarouselEvent>) -> Msg
+}
+
+priv fn attach_item_interaction_stateless<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    idx: u64,
+    sel_u32: u32,
+    is_active: bool,
+    rtl: bool,
+    ref_w: f32,
+    sink: StatelessSink<Msg>,
+) {
+    let on_event = sink.on_event
+    v.on_click(on_event(.Select(sel_u32)))
+    v.on_drag(|ev| {
+        match ev.kind {
+            .End => {
+                if std.f32.abs(ev.dx) >= DRAG_SLOP {
+                    .Some(on_event(.Scrub { dx: ev.dx, avail_w: ref_w }))
+                } else if point_in_rect(ev.x, ev.y, ev.rect) {
+                    .Some(on_event(.Select(sel_u32)))
+                } else {
+                    .None
+                }
+            }
+            _ => .None
+        }
+    })
+    let left_ev: CarouselEvent = if rtl { .Next } else { .Prev }
+    let right_ev: CarouselEvent = if rtl { .Prev } else { .Next }
+    v.on_key(.Left, ui.Mods {}, on_event(left_ev))
+    v.on_key(.Right, ui.Mods {}, on_event(right_ev))
+    v.describe_label(item_a11y_label(idx))
+    v.describe_click_label(item_click_label(idx))
+    let flags: u8 = if is_active {
+        ui.SELECTABLE | ui.SELECTED
+    } else {
+        ui.SELECTABLE
+    }
+    v.describe(flags, "")
+}
+
+priv fn attach_item_interaction_press<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    item_id: ui.Id,
+    idx: u64,
+    sel_u32: u32,
+    is_active: bool,
+    rtl: bool,
+    ref_w: f32,
+    sink: PressSink<Msg>,
+) {
+    let on_action = sink.on_action
+    let focus_mask = ui.InputMask.of(.Focus).with(.Blur)
+    v.on_click(on_action(.Activate(.Select(sel_u32))))
+    v.on_drag(|ev| {
+        match ev.kind {
+            .Start => .Some(on_action(.Press(.Down {
+                id: item_id
+                x: clamp_f32(ev.x - ev.rect.x, 0.0, ev.rect.w)
+                y: clamp_f32(ev.y - ev.rect.y, 0.0, ev.rect.h)
+                w: ev.rect.w
+                h: ev.rect.h
+            })))
+            .End => {
+                if std.f32.abs(ev.dx) >= DRAG_SLOP {
+                    .Some(on_action(.Activate(.Scrub { dx: ev.dx, avail_w: ref_w })))
+                } else if point_in_rect(ev.x, ev.y, ev.rect) {
+                    .Some(on_action(.Activate(.Select(sel_u32))))
+                } else {
+                    .Some(on_action(.Press(.Release { id: item_id })))
+                }
+            }
+            .Cancel => .Some(on_action(.Press(.Release { id: item_id })))
+            _ => .None
+        }
+    })
+    v.on_input_masked(focus_mask) { move e =>
+        match e.kind {
+            .Focus => .Send(on_action(.Press(.Focus { id: item_id })))
+            .Blur => .Send(on_action(.Press(.Blur { id: item_id })))
+            _ => .Pass
+        }
+    }
+    let left_ev: CarouselEvent = if rtl { .Next } else { .Prev }
+    let right_ev: CarouselEvent = if rtl { .Prev } else { .Next }
+    v.on_key(.Left, ui.Mods {}, on_action(.Activate(left_ev)))
+    v.on_key(.Right, ui.Mods {}, on_action(.Activate(right_ev)))
+    v.describe_label(item_a11y_label(idx))
+    v.describe_click_label(item_click_label(idx))
+    let flags: u8 = if is_active {
+        ui.SELECTABLE | ui.SELECTED
+    } else {
+        ui.SELECTABLE
+    }
+    v.describe(flags, "")
+}
+
+priv struct TrackRipples {
+    items: [material.surface.RippleState; 24] = [material.surface.RippleState {}; 24]
+}
+
+priv fn sample_track_ripples<Msg>(
+    mut v: ui.View<Msg>,
+    slots: CarouselSlots,
+    press: material.surface.Press,
+) -> TrackRipples needs { material.Theme } {
+    let out = TrackRipples {}
+    for si in 0u64..slots.len {
+        let slot = slots.items[si]
+        let k = item_key(slot.index.to_u64())
+        let eff_press = if slot.width >= MIN_INTERACTIVE_SLOT_W {
+            press
+        } else {
+            material.surface.Press { seq: press.seq }
+        }
+        out.items[si] = material.surface.sample_ripple(mut v, k, eff_press)
+    }
+    out
+}
+
+priv fn emit_carousel_slot_stateless<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    slot: CarouselSlot,
+    geom: SlotGeom,
+    item_bg: ui.Color,
+    item_fg: ui.Color,
+    item_hover_bg: ui.Color,
+    item_pressed_bg: ui.Color,
+    sink: StatelessSink<Msg>,
+    item_content: (mut ui.View<Msg>, u64, f32, bool) -> (),
+) {
+    let idx = slot.index.to_u64()
+    let k = item_key(idx)
+    let item_id = v.scope_id().child(k)
+    let interactive = slot.width >= MIN_INTERACTIVE_SLOT_W
+    let is_active = slot.index == geom.effective_active
+
+    let card_st = if interactive {
+        v.style(ui.Style {
+            bg: .Some(item_bg)
+            hover_bg: .Some(item_hover_bg)
+            pressed_bg: .Some(item_pressed_bg)
+            color: .Some(item_fg)
+            corners: .Rounded
+            radius: geom.eff_radius
+            clip_children: true
+            transition: .Inherit
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(item_bg)
+            color: .Some(item_fg)
+            corners: .Rounded
+            radius: geom.eff_radius
+            clip_children: true
+            transition: .Inherit
+        })
+    }
+
+    {
+        let ig: ui.Group = v.open_stack(k, ui.Box {
+            w: .Fill
+            h: .Fill
+            style: card_st
+        })
+        defer v.end(move ig)
+
+        emit_carousel_item_content(mut v, idx, slot.width, slot.is_hero, item_content)
+
+        if interactive {
+            emit_item_focus_anchor(mut v, item_id, geom.focus_r)
+        }
+    }
+
+    if interactive {
+        attach_item_interaction_stateless(mut v, idx, slot.index, is_active, geom.rtl, geom.ref_w, sink)
+    } else {
+        v.decorative()
+    }
+}
+
+priv fn emit_carousel_slot_press<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    slot: CarouselSlot,
+    geom: SlotGeom,
+    item_bg: ui.Color,
+    item_fg: ui.Color,
+    press: material.surface.Press,
+    ripple: material.surface.RippleState,
+    sink: PressSink<Msg>,
+    item_content: (mut ui.View<Msg>, u64, f32, bool) -> (),
+) {
+    let idx = slot.index.to_u64()
+    let k = item_key(idx)
+    let item_id = v.scope_id().child(k)
+    let interactive = slot.width >= MIN_INTERACTIVE_SLOT_W
+    let is_active = slot.index == geom.effective_active
+
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if !interactive {
+        (.None, .None)
+    } else if ripple.active {
+        (.Some(item_bg), .Some(item_bg))
+    } else {
+        (
+            .Some(material.surface.state_layer(item_bg, item_fg, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(item_bg, item_fg, material.surface.FOCUS_ALPHA)),
+        )
+    }
+
+    let card_st = v.style(ui.Style {
+        bg: .Some(item_bg)
+        hover_bg
+        pressed_bg
+        color: .Some(item_fg)
+        corners: .Rounded
+        radius: geom.eff_radius
+        clip_children: true
+        transition: .Inherit
+    })
+
+    {
+        let ig: ui.Group = v.open_stack(k, ui.Box {
+            w: .Fill
+            h: .Fill
+            style: card_st
+        })
+        defer v.end(move ig)
+
+        emit_carousel_item_content(mut v, idx, slot.width, slot.is_hero, item_content)
+
+        if interactive {
+            material.surface.paint_ripple(mut v, item_id, press, ripple, item_fg)
+            emit_item_focus_anchor(mut v, item_id, geom.focus_r)
+        }
+    }
+
+    if interactive {
+        attach_item_interaction_press(mut v, item_id, idx, slot.index, is_active, geom.rtl, geom.ref_w, sink)
+    } else {
+        v.decorative()
+    }
+}
+
+priv fn emit_carousel_track_grid_stateless<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    ref_w: f32,
+    eff_height: f32,
+    eff_spacing: f32,
+    slots: CarouselSlots,
+    geom: SlotGeom,
+    item_bg: ui.Color,
+    item_fg: ui.Color,
+    item_hover_bg: ui.Color,
+    item_pressed_bg: ui.Color,
+    sink: StatelessSink<Msg>,
+    item_content: (mut ui.View<Msg>, u64, f32, bool) -> (),
+) {
+    let track_st = v.style(ui.Style {
+        clip_children: true
+        transition: .Inherit
+    })
+    let track_buf: [ui.GridTrack; 26] = [ui.GridTrack.Fr { n: 1.0 }; 26]
+    let track_len: u64 = 0u64
+    let has_lead = slots.len > 0u64 && slots.items[0u64].x > 1.0
+    if has_lead {
+        track_buf[track_len] = ui.GridTrack.Fr { n: slots.items[0u64].x }
+        track_len += 1u64
+    }
+    for si in 0u64..slots.len {
+        track_buf[track_len] = ui.GridTrack.Fr { n: slots.items[si].width }
+        track_len += 1u64
+    }
+    let trail_w: f32 = if slots.len > 0u64 {
+        let last_slot = slots.items[slots.len - 1u64]
+        let used_end = last_slot.x + last_slot.width
+        if used_end + 1.0 < ref_w { ref_w - used_end } else { 0.0 }
+    } else {
+        0.0
+    }
+    let has_trail = trail_w > 0.0
+    if has_trail {
+        track_buf[track_len] = ui.GridTrack.Fr { n: trail_w }
+        track_len += 1u64
+    }
+
+    let tg: ui.Group = v.open_grid(
+        "track",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: eff_height }
+            gap: eff_spacing
+            style: track_st
+        },
+        track_buf[0u64..track_len],
+    )
+    defer v.end(move tg)
+
+    if has_lead {
+        v.rect("lead_pad", ui.Box { w: .Fill, h: .Fill })
+        v.decorative()
+    }
+
+    let si: u64 = 0u64
+    while si < slots.len {
+        emit_carousel_slot_stateless(
+            mut v, slots.items[si], geom, item_bg, item_fg,
+            item_hover_bg, item_pressed_bg, sink, item_content,
+        )
+        si += 1u64
+    }
+
+    if has_trail {
+        v.rect("trail_pad", ui.Box { w: .Fill, h: .Fill })
+        v.decorative()
+    }
+}
+
+priv fn emit_carousel_track_stateless<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    ref_w: f32,
+    eff_height: f32,
+    eff_spacing: f32,
+    slots: CarouselSlots,
+    geom: SlotGeom,
+    item_bg: ui.Color,
+    item_fg: ui.Color,
+    item_hover_bg: ui.Color,
+    item_pressed_bg: ui.Color,
+    sink: StatelessSink<Msg>,
+    item_content: (mut ui.View<Msg>, u64, f32, bool) -> (),
+) {
+    emit_carousel_track_grid_stateless(
+        mut v, ref_w, eff_height, eff_spacing, slots, geom,
+        item_bg, item_fg, item_hover_bg, item_pressed_bg, sink, item_content,
+    )
+}
+
+priv fn emit_carousel_track_grid_press<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    ref_w: f32,
+    eff_height: f32,
+    eff_spacing: f32,
+    slots: CarouselSlots,
+    geom: SlotGeom,
+    item_bg: ui.Color,
+    item_fg: ui.Color,
+    press: material.surface.Press,
+    sink: PressSink<Msg>,
+    item_content: (mut ui.View<Msg>, u64, f32, bool) -> (),
+) needs { material.Theme } {
+    let track_st = v.style(ui.Style {
+        clip_children: true
+        transition: .Inherit
+    })
+    let track_buf: [ui.GridTrack; 26] = [ui.GridTrack.Fr { n: 1.0 }; 26]
+    let track_len: u64 = 0u64
+    let has_lead = slots.len > 0u64 && slots.items[0u64].x > 1.0
+    if has_lead {
+        track_buf[track_len] = ui.GridTrack.Fr { n: slots.items[0u64].x }
+        track_len += 1u64
+    }
+    for si in 0u64..slots.len {
+        track_buf[track_len] = ui.GridTrack.Fr { n: slots.items[si].width }
+        track_len += 1u64
+    }
+    let trail_w: f32 = if slots.len > 0u64 {
+        let last_slot = slots.items[slots.len - 1u64]
+        let used_end = last_slot.x + last_slot.width
+        if used_end + 1.0 < ref_w { ref_w - used_end } else { 0.0 }
+    } else {
+        0.0
+    }
+    let has_trail = trail_w > 0.0
+    if has_trail {
+        track_buf[track_len] = ui.GridTrack.Fr { n: trail_w }
+        track_len += 1u64
+    }
+
+    let tg: ui.Group = v.open_grid(
+        "track",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: eff_height }
+            gap: eff_spacing
+            style: track_st
+        },
+        track_buf[0u64..track_len],
+    )
+    defer v.end(move tg)
+
+    let ripples = sample_track_ripples(mut v, slots, press)
+
+    if has_lead {
+        v.rect("lead_pad", ui.Box { w: .Fill, h: .Fill })
+        v.decorative()
+    }
+
+    let si: u64 = 0u64
+    while si < slots.len {
+        emit_carousel_slot_press(
+            mut v, slots.items[si], geom, item_bg, item_fg, press, ripples.items[si], sink, item_content,
+        )
+        si += 1u64
+    }
+
+    if has_trail {
+        v.rect("trail_pad", ui.Box { w: .Fill, h: .Fill })
+        v.decorative()
+    }
+}
+
+priv fn emit_carousel_track_press<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    ref_w: f32,
+    eff_height: f32,
+    eff_spacing: f32,
+    slots: CarouselSlots,
+    geom: SlotGeom,
+    item_bg: ui.Color,
+    item_fg: ui.Color,
+    press: material.surface.Press,
+    sink: PressSink<Msg>,
+    item_content: (mut ui.View<Msg>, u64, f32, bool) -> (),
+) needs { material.Theme } {
+    emit_carousel_track_grid_press(
+        mut v, ref_w, eff_height, eff_spacing, slots, geom, item_bg, item_fg, press, sink, item_content,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 7. Interactive Renderers: `carousel` & `press_carousel`
+// ---------------------------------------------------------------------------
+
+/// Emits an interactive Material 3 Expressive Carousel (`MultiBrowse`, `Uncontained`, or `Hero`
+/// start-aligned / centered) with `CornerExtraLarge` (`28` pt) rounded item masks, smooth
+/// `DefaultSpatial` scroll interpolation, horizontal `View.on_drag` scrubbing (RTL-aware),
+/// tap-to-focus items, keyboard Left/Right arrow navigation, optional `48×48` Prev/Next
+/// navigation buttons, concentric `4.0` pt inset focus anchors, and zero warm-frame heap
+/// allocations.
+///
+/// `item_content(mut v, index, width, is_hero)` receives each visible item's logical index,
+/// its current interpolated width `width`, and `is_hero` (`true` at focal width) so items can
+/// gracefully tuck long text labels when compressed to `40..56` pt small keylines.
+pub fn carousel<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    item_count: u64,
+    state: CarouselState,
+    style: CarouselStyle,
+    on_event: fn(move CarouselEvent) -> Msg,
+    item_content: (mut ui.View<Msg>, u64, f32, bool) -> (),
+) needs { material.Theme } {
+    if item_count == 0u64 { return }
+
+    let c = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let vp_w = clean_nonneg(v.vp().w)
+    let cap_w = clean_nonneg(style.max_width)
+    let ref_w = if cap_w > 0.0 { std.num.min<f32>(vp_w, cap_w) } else { vp_w }
+    if !(ref_w > 0.0) { return }
+
+    let eff_height = std.num.max<f32>(clean_nonneg(style.height), 48.0)
+    let eff_spacing = clean_nonneg(style.item_spacing)
+    let eff_radius = clean_nonneg(style.corner_radius)
+    let focus_r = resolve_item_focus_radius(eff_radius)
+
+    let max_scroll = carousel_max_scroll(style.strategy, ref_w, eff_spacing, item_count)
+    let target_scroll = resolve_effective_scroll(
+        state, style.strategy, ref_w, eff_spacing, item_count, max_scroll,
+    )
+
+    let root_g: ui.Group = v.open_col(key, ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: if style.show_nav_buttons { NAV_BAR_GAP } else { 0.0 }
+    })
+    defer v.end(move root_g)
+
+    // Smoothly spring scroll_offset with DefaultSpatial while keeping Style.transition .Inherit.
+    let anim_scroll = clamp_f32(
+        v.spring("scroll", target_scroll, mo.token(.DefaultSpatial)),
+        0.0,
+        max_scroll,
+    )
+    let slots = resolve_carousel_slots(style.strategy, ref_w, eff_spacing, item_count, anim_scroll)
+
+    let effective_active = if state.active_index == 0u32 && state.scroll_offset > 0.5 {
+        nearest_index_for_scroll(style.strategy, ref_w, eff_spacing, item_count, target_scroll)
+    } else {
+        std.num.min<u32>(state.active_index, (item_count - 1u64).to_u32())
+    }
+
+    let item_bg = c.surface_container_high
+    let item_fg = material.surface.content_color_for(c, item_bg)
+    let item_hover_bg = material.surface.state_layer(item_bg, item_fg, material.surface.HOVER_ALPHA)
+    let item_pressed_bg = material.surface.state_layer(item_bg, item_fg, material.surface.PRESSED_ALPHA)
+
+    let geom = SlotGeom { eff_radius, focus_r, ref_w, rtl, effective_active }
+    let sink = StatelessSink<Msg> { on_event }
+    emit_carousel_track_stateless(
+        mut v, ref_w, eff_height, eff_spacing, slots, geom,
+        item_bg, item_fg, item_hover_bg, item_pressed_bg, sink, item_content,
+    )
+
+    // 2. Optional 48×48 Prev/Next Navigation Controls + Page Indicator Dots
+    if style.show_nav_buttons {
+        let can_prev = effective_active > 0u32 || target_scroll > 0.5
+        let can_next = item_count > 1u64 && (effective_active.to_u64() + 1u64 < item_count)
+
+        let ng: ui.Group = v.open_row("nav", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: NAV_BUTTON_HIT_SIZE }
+            align: .Center
+            justify: .SpaceBetween
+        })
+        defer v.end(move ng)
+
+        emit_nav_button_stateless(mut v, "prev", true, can_prev, c, on_event(.Prev))
+        emit_page_dots(mut v, item_count, effective_active, c)
+        emit_nav_button_stateless(mut v, "next", false, can_next, c, on_event(.Next))
+    }
+}
+
+/// Emits an expressive pressable Material 3 Carousel with clipped circular press ripples on
+/// every item and `48×48` Prev/Next navigation button via `material.surface.Press` &
+/// `PressAction<CarouselEvent>`.
+///
+/// Route `PressAction<CarouselEvent>` through `s.press.route(move act)` in `on`: activation
+/// automatically clears active press while preserving ripple fade-out.
+pub fn press_carousel<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    item_count: u64,
+    state: CarouselState,
+    style: CarouselStyle,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<CarouselEvent>) -> Msg,
+    item_content: (mut ui.View<Msg>, u64, f32, bool) -> (),
+) needs { material.Theme } {
+    if item_count == 0u64 { return }
+
+    let c = material.Theme.colors()
+    let mo = material.Theme.motion()
+    let rtl = v.rtl()
+    let vp_w = clean_nonneg(v.vp().w)
+    let cap_w = clean_nonneg(style.max_width)
+    let ref_w = if cap_w > 0.0 { std.num.min<f32>(vp_w, cap_w) } else { vp_w }
+    if !(ref_w > 0.0) { return }
+
+    let eff_height = std.num.max<f32>(clean_nonneg(style.height), 48.0)
+    let eff_spacing = clean_nonneg(style.item_spacing)
+    let eff_radius = clean_nonneg(style.corner_radius)
+    let focus_r = resolve_item_focus_radius(eff_radius)
+
+    let max_scroll = carousel_max_scroll(style.strategy, ref_w, eff_spacing, item_count)
+    let target_scroll = resolve_effective_scroll(
+        state, style.strategy, ref_w, eff_spacing, item_count, max_scroll,
+    )
+
+    let root_g: ui.Group = v.open_col(key, ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: if style.show_nav_buttons { NAV_BAR_GAP } else { 0.0 }
+    })
+    defer v.end(move root_g)
+
+    let anim_scroll = clamp_f32(
+        v.spring("scroll", target_scroll, mo.token(.DefaultSpatial)),
+        0.0,
+        max_scroll,
+    )
+    let slots = resolve_carousel_slots(style.strategy, ref_w, eff_spacing, item_count, anim_scroll)
+
+    let effective_active = if state.active_index == 0u32 && state.scroll_offset > 0.5 {
+        nearest_index_for_scroll(style.strategy, ref_w, eff_spacing, item_count, target_scroll)
+    } else {
+        std.num.min<u32>(state.active_index, (item_count - 1u64).to_u32())
+    }
+
+    let item_bg = c.surface_container_high
+    let item_fg = material.surface.content_color_for(c, item_bg)
+
+    let geom = SlotGeom { eff_radius, focus_r, ref_w, rtl, effective_active }
+    let sink = PressSink<Msg> { on_action }
+    emit_carousel_track_press(
+        mut v, ref_w, eff_height, eff_spacing, slots, geom,
+        item_bg, item_fg, press, sink, item_content,
+    )
+
+    // 2. Optional 48×48 Prev/Next Navigation Controls + Page Indicator Dots
+    if style.show_nav_buttons {
+        let can_prev = effective_active > 0u32 || target_scroll > 0.5
+        let can_next = item_count > 1u64 && (effective_active.to_u64() + 1u64 < item_count)
+
+        let ng: ui.Group = v.open_row("nav", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: NAV_BUTTON_HIT_SIZE }
+            align: .Center
+            justify: .SpaceBetween
+        })
+        defer v.end(move ng)
+
+        emit_nav_button_press(mut v, "prev", true, can_prev, c, press, on_action, .Prev)
+        emit_page_dots(mut v, item_count, effective_active, c)
+        emit_nav_button_press(mut v, "next", false, can_next, c, press, on_action, .Next)
+    }
+}

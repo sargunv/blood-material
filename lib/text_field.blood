@@ -1,0 +1,1401 @@
+/// Material 3 Expressive Text Fields (`Filled` & `Outlined`) built on Blood `pkg/ui`.
+///
+/// Mirrors `androidx.compose.material3:material3:1.4.0`
+/// (`FilledTextFieldTokens.kt`, `OutlinedTextFieldTokens.kt`, `TextFieldDefaults.kt`,
+/// `TextFieldImpl.kt`):
+/// - **`Filled`**: `56` pt container height, `CornerExtraSmallTop` (`4, 4, 0, 0`),
+///   `surface_container_highest` container (`on_surface @ 0.04` disabled), bottom active
+///   indicator (`1` pt `on_surface_variant` resting, `1` pt `on_surface` hover, `2` pt `primary`
+///   focused, `error` / `on_error_container` on error, `1` pt `on_surface @ 0.38` disabled),
+///   and a dedicated top `BodySmall` label row (`6` pt top pad, `16` pt row) strictly above
+///   the `28` pt `View.text_field` input rect so the floating label never overlaps the native
+///   `<input>` or its `placeholder` (`host.js:694`).
+/// - **`Outlined`**: transparent container (`bg: .None`), `CornerExtraSmall` (`4` pt all
+///   corners), `56` pt container height, `1` pt `outline` resting / `1` pt `on_surface` hover /
+///   `2` pt `primary` focused / `error` / `1` pt `on_surface @ 0.12` disabled border, and a
+///   `BodySmall` label placed cleanly above the container (`4` pt bottom gap, `4` pt horizontal
+///   inset) for zero border/text collision across Canvas 2D and WebGPU.
+/// - Supports `BodyLarge` input, `24` pt leading icon, optional interactive `48×48` trailing
+///   action/clear button (`40×40` circular state-layer & clipped press ripple), `prefix` &
+///   `suffix` text, `BodySmall` supporting/error text and zero-alloc live `len / max_chars`
+///   character counter, `InputMask.focus_change()` focus tracking, `disabled` & `read_only`
+///   modes, `FastEffects` / `FastSpatial` `View.spring` transitions with `Style.transition:
+///   .Inherit`, RTL via `v.rtl()`, and zero warm-frame heap allocations.
+namespace material.text_field
+
+// ---------------------------------------------------------------------------
+// 1. Canonical Compose 1.4.0 Text Field Tokens & Constants
+// ---------------------------------------------------------------------------
+
+/// Text field container height (`TextFieldDefaults.MinHeight = 56.dp`,
+/// `OutlinedTextFieldTokens.ContainerHeight = 56.0.dp`).
+pub const CONTAINER_HEIGHT: f32 = 56.0
+/// Recommended minimum width (`TextFieldDefaults.MinWidth = 280.dp`).
+pub const MIN_WIDTH: f32 = 280.0
+/// Corner radius (`CornerExtraSmallTop` / `CornerExtraSmall` = `4.0` pt).
+pub const CORNER_RADIUS: f32 = material.shape.RADIUS_EXTRA_SMALL
+/// Unfocused / hover / disabled indicator or outline thickness (`1.0` pt).
+pub const INDICATOR_UNFOCUSED_W: f32 = 1.0
+/// Focused indicator or outline thickness (`2.0` pt).
+pub const INDICATOR_FOCUSED_W: f32 = 2.0
+/// Standard horizontal text inset (`TextFieldPadding = 16.dp`).
+pub const HORIZONTAL_PAD: f32 = 16.0
+/// Outer horizontal inset when a `48×48` leading or trailing icon slot is present
+/// (`4.0 + (48.0 - 24.0) / 2 = 16.0` pt to the `24` pt icon edge).
+pub const ICON_EDGE_PAD: f32 = 4.0
+/// Top gap above the supporting/error/counter row (`SupportingTopPadding = 4.dp`).
+pub const SUPPORTING_TOP_PAD: f32 = 4.0
+/// Gap below the `Outlined` above-container label (`AboveLabelBottomPadding = 4.dp`).
+pub const ABOVE_LABEL_GAP: f32 = 4.0
+/// Horizontal inset for the `Outlined` above-container label (`AboveLabelHorizontalPadding = 4.dp`).
+pub const ABOVE_LABEL_PAD_X: f32 = 4.0
+/// Top inset for the dedicated `Filled` floating label row inside the `56` pt container.
+pub const FILLED_LABEL_TOP_PAD: f32 = 6.0
+/// Dedicated compact `BodySmall` label row height (`MinFocusedLabelLineHeight = 16.dp`).
+pub const LABEL_ROW_HEIGHT: f32 = 16.0
+/// `Filled` input row height below the label row (`6 + 16 + 28 + 4 + 2 = 56` pt).
+pub const FILLED_INPUT_HEIGHT: f32 = 28.0
+/// `Outlined` (and label-less `Filled`) input row height vertically centered inside `56` pt,
+/// preserving generous clearance for unclipped `1.5` pt focus rings inside `2` pt borders.
+pub const OUTLINED_INPUT_HEIGHT: f32 = 42.0
+/// Horizontal spacing between prefix, input, and suffix inside the input row (`PrefixSuffixTextPadding = 2.dp`).
+pub const PREFIX_SUFFIX_GAP: f32 = 2.0
+/// Leading & trailing icon optical size (`LeadingIconSize = TrailingIconSize = 24.0.dp`).
+pub const ICON_SIZE: f32 = material.icon.SIZE_DEFAULT
+/// Interactive trailing icon button minimum touch target (`48.0 × 48.0` pt).
+pub const ICON_HIT_SIZE: f32 = material.MIN_TOUCH_TARGET
+/// Visual circular state-layer / ripple diameter inside interactive trailing icon buttons (`40.0` pt).
+pub const ICON_VIS_SIZE: f32 = 40.0
+/// Disabled `Filled` container opacity (`FilledTextFieldTokens.DisabledContainerOpacity = 0.04f`).
+pub const DISABLED_FILLED_CONTAINER_ALPHA: f32 = 0.04
+/// Disabled `Outlined` border opacity (`OutlinedTextFieldTokens.DisabledOutlineOpacity = 0.12f`).
+pub const DISABLED_OUTLINE_ALPHA: f32 = 0.12
+/// Disabled text, icon, label, supporting text, and filled indicator opacity (`0.38`).
+pub const DISABLED_CONTENT_ALPHA: f32 = material.surface.DISABLED_CONTENT_ALPHA
+
+priv const ICON_VIS_RADIUS: f32 = 20.0
+priv const INPUT_INNER_PAD_X: f32 = 2.0
+priv const SUPPORTING_ROW_GAP: f32 = 12.0
+priv const TEXT_HEADROOM: f32 = 1.18
+priv const TEXT_EXTRA_PT: f32 = 6.0
+priv const MAX_COUNTER_DISPLAY: u64 = 999_999_999u64
+
+// ---------------------------------------------------------------------------
+// 2. Public Types & Pure Zero-Alloc Token / Counter / ID Helpers
+// ---------------------------------------------------------------------------
+
+/// Visual container style for Material 3 Text Fields.
+@derive(Copy, Eq, Hash, Show)
+pub enum TextFieldVariant {
+    /// Filled surface (`surface_container_highest`, `CornerExtraSmallTop`, bottom indicator).
+    Filled
+    /// Outlined transparent container (`CornerExtraSmall`, `1` / `2` pt border, label above).
+    Outlined
+}
+
+/// Discrete control actions emitted by `press_text_field` (`<= 4` B).
+@derive(Copy, Eq, Hash, Show)
+pub enum TextFieldAction {
+    /// Input focus state changed (`true` on focus, `false` on blur).
+    FocusChanged(bool)
+    /// Interactive trailing action or automatic clear button clicked.
+    TrailingClick
+    /// `Enter` pressed while the input field is focused.
+    Submit
+}
+
+/// Unified event payload for stateless `text_field`.
+pub enum TextFieldEvent {
+    /// Live text edit from `View.text_field` (apply via `field.apply_change(move ch)`).
+    Change(ui.FieldChange)
+    /// Input focus state changed (`true` on focus, `false` on blur).
+    FocusChanged(bool)
+    /// Interactive trailing action or automatic clear button clicked.
+    TrailingClick
+    /// `Enter` pressed while the input field is focused.
+    Submit
+}
+
+/// Interaction & validation state snapshot passed to [[resolve_tokens]] (`<= 8` B).
+@derive(Copy, Eq, Hash, Show)
+pub struct TextFieldState {
+    pub focused: bool = false
+    pub hovered: bool = false
+    pub is_error: bool = false
+    pub disabled: bool = false
+    pub read_only: bool = false
+}
+
+/// Flat `Copy` configuration for `text_field` and `press_text_field` (`<= 64` B).
+@derive(Copy, Eq)
+pub struct TextFieldStyle {
+    /// `Filled` (`surface_container_highest`, top-rounded, bottom line) or `Outlined` (`4` pt border).
+    pub variant: TextFieldVariant = .Filled
+    /// Caller-tracked focus state updated from `TextFieldEvent.FocusChanged` / `TextFieldAction.FocusChanged`.
+    pub focused: bool = false
+    /// Validation error state (switches indicator/outline, label, caret, trailing icon, and supporting row to error tokens).
+    pub is_error: bool = false
+    /// Disables editing, focus, and trailing button clicks and applies M3 disabled opacity tokens.
+    pub disabled: bool = false
+    /// Displays the field as non-editable while preserving enabled appearance (`field.read_only = true`
+    /// additionally keeps native selection/copy active on `View.text_field`).
+    pub read_only: bool = false
+    /// Optional `24` pt leading icon (`on_surface_variant`, or `on_surface @ 0.38` when disabled).
+    pub leading_icon: Option<material.icon.Icon> = .None
+    /// Optional `24` pt trailing icon (`on_surface_variant`, `error` on error, `on_surface @ 0.38` disabled).
+    pub trailing_icon: Option<material.icon.Icon> = .None
+    /// When `true` and enabled, renders `trailing_icon` as an interactive `48×48` button emitting `TrailingClick`.
+    pub trailing_interactive: bool = false
+    /// When `true`, `trailing_icon` is `.None`, the field is editable, and `field.value` is non-empty,
+    /// automatically renders an interactive `48×48` `Icon.Close` clear button emitting `TrailingClick`.
+    pub show_clear: bool = false
+    /// Optional maximum character count rendered as a live `len / max_chars` counter (`0` hides the counter).
+    /// Exceeding `max_chars` automatically activates error styling.
+    pub max_chars: u32 = 0u32
+    /// Optional maximum width in logical points (`0.0` = unconstrained `.Fill`).
+    pub max_width: f32 = 0.0
+}
+
+/// Optional text decorations accompanying a Material 3 Text Field.
+pub struct TextFieldDecor {
+    /// Hint passed to `View.text_field` when empty (falls back to `label` when empty).
+    pub placeholder: str = ""
+    /// Optional `BodyLarge` prefix shown before the input (e.g. `"$"`, `"https://"`).
+    pub prefix: str = ""
+    /// Optional `BodyLarge` suffix shown after the input (e.g. `"kg"`, `"@example.com"`).
+    pub suffix: str = ""
+    /// Optional `BodySmall` helper or validation error text shown below the container.
+    pub supporting_text: str = ""
+    /// Accessible label for an interactive trailing button (defaults to icon name or `"Clear"`).
+    pub trailing_label: str = ""
+}
+
+/// Resolved Material 3 `1.4.0` color, indicator/border, shape, and height tokens for a Text Field.
+@derive(Eq)
+pub struct ResolvedTextField {
+    pub variant: TextFieldVariant
+    pub container: Option<ui.Color>
+    pub container_hover: Option<ui.Color>
+    pub indicator: ui.Color
+    pub indicator_hover: ui.Color
+    pub indicator_focused: ui.Color
+    pub indicator_w: f32
+    pub input_text: ui.Color
+    pub placeholder: ui.Color
+    pub label: ui.Color
+    pub label_focused: ui.Color
+    pub label_hover: ui.Color
+    pub caret: ui.Color
+    pub prefix: ui.Color
+    pub suffix: ui.Color
+    pub leading_icon: ui.Color
+    pub trailing_icon: ui.Color
+    pub trailing_icon_hover: ui.Color
+    pub supporting_text: ui.Color
+    pub shape: material.shape.Shape
+    pub min_height: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clean_nonneg(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
+}
+
+/// Counts Unicode scalar values in `s` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0u64
+    for _c in s.chars() {
+        n += 1u64
+    }
+    n
+}
+
+/// Returns `true` when `max_chars > 0` and `char_count(s) > max_chars`.
+@budget(max_heap_allocs: 0)
+pub fn is_over_limit(s: str, max_chars: u32) -> bool {
+    max_chars > 0u32 && char_count(s) > max_chars.to_u64()
+}
+
+/// Formats `count / max_chars` (e.g. `"12 / 32"`) into a `<= 23`-byte inline `str`
+/// with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn format_char_counter(count: u64, max_chars: u32) -> str {
+    let clamped: u64 = if count > MAX_COUNTER_DISPLAY { MAX_COUNTER_DISPLAY } else { count }
+    let out: str = ""
+    std.text.push_u64(mut out, clamped)
+    out.push(" / ")
+    std.text.push_u64(mut out, max_chars.to_u64())
+    out
+}
+
+/// Returns the deterministic `ui.Id` of the inner `View.text_field` inside a Text Field
+/// whose outer container ID is `field_id` (identical across `Filled` and `Outlined`).
+@budget(max_heap_allocs: 0)
+pub fn input_id(field_id: ui.Id) -> ui.Id {
+    field_id.child("box").child("row").child("main").child("input_row").child("input")
+}
+
+/// Returns the deterministic `ui.Id` of the trailing icon slot/button inside a Text Field
+/// whose outer container ID is `field_id`.
+@budget(max_heap_allocs: 0)
+pub fn trailing_id(field_id: ui.Id) -> ui.Id {
+    field_id.child("box").child("row").child("trailing")
+}
+
+/// Resolves all verbatim Compose `material3:1.4.0` `FilledTextFieldTokens` /
+/// `OutlinedTextFieldTokens` against `scheme`, `shapes`, `variant`, and `state`
+/// with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn resolve_tokens(
+    scheme: material.color.ColorScheme,
+    shapes: material.shape.Shapes,
+    variant: TextFieldVariant,
+    state: TextFieldState = TextFieldState {},
+) -> ResolvedTextField {
+    let shape = match variant {
+        .Filled => material.shape.Shape.top(CORNER_RADIUS)
+        .Outlined => shapes.get(.ExtraSmall)
+    }
+
+    if state.disabled {
+        let dis_fg = scheme.on_surface.with_alpha(DISABLED_CONTENT_ALPHA)
+        let (container, dis_ind): (Option<ui.Color>, ui.Color) = match variant {
+            .Filled => (
+                .Some(scheme.on_surface.with_alpha(DISABLED_FILLED_CONTAINER_ALPHA)),
+                scheme.on_surface.with_alpha(DISABLED_CONTENT_ALPHA),
+            )
+            .Outlined => (
+                .None,
+                scheme.on_surface.with_alpha(DISABLED_OUTLINE_ALPHA),
+            )
+        }
+        return ResolvedTextField {
+            variant
+            container
+            container_hover: .None
+            indicator: dis_ind
+            indicator_hover: dis_ind
+            indicator_focused: dis_ind
+            indicator_w: INDICATOR_UNFOCUSED_W
+            input_text: dis_fg
+            placeholder: dis_fg
+            label: dis_fg
+            label_focused: dis_fg
+            label_hover: dis_fg
+            caret: scheme.primary
+            prefix: dis_fg
+            suffix: dis_fg
+            leading_icon: dis_fg
+            trailing_icon: dis_fg
+            trailing_icon_hover: dis_fg
+            supporting_text: dis_fg
+            shape
+            min_height: CONTAINER_HEIGHT
+        }
+    }
+
+    let (container, container_hover): (Option<ui.Color>, Option<ui.Color>) = match variant {
+        .Filled => (
+            .Some(scheme.surface_container_highest),
+            .Some(material.surface.state_layer(
+                scheme.surface_container_highest,
+                scheme.on_surface,
+                material.surface.HOVER_ALPHA,
+            )),
+        )
+        .Outlined => (.None, .None)
+    }
+
+    let indicator_w = if state.focused { INDICATOR_FOCUSED_W } else { INDICATOR_UNFOCUSED_W }
+
+    if state.is_error {
+        let indicator = if state.focused {
+            scheme.error
+        } else if state.hovered {
+            scheme.on_error_container
+        } else {
+            scheme.error
+        }
+        let label = if state.focused {
+            scheme.error
+        } else if state.hovered {
+            scheme.on_error_container
+        } else {
+            scheme.error
+        }
+        let trailing_icon = if state.focused {
+            scheme.error
+        } else if state.hovered {
+            scheme.on_error_container
+        } else {
+            scheme.error
+        }
+        return ResolvedTextField {
+            variant
+            container
+            container_hover
+            indicator
+            indicator_hover: scheme.on_error_container
+            indicator_focused: scheme.error
+            indicator_w
+            input_text: scheme.on_surface
+            placeholder: scheme.on_surface_variant
+            label
+            label_focused: scheme.error
+            label_hover: scheme.on_error_container
+            caret: scheme.error
+            prefix: scheme.on_surface_variant
+            suffix: scheme.on_surface_variant
+            leading_icon: scheme.on_surface_variant
+            trailing_icon
+            trailing_icon_hover: scheme.on_error_container
+            supporting_text: scheme.error
+            shape
+            min_height: CONTAINER_HEIGHT
+        }
+    }
+
+    let resting_ind = match variant {
+        .Filled => scheme.on_surface_variant
+        .Outlined => scheme.outline
+    }
+    let indicator = if state.focused {
+        scheme.primary
+    } else if state.hovered {
+        scheme.on_surface
+    } else {
+        resting_ind
+    }
+    let label_hover = match variant {
+        .Filled => scheme.on_surface_variant
+        .Outlined => scheme.on_surface
+    }
+    let label = if state.focused {
+        scheme.primary
+    } else if state.hovered {
+        label_hover
+    } else {
+        scheme.on_surface_variant
+    }
+
+    ResolvedTextField {
+        variant
+        container
+        container_hover
+        indicator
+        indicator_hover: scheme.on_surface
+        indicator_focused: scheme.primary
+        indicator_w
+        input_text: scheme.on_surface
+        placeholder: scheme.on_surface_variant
+        label
+        label_focused: scheme.primary
+        label_hover
+        caret: scheme.primary
+        prefix: scheme.on_surface_variant
+        suffix: scheme.on_surface_variant
+        leading_icon: scheme.on_surface_variant
+        trailing_icon: scheme.on_surface_variant
+        trailing_icon_hover: scheme.on_surface_variant
+        supporting_text: scheme.on_surface_variant
+        shape
+        min_height: CONTAINER_HEIGHT
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Internal Layout, Spring, Icon & Input Helpers
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv struct TextFieldMotion {
+    fx_t: f32
+    th_t: f32
+}
+
+priv fn sample_text_field_springs<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    focused: bool,
+    disabled: bool,
+    mo: material.motion.MotionScheme,
+) -> TextFieldMotion {
+    let target: f32 = if focused && !disabled { 1.0 } else { 0.0 }
+    let fx_t: f32 = target
+    let th_t: f32 = target
+    let effects = mo.token(.FastEffects)
+    let spatial = mo.token(.FastSpatial)
+    v.scope(key, |move m: Msg| -> Msg { move m }) { mut sv =>
+        fx_t = sv.spring("tf_fx", target, effects)
+        th_t = sv.spring("tf_th", target, spatial)
+    }
+    TextFieldMotion {
+        fx_t: std.num.clamp<f32>(fx_t, 0.0, 1.0)
+        th_t: std.num.clamp<f32>(th_t, 0.0, 1.0)
+    }
+}
+
+/// Logical start/end padding for the inner container row.
+/// `pkg/ui`'s `RightToLeft` row layout mirrors `Box.pad.left`/`right` automatically,
+/// so we pass `(start_p, end_p)` directly without manually swapping.
+@budget(max_heap_allocs: 0)
+priv fn resolve_row_pad(has_leading: bool, has_trailing: bool) -> ui.Insets {
+    let start_p = if has_leading { ICON_EDGE_PAD } else { HORIZONTAL_PAD }
+    let end_p = if has_trailing { ICON_EDGE_PAD } else { HORIZONTAL_PAD }
+    ui.Insets { left: start_p, top: 0.0, right: end_p, bottom: 0.0, specified: true }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resolve_trailing_icon(
+    style: TextFieldStyle,
+    value_empty: bool,
+    effective_read_only: bool,
+) -> (Option<material.icon.Icon>, bool, bool) {
+    match style.trailing_icon {
+        .Some(ic) => (.Some(ic), style.trailing_interactive && !style.disabled, false)
+        .None => {
+            if style.show_clear && !style.disabled && !effective_read_only && !value_empty {
+                (.Some(.Close), true, true)
+            } else {
+                (.None, false, false)
+            }
+        }
+    }
+}
+
+priv fn draw_static_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: material.icon.Icon,
+    fg: ui.Color,
+) {
+    v.row(key, ui.Box {
+        w: .Fixed { pt: ICON_HIT_SIZE }
+        h: .Fixed { pt: ICON_HIT_SIZE }
+        align: .Center
+        justify: .Center
+    }) { mut v =>
+        v.decorative()
+        material.icon.draw(mut v, "icon", icon, ICON_SIZE, fg)
+    }
+}
+
+priv fn draw_trailing_button_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    icon: material.icon.Icon,
+    label: str,
+    fg: ui.Color,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child("trailing")
+    let clear_fg = fg.with_alpha(0.0)
+    let pill_st = v.style(ui.Style {
+        bg: .Some(clear_fg)
+        hover_bg: .Some(material.surface.state_layer(clear_fg, fg, material.surface.HOVER_ALPHA))
+        pressed_bg: .Some(material.surface.state_layer(clear_fg, fg, material.surface.PRESSED_ALPHA))
+        color: .Some(fg)
+        radius: ICON_VIS_RADIUS
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    {
+        let g: ui.Group = v.open_row("trailing", ui.Box {
+            w: .Fixed { pt: ICON_HIT_SIZE }
+            h: .Fixed { pt: ICON_HIT_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: ICON_VIS_SIZE }
+            h: .Fixed { pt: ICON_VIS_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            material.icon.draw(mut v, "icon", icon, ICON_SIZE, fg)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+}
+
+priv fn draw_trailing_button_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    icon: material.icon.Icon,
+    label: str,
+    fg: ui.Color,
+    press: material.surface.Press,
+    on_action: fn(move material.surface.PressAction<TextFieldAction>) -> Msg,
+) needs { material.Theme } {
+    let id = v.scope_id().child("trailing")
+    let clear_fg = fg.with_alpha(0.0)
+    let ripple = material.surface.sample_ripple(mut v, "trailing", press)
+    let (hover_bg, pressed_bg): (Option<ui.Color>, Option<ui.Color>) = if ripple.active {
+        (.Some(clear_fg), .Some(clear_fg))
+    } else {
+        (
+            .Some(material.surface.state_layer(clear_fg, fg, material.surface.HOVER_ALPHA)),
+            .Some(material.surface.state_layer(clear_fg, fg, material.surface.FOCUS_ALPHA)),
+        )
+    }
+    let pill_st = v.style(ui.Style {
+        bg: .Some(clear_fg)
+        hover_bg
+        pressed_bg
+        color: .Some(fg)
+        radius: ICON_VIS_RADIUS
+        corners: .Rounded
+        clip_children: true
+        pad: ui.Insets.zero()
+        inherit_hover: true
+        focus_for: id
+        transition: .Inherit
+    })
+    let dx = std.num.max<f32>((press.w - ICON_VIS_SIZE) * 0.5, 0.0)
+    let dy = std.num.max<f32>((press.h - ICON_VIS_SIZE) * 0.5, 0.0)
+    let local_press = material.surface.Press {
+        x: std.num.clamp<f32>(press.x - dx, 0.0, ICON_VIS_SIZE)
+        y: std.num.clamp<f32>(press.y - dy, 0.0, ICON_VIS_SIZE)
+        w: ICON_VIS_SIZE
+        h: ICON_VIS_SIZE
+        ..press
+    }
+    {
+        let g: ui.Group = v.open_row("trailing", ui.Box {
+            w: .Fixed { pt: ICON_HIT_SIZE }
+            h: .Fixed { pt: ICON_HIT_SIZE }
+            align: .Center
+            justify: .Center
+        })
+        defer v.end(move g)
+        let pg: ui.Group = v.open_stack("pill", ui.Box {
+            w: .Fixed { pt: ICON_VIS_SIZE }
+            h: .Fixed { pt: ICON_VIS_SIZE }
+            style: pill_st
+        })
+        defer v.end(move pg)
+        v.decorative()
+        material.surface.paint_ripple(mut v, id, local_press, ripple, fg)
+        v.row("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            material.icon.draw(mut v, "icon", icon, ICON_SIZE, fg)
+        }
+    }
+    v.on_click(on_action(.Activate(.TrailingClick)))
+    v.describe_label(label)
+    material.surface.attach_press(mut v, id, on_action, .TrailingClick)
+}
+
+/// Emits a non-editable display row for `disabled` (or `style.read_only` with `!field.read_only`).
+priv fn emit_static_input_display<Msg>(
+    mut v: ui.View<Msg>,
+    field_hint: str,
+    a11y_label: str,
+    field: ui.TextField,
+    input_h: f32,
+    input_fg: ui.Color,
+    placeholder_fg: ui.Color,
+    font: ui.Font,
+    start_align: ui.TextAlign,
+    show_hint_when_empty: bool,
+    flags: u8,
+) {
+    let has_value = !field.value.is_empty()
+    let ink = if has_value { input_fg } else { placeholder_fg }
+    let box_st = v.style(ui.Style {
+        bg: .None
+        color: .Some(ink)
+        font
+        text_align: .Some(start_align)
+        pad: ui.Insets.xy(INPUT_INNER_PAD_X, 0.0)
+        transition: .Inherit
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(ink)
+        font
+        text_align: .Some(start_align)
+        transition: .Inherit
+    })
+    {
+        let g: ui.Group = v.open_row("input", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: input_h }
+            align: .Center
+            style: box_st
+        })
+        defer v.end(move g)
+        if has_value {
+            v.text_box("value", field.value, .Fill, .Hug, txt_st)
+            v.decorative()
+        } else if show_hint_when_empty && !field_hint.is_empty() {
+            v.text_box("value", field_hint, .Fill, .Hug, txt_st)
+            v.decorative()
+        }
+    }
+    if flags != 0u8 {
+        v.describe(flags, field.value)
+    }
+    if (flags & ui.READ_ONLY) != 0u8 && !a11y_label.is_empty() {
+        v.describe_label(a11y_label)
+    }
+}
+
+priv fn draw_supporting_row<Msg>(
+    mut v: ui.View<Msg>,
+    supporting_text: str,
+    value: str,
+    max_chars: u32,
+    color: ui.Color,
+    ty: material.typography.Typography,
+) {
+    let has_sup = !supporting_text.is_empty()
+    let has_ctr = max_chars > 0u32
+    if !has_sup && !has_ctr {
+        return
+    }
+    let start_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let end_align: ui.TextAlign = if v.rtl() { .Left } else { .Right }
+    let sup_st = v.style(ui.Style {
+        font: ty.get(.BodySmall).font_aligned(start_align)
+        text_align: .Some(start_align)
+        color: .Some(color)
+        transition: .Inherit
+    })
+    let ctr_font = ty.get(.BodySmall).tabular().font_aligned(end_align)
+    let ctr_st = if has_ctr {
+        v.style(ui.Style {
+            font: ctr_font
+            text_align: .Some(end_align)
+            color: .Some(color)
+            transition: .Inherit
+        })
+    } else {
+        ui.StyleId.none()
+    }
+    let row_justify: ui.Justify = if has_sup { .Start } else { .End }
+    v.row("supporting_row", ui.Box {
+        w: .Fill
+        h: .Hug
+        pad: ui.Insets {
+            left: HORIZONTAL_PAD
+            top: SUPPORTING_TOP_PAD
+            right: HORIZONTAL_PAD
+            bottom: 0.0
+            specified: true
+        }
+        gap: if has_sup && has_ctr { SUPPORTING_ROW_GAP } else { 0.0 }
+        align: .Start
+        justify: row_justify
+    }) { mut v =>
+        if has_sup {
+            v.text_box("supporting", supporting_text, .Fill, .Hug, sup_st)
+        }
+        if has_ctr {
+            let ctr = format_char_counter(char_count(value), max_chars)
+            let ctr_w: ui.Sizing = if has_sup {
+                .Fixed { pt: std.f32.ceil(v.measure_text(ctr, ctr_font) * TEXT_HEADROOM + TEXT_EXTRA_PT) }
+            } else {
+                .Fill
+            }
+            v.text_box("counter", ctr, ctr_w, .Hug, ctr_st)
+        }
+    }
+}
+
+priv fn draw_label_text<Msg>(
+    mut v: ui.View<Msg>,
+    label: str,
+    color: ui.Color,
+    ty: material.typography.Typography,
+) {
+    let start_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let label_st = v.style(ui.Style {
+        font: ty.get(.BodySmall).font_aligned(start_align)
+        text_align: .Some(start_align)
+        color: .Some(color)
+        transition: .Inherit
+    })
+    v.text_box("text", label, .Fill, .Hug, label_st)
+    v.decorative()
+}
+
+priv fn draw_affix<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    text: str,
+    color: ui.Color,
+    font: ui.Font,
+    align: ui.TextAlign,
+) {
+    let affix_font = ui.Font { align, ..font }
+    let st = v.style(ui.Style {
+        color: .Some(color)
+        font: affix_font
+        text_align: .Some(align)
+        transition: .Inherit
+    })
+    let w = std.f32.ceil(v.measure_text(text, affix_font) * TEXT_HEADROOM + TEXT_EXTRA_PT)
+    v.text_box(key, text, .Fixed { pt: w }, .Hug, st)
+    v.decorative()
+}
+
+priv fn emit_live_input_stateless<Msg>(
+    mut v: ui.View<Msg>,
+    field_hint: str,
+    a11y_label: str,
+    field: ui.TextField,
+    input_h: f32,
+    input_fg: ui.Color,
+    placeholder_fg: ui.Color,
+    caret_fg: ui.Color,
+    font: ui.Font,
+    start_align: ui.TextAlign,
+    on_event: fn(move TextFieldEvent) -> Msg,
+) {
+    let ink = if field.value.is_empty() { placeholder_fg } else { input_fg }
+    let id = v.scope_id().child("input")
+    let field_st = v.style(ui.Style {
+        bg: .Some(input_fg.with_alpha(0.0))
+        color: .Some(ink)
+        caret_ink: .Some(caret_fg)
+        font
+        text_align: .Some(start_align)
+        radius: 4.0
+        corners: .Rounded
+        pad: ui.Insets.xy(INPUT_INNER_PAD_X, 0.0)
+        focus_for: id
+        transition: .Inherit
+    })
+    v.text_field(
+        "input",
+        field_hint,
+        field,
+        ui.FieldSpec {
+            w: .Fill
+            h: .Fixed { pt: input_h }
+            font: .Some(font)
+            style: field_st
+        },
+    ) { move ch => on_event(.Change(move ch)) }
+    if !a11y_label.is_empty() {
+        v.describe_label(a11y_label)
+    }
+    v.on_key(.Enter, ui.Mods {}, on_event(.Submit))
+    v.on_input_masked(ui.InputMask.focus_change()) { move e =>
+        match e.kind {
+            .Focus => .Send(on_event(.FocusChanged(true)))
+            .Blur => .Send(on_event(.FocusChanged(false)))
+            _ => .Pass
+        }
+    }
+}
+
+priv fn emit_live_input_pressable<Msg>(
+    mut v: ui.View<Msg>,
+    field_hint: str,
+    a11y_label: str,
+    field: ui.TextField,
+    input_h: f32,
+    input_fg: ui.Color,
+    placeholder_fg: ui.Color,
+    caret_fg: ui.Color,
+    font: ui.Font,
+    start_align: ui.TextAlign,
+    on_change: fn(move ui.FieldChange) -> Msg,
+    on_action: fn(move material.surface.PressAction<TextFieldAction>) -> Msg,
+) {
+    let ink = if field.value.is_empty() { placeholder_fg } else { input_fg }
+    let id = v.scope_id().child("input")
+    let field_st = v.style(ui.Style {
+        bg: .Some(input_fg.with_alpha(0.0))
+        color: .Some(ink)
+        caret_ink: .Some(caret_fg)
+        font
+        text_align: .Some(start_align)
+        radius: 4.0
+        corners: .Rounded
+        pad: ui.Insets.xy(INPUT_INNER_PAD_X, 0.0)
+        focus_for: id
+        transition: .Inherit
+    })
+    v.text_field(
+        "input",
+        field_hint,
+        field,
+        ui.FieldSpec {
+            w: .Fill
+            h: .Fixed { pt: input_h }
+            font: .Some(font)
+            style: field_st
+        },
+    ) { move ch => on_change(move ch) }
+    if !a11y_label.is_empty() {
+        v.describe_label(a11y_label)
+    }
+    v.on_key(.Enter, ui.Mods {}, on_action(.Activate(.Submit)))
+    v.on_input_masked(ui.InputMask.focus_change()) { move e =>
+        match e.kind {
+            .Focus => .Send(on_action(.Activate(.FocusChanged(true))))
+            .Blur => .Send(on_action(.Activate(.FocusChanged(false))))
+            _ => .Pass
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Public Entrypoints: `text_field` & `press_text_field`
+// ---------------------------------------------------------------------------
+
+/// Emits a stateless Material 3 Expressive Text Field (`Filled` or `Outlined`) backed by
+/// caller-owned `ui.TextField`.
+///
+/// - In `Filled`, renders a `56` pt `surface_container_highest` container (`CornerExtraSmallTop`
+///   `4, 4, 0, 0`), bottom active indicator (`1` pt resting / `2` pt focused), and a dedicated
+///   top `BodySmall` floating label row strictly above the `28` pt `View.text_field` rect.
+/// - In `Outlined`, renders a `BodySmall` label cleanly above the transparent `56` pt
+///   `CornerExtraSmall` (`4` pt) bordered container (`1` pt resting / `2` pt focused).
+/// - Passes `decor.placeholder` (or `label` when `decor.placeholder == ""`) directly to
+///   `View.text_field` without ever double-painting a Blood `v.text` placeholder on top of `<input>`.
+pub fn text_field<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    field: ui.TextField,
+    style: TextFieldStyle,
+    on_event: fn(move TextFieldEvent) -> Msg,
+    decor: TextFieldDecor = TextFieldDecor {},
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let mo = material.Theme.motion()
+    let ty = material.Theme.typography()
+
+    let effective_read_only = style.read_only || field.read_only
+    let effective_error = !style.disabled && (style.is_error || is_over_limit(field.value, style.max_chars))
+    let effective_focused = style.focused && !style.disabled
+
+    let base_tok = resolve_tokens(
+        scheme, shapes, style.variant,
+        TextFieldState {
+            focused: false
+            hovered: false
+            is_error: effective_error
+            disabled: style.disabled
+            read_only: effective_read_only
+        },
+    )
+    let mot = sample_text_field_springs(mut v, key, effective_focused, style.disabled, mo)
+
+    let label_color = if style.disabled {
+        base_tok.label
+    } else {
+        ui.Color.mix_srgb(base_tok.label, base_tok.label_focused, mot.fx_t)
+    }
+    let indicator_color = if style.disabled {
+        base_tok.indicator
+    } else {
+        ui.Color.mix_srgb(base_tok.indicator, base_tok.indicator_focused, mot.fx_t)
+    }
+    let indicator_w = if style.disabled {
+        INDICATOR_UNFOCUSED_W
+    } else {
+        INDICATOR_UNFOCUSED_W + (INDICATOR_FOCUSED_W - INDICATOR_UNFOCUSED_W) * mot.th_t
+    }
+
+    let (trail_icon, trail_interactive, trail_is_clear) = resolve_trailing_icon(
+        style, field.value.is_empty(), effective_read_only,
+    )
+    let has_leading = style.leading_icon is .Some(_)
+    let has_trailing = trail_icon is .Some(_)
+    let has_label = !label.is_empty()
+    let row_pad = resolve_row_pad(has_leading, has_trailing)
+    let max_w = clean_nonneg(style.max_width)
+    let start_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let body_font = ty.get(.BodyLarge).font_aligned(start_align)
+    let field_hint = if !decor.placeholder.is_empty() { decor.placeholder } else { label }
+    let a11y_label = if !label.is_empty() { label } else { decor.placeholder }
+
+    let box_st = match style.variant {
+        .Filled => {
+            let hover_bg: Option<ui.Color> = if style.disabled { .None } else { base_tok.container_hover }
+            let pressed_bg: Option<ui.Color> = if style.disabled { .None } else { base_tok.container }
+            v.style(base_tok.shape.apply(ui.Style {
+                bg: base_tok.container
+                hover_bg
+                pressed_bg
+                pad: ui.Insets.zero()
+                clip_children: true
+                transition: .Inherit
+            }))
+        }
+        .Outlined => {
+            let (hover_border, pressed_border): (Option<ui.Color>, Option<ui.Color>) = if style.disabled {
+                (.None, .None)
+            } else if effective_focused {
+                (.Some(indicator_color), .Some(indicator_color))
+            } else {
+                (.Some(base_tok.indicator_hover), .Some(base_tok.indicator_focused))
+            }
+            v.style(base_tok.shape.apply(ui.Style {
+                bg: .None
+                border: .Some(indicator_color)
+                hover_border
+                pressed_border
+                border_w: indicator_w
+                pad: ui.Insets.zero()
+                clip_children: false
+                transition: .Inherit
+            }))
+        }
+    }
+
+    let filled_ind_st = if style.variant is .Filled {
+        v.style(ui.Style {
+            bg: .Some(indicator_color)
+            hover_bg: if style.disabled || effective_focused { .None } else { .Some(base_tok.indicator_hover) }
+            pressed_bg: if style.disabled { .None } else { .Some(base_tok.indicator_focused) }
+            pad: ui.Insets.zero()
+            transition: .Inherit
+        })
+    } else {
+        ui.StyleId.none()
+    }
+
+    {
+        let og: ui.Group = v.open_col(key, ui.Box {
+            w: .Fill
+            h: .Hug
+            max_w
+        })
+        defer v.end(move og)
+
+        if style.variant is .Outlined && has_label {
+            v.row("above_label", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets {
+                    left: ABOVE_LABEL_PAD_X
+                    top: 0.0
+                    right: ABOVE_LABEL_PAD_X
+                    bottom: ABOVE_LABEL_GAP
+                    specified: true
+                }
+            }) { mut v =>
+                draw_label_text(mut v, label, label_color, ty)
+            }
+        }
+
+        {
+            let bg_grp: ui.Group = v.open_col("box", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: CONTAINER_HEIGHT }
+                style: box_st
+            })
+            defer v.end(move bg_grp)
+
+            {
+                let rg: ui.Group = v.open_row("row", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    pad: row_pad
+                    align: .Center
+                })
+                defer v.end(move rg)
+
+                if style.leading_icon is .Some(ic) {
+                    draw_static_icon(mut v, "leading", ic, base_tok.leading_icon)
+                }
+
+                let filled_labeled = style.variant is .Filled && has_label
+                let main_pad = if filled_labeled {
+                    ui.Insets { left: 0.0, top: FILLED_LABEL_TOP_PAD, right: 0.0, bottom: 0.0, specified: true }
+                } else {
+                    ui.Insets.zero()
+                }
+                let main_justify: ui.Justify = if filled_labeled { .Start } else { .Center }
+                let input_h = if filled_labeled { FILLED_INPUT_HEIGHT } else { OUTLINED_INPUT_HEIGHT }
+
+                {
+                    let mg: ui.Group = v.open_col("main", ui.Box {
+                        w: .Fill
+                        h: .Fill
+                        pad: main_pad
+                        justify: main_justify
+                    })
+                    defer v.end(move mg)
+
+                    if filled_labeled {
+                        v.row("label", ui.Box {
+                            w: .Fill
+                            h: .Fixed { pt: LABEL_ROW_HEIGHT }
+                            align: .Center
+                        }) { mut v =>
+                            draw_label_text(mut v, label, label_color, ty)
+                        }
+                    }
+
+                    {
+                        let irg: ui.Group = v.open_row("input_row", ui.Box {
+                            w: .Fill
+                            h: .Fixed { pt: input_h }
+                            align: .Center
+                            gap: if !decor.prefix.is_empty() || !decor.suffix.is_empty() { PREFIX_SUFFIX_GAP } else { 0.0 }
+                        })
+                        defer v.end(move irg)
+
+                        if !decor.prefix.is_empty() {
+                            draw_affix(mut v, "prefix", decor.prefix, base_tok.prefix, body_font, start_align)
+                        }
+
+                        if style.disabled {
+                            emit_static_input_display(
+                                mut v, field_hint, a11y_label, field, input_h,
+                                base_tok.input_text, base_tok.placeholder,
+                                body_font, start_align, true, ui.DISABLED,
+                            )
+                        } else if style.read_only && !field.read_only {
+                            emit_static_input_display(
+                                mut v, field_hint, a11y_label, field, input_h,
+                                base_tok.input_text, base_tok.placeholder,
+                                body_font, start_align, false, ui.READ_ONLY,
+                            )
+                        } else {
+                            emit_live_input_stateless(
+                                mut v, field_hint, a11y_label, field, input_h,
+                                base_tok.input_text, base_tok.placeholder, base_tok.caret,
+                                body_font, start_align, on_event,
+                            )
+                        }
+
+                        if !decor.suffix.is_empty() {
+                            let end_align: ui.TextAlign = if v.rtl() { .Left } else { .Right }
+                            draw_affix(mut v, "suffix", decor.suffix, base_tok.suffix, body_font, end_align)
+                        }
+                    }
+                }
+
+                if trail_icon is .Some(ic) {
+                    if trail_interactive {
+                        let t_lbl = if !decor.trailing_label.is_empty() {
+                            decor.trailing_label
+                        } else if trail_is_clear {
+                            "Clear"
+                        } else {
+                            ic.name()
+                        }
+                        draw_trailing_button_stateless(
+                            mut v, ic, t_lbl, base_tok.trailing_icon,
+                            on_event(.TrailingClick),
+                        )
+                    } else {
+                        draw_static_icon(mut v, "trailing", ic, base_tok.trailing_icon)
+                    }
+                }
+            }
+
+            if style.variant is .Filled {
+                v.row("indicator", ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: indicator_w }
+                    style: filled_ind_st
+                }) { mut _v => }
+                v.decorative()
+            }
+        }
+
+        draw_supporting_row(
+            mut v, decor.supporting_text, field.value, style.max_chars,
+            base_tok.supporting_text, ty,
+        )
+    }
+
+    if style.disabled {
+        v.describe(ui.DISABLED, field.value)
+        let a11y_lbl = if !label.is_empty() {
+            label
+        } else if !decor.placeholder.is_empty() {
+            decor.placeholder
+        } else {
+            "Text field"
+        }
+        v.describe_label(a11y_lbl)
+    }
+}
+
+/// Emits an expressive Material 3 Text Field (`Filled` or `Outlined`) with a clipped circular
+/// press ripple on its interactive trailing icon / clear button (`PressAction<TextFieldAction>`).
+pub fn press_text_field<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    field: ui.TextField,
+    style: TextFieldStyle,
+    press: material.surface.Press,
+    on_change: fn(move ui.FieldChange) -> Msg,
+    on_action: fn(move material.surface.PressAction<TextFieldAction>) -> Msg,
+    decor: TextFieldDecor = TextFieldDecor {},
+) needs { material.Theme } {
+    let scheme = material.Theme.colors()
+    let shapes = material.Theme.shapes()
+    let mo = material.Theme.motion()
+    let ty = material.Theme.typography()
+
+    let effective_read_only = style.read_only || field.read_only
+    let effective_error = !style.disabled && (style.is_error || is_over_limit(field.value, style.max_chars))
+    let effective_focused = style.focused && !style.disabled
+
+    let base_tok = resolve_tokens(
+        scheme, shapes, style.variant,
+        TextFieldState {
+            focused: false
+            hovered: false
+            is_error: effective_error
+            disabled: style.disabled
+            read_only: effective_read_only
+        },
+    )
+    let mot = sample_text_field_springs(mut v, key, effective_focused, style.disabled, mo)
+
+    let label_color = if style.disabled {
+        base_tok.label
+    } else {
+        ui.Color.mix_srgb(base_tok.label, base_tok.label_focused, mot.fx_t)
+    }
+    let indicator_color = if style.disabled {
+        base_tok.indicator
+    } else {
+        ui.Color.mix_srgb(base_tok.indicator, base_tok.indicator_focused, mot.fx_t)
+    }
+    let indicator_w = if style.disabled {
+        INDICATOR_UNFOCUSED_W
+    } else {
+        INDICATOR_UNFOCUSED_W + (INDICATOR_FOCUSED_W - INDICATOR_UNFOCUSED_W) * mot.th_t
+    }
+
+    let (trail_icon, trail_interactive, trail_is_clear) = resolve_trailing_icon(
+        style, field.value.is_empty(), effective_read_only,
+    )
+    let has_leading = style.leading_icon is .Some(_)
+    let has_trailing = trail_icon is .Some(_)
+    let has_label = !label.is_empty()
+    let row_pad = resolve_row_pad(has_leading, has_trailing)
+    let max_w = clean_nonneg(style.max_width)
+    let start_align: ui.TextAlign = if v.rtl() { .Right } else { .Left }
+    let body_font = ty.get(.BodyLarge).font_aligned(start_align)
+    let field_hint = if !decor.placeholder.is_empty() { decor.placeholder } else { label }
+    let a11y_label = if !label.is_empty() { label } else { decor.placeholder }
+
+    let box_st = match style.variant {
+        .Filled => {
+            let hover_bg: Option<ui.Color> = if style.disabled { .None } else { base_tok.container_hover }
+            let pressed_bg: Option<ui.Color> = if style.disabled { .None } else { base_tok.container }
+            v.style(base_tok.shape.apply(ui.Style {
+                bg: base_tok.container
+                hover_bg
+                pressed_bg
+                pad: ui.Insets.zero()
+                clip_children: true
+                transition: .Inherit
+            }))
+        }
+        .Outlined => {
+            let (hover_border, pressed_border): (Option<ui.Color>, Option<ui.Color>) = if style.disabled {
+                (.None, .None)
+            } else if effective_focused {
+                (.Some(indicator_color), .Some(indicator_color))
+            } else {
+                (.Some(base_tok.indicator_hover), .Some(base_tok.indicator_focused))
+            }
+            v.style(base_tok.shape.apply(ui.Style {
+                bg: .None
+                border: .Some(indicator_color)
+                hover_border
+                pressed_border
+                border_w: indicator_w
+                pad: ui.Insets.zero()
+                clip_children: false
+                transition: .Inherit
+            }))
+        }
+    }
+
+    let filled_ind_st = if style.variant is .Filled {
+        v.style(ui.Style {
+            bg: .Some(indicator_color)
+            hover_bg: if style.disabled || effective_focused { .None } else { .Some(base_tok.indicator_hover) }
+            pressed_bg: if style.disabled { .None } else { .Some(base_tok.indicator_focused) }
+            pad: ui.Insets.zero()
+            transition: .Inherit
+        })
+    } else {
+        ui.StyleId.none()
+    }
+
+    {
+        let og: ui.Group = v.open_col(key, ui.Box {
+            w: .Fill
+            h: .Hug
+            max_w
+        })
+        defer v.end(move og)
+
+        if style.variant is .Outlined && has_label {
+            v.row("above_label", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets {
+                    left: ABOVE_LABEL_PAD_X
+                    top: 0.0
+                    right: ABOVE_LABEL_PAD_X
+                    bottom: ABOVE_LABEL_GAP
+                    specified: true
+                }
+            }) { mut v =>
+                draw_label_text(mut v, label, label_color, ty)
+            }
+        }
+
+        {
+            let bg_grp: ui.Group = v.open_col("box", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: CONTAINER_HEIGHT }
+                style: box_st
+            })
+            defer v.end(move bg_grp)
+
+            {
+                let rg: ui.Group = v.open_row("row", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    pad: row_pad
+                    align: .Center
+                })
+                defer v.end(move rg)
+
+                if style.leading_icon is .Some(ic) {
+                    draw_static_icon(mut v, "leading", ic, base_tok.leading_icon)
+                }
+
+                let filled_labeled = style.variant is .Filled && has_label
+                let main_pad = if filled_labeled {
+                    ui.Insets { left: 0.0, top: FILLED_LABEL_TOP_PAD, right: 0.0, bottom: 0.0, specified: true }
+                } else {
+                    ui.Insets.zero()
+                }
+                let main_justify: ui.Justify = if filled_labeled { .Start } else { .Center }
+                let input_h = if filled_labeled { FILLED_INPUT_HEIGHT } else { OUTLINED_INPUT_HEIGHT }
+
+                {
+                    let mg: ui.Group = v.open_col("main", ui.Box {
+                        w: .Fill
+                        h: .Fill
+                        pad: main_pad
+                        justify: main_justify
+                    })
+                    defer v.end(move mg)
+
+                    if filled_labeled {
+                        v.row("label", ui.Box {
+                            w: .Fill
+                            h: .Fixed { pt: LABEL_ROW_HEIGHT }
+                            align: .Center
+                        }) { mut v =>
+                            draw_label_text(mut v, label, label_color, ty)
+                        }
+                    }
+
+                    {
+                        let irg: ui.Group = v.open_row("input_row", ui.Box {
+                            w: .Fill
+                            h: .Fixed { pt: input_h }
+                            align: .Center
+                            gap: if !decor.prefix.is_empty() || !decor.suffix.is_empty() { PREFIX_SUFFIX_GAP } else { 0.0 }
+                        })
+                        defer v.end(move irg)
+
+                        if !decor.prefix.is_empty() {
+                            draw_affix(mut v, "prefix", decor.prefix, base_tok.prefix, body_font, start_align)
+                        }
+
+                        if style.disabled {
+                            emit_static_input_display(
+                                mut v, field_hint, a11y_label, field, input_h,
+                                base_tok.input_text, base_tok.placeholder,
+                                body_font, start_align, true, ui.DISABLED,
+                            )
+                        } else if style.read_only && !field.read_only {
+                            emit_static_input_display(
+                                mut v, field_hint, a11y_label, field, input_h,
+                                base_tok.input_text, base_tok.placeholder,
+                                body_font, start_align, false, ui.READ_ONLY,
+                            )
+                        } else {
+                            emit_live_input_pressable(
+                                mut v, field_hint, a11y_label, field, input_h,
+                                base_tok.input_text, base_tok.placeholder, base_tok.caret,
+                                body_font, start_align, on_change, on_action,
+                            )
+                        }
+
+                        if !decor.suffix.is_empty() {
+                            let end_align: ui.TextAlign = if v.rtl() { .Left } else { .Right }
+                            draw_affix(mut v, "suffix", decor.suffix, base_tok.suffix, body_font, end_align)
+                        }
+                    }
+                }
+
+                if trail_icon is .Some(ic) {
+                    if trail_interactive {
+                        let t_lbl = if !decor.trailing_label.is_empty() {
+                            decor.trailing_label
+                        } else if trail_is_clear {
+                            "Clear"
+                        } else {
+                            ic.name()
+                        }
+                        draw_trailing_button_pressable(
+                            mut v, ic, t_lbl, base_tok.trailing_icon,
+                            press, on_action,
+                        )
+                    } else {
+                        draw_static_icon(mut v, "trailing", ic, base_tok.trailing_icon)
+                    }
+                }
+            }
+
+            if style.variant is .Filled {
+                v.row("indicator", ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: indicator_w }
+                    style: filled_ind_st
+                }) { mut _v => }
+                v.decorative()
+            }
+        }
+
+        draw_supporting_row(
+            mut v, decor.supporting_text, field.value, style.max_chars,
+            base_tok.supporting_text, ty,
+        )
+    }
+
+    if style.disabled {
+        v.describe(ui.DISABLED, field.value)
+        let a11y_lbl = if !label.is_empty() {
+            label
+        } else if !decor.placeholder.is_empty() {
+            decor.placeholder
+        } else {
+            "Text field"
+        }
+        v.describe_label(a11y_lbl)
+    }
+}

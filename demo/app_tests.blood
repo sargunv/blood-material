@@ -16,7 +16,7 @@ priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
     }
 }
 
-test "all 13 showcase pages pass strict layout lint and 320px bounding-box containment" {
+test "all 14 showcase pages pass strict layout lint and 320px bounding-box containment" {
     let pages = Page.all()
     let s = Model.new()
     let sh = ui.FakeShell {}
@@ -24,7 +24,7 @@ test "all 13 showcase pages pass strict layout lint and 320px bounding-box conta
     // Desktop Large (1280x860) with ExpandedRail — fresh Scene per page so every page draws & lints cleanly.
     for p in pages {
         s.page = p
-        let w_desk = ui.Scene.open<Msg>(2048, 1280.0, 860.0)
+        let w_desk = ui.Scene.open<Msg>(4096, 1280.0, 860.0)
         let _ = w_desk.step_with(s, mut sh, ui.OutlineText {}, draw)
         let findings = lint_viewport(w_desk, 1280.0, 860.0, true)
         assert findings.len() == 0
@@ -33,18 +33,18 @@ test "all 13 showcase pages pass strict layout lint and 320px bounding-box conta
     // Compact mobile (390x844) with bottom Navigation Bar
     for p in pages {
         s.page = p
-        let w_mob = ui.Scene.open<Msg>(2048, 390.0, 844.0)
+        let w_mob = ui.Scene.open<Msg>(4096, 390.0, 844.0)
         let _ = w_mob.step_with(s, mut sh, ui.OutlineText {}, draw)
         let findings = lint_viewport(w_mob, 390.0, 844.0, true)
         assert findings.len() == 0
     }
 
-    // Narrow 320x728 viewport: ALL 12 pages pass strict layout lint AND keep every interactive
+    // Narrow 320x728 viewport: ALL 14 pages pass strict layout lint AND keep every interactive
     // control strictly contained inside the 320 pt viewport width!
     for p in pages {
         let s_320 = Model.new()
         s_320.page = p
-        let w_320 = ui.Scene.open<Msg>(2048, 320.0, 728.0)
+        let w_320 = ui.Scene.open<Msg>(4096, 320.0, 728.0)
         let _ = w_320.step_with(s_320, mut sh, ui.OutlineText {}, draw)
         assert lint_viewport(w_320, 320.0, 728.0, true).len() == 0
         for i in 0u64..w_320.slab.shown.presented.len() {
@@ -1544,4 +1544,254 @@ test "Batch 6 Navigation & Chrome showcase, dogfooded shell, Search TextField, u
     let _ = wcmp.step_with(scmp, mut sh_cmp, ui.OutlineText {}, draw)
     wcmp.input_with(mut scmp, .Activate { id: nv_ctrls.child("btn_modal_drawer") }, draw, on)
     assert scmp.demo_modal_drawer_open
+}
+
+test "Batch 7 Inputs, Pickers & Carousel page works headlessly with Modal DatePicker, live fields, and zero warm allocs" {
+    let s = Model.new()
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 3600.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 1. Global 'i' shortcut navigates to Page.Inputs!
+    w.input_with(mut s, .Key { key: .Char { ch: 'i' } }, draw, on)
+    assert s.page is .Inputs
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    let sc = ui.key("app").child("scaffold")
+    let body = sc.child("shell").child("main").child("body_inputs").child("page_inputs")
+    let ov_root = ui.key("app").child("overlays_root")
+
+    // 2. Sliders: Continuous, Centered, Discrete, Range & Disabled are mounted and respond to keyboard stepping!
+    let sl_grid = body.child("slider_sec").child("slc").child("sl_grid")
+    let cont_hit = sl_grid.child("sl_cont_box").child("slider_cont").child("track_hit")
+    assert w.slab.shown.find(cont_hit) is .Some(_)
+    let prev_cont = s.slider_cont
+    w.eph.focus = cont_hit
+    w.input_with(mut s, .Key { key: .Right }, draw, on)
+    assert s.slider_cont > prev_cont
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 3. Text Fields: live typing via .Commit, error toggle, and clear button work cleanly!
+    let tfc = body.child("tf_sec").child("tfc")
+    let tf_filled = tfc.child("tf_grid").child("tf_filled")
+    let tf_filled_in = material.text_field.input_id(tf_filled)
+    let tf_filled_tr = material.text_field.trailing_id(tf_filled)
+    assert w.slab.shown.find(tf_filled_in) is .Some(_)
+    w.eph.focus = tf_filled_in
+    w.input_with(mut s, .Commit { text: " M3E" }, draw, on)
+    assert s.tf_filled.value.len() > 14u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: tf_filled_tr }, draw, on)
+    assert s.tf_filled.value == ""
+    w.input_with(mut s, .Activate { id: tfc.child("tf_ctrl_row").child("btn_tf_error") }, draw, on)
+    assert s.tf_error
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 4. Date Picker: Range mode toggle + Modal Date Picker opens at root overlay & Escape dismisses!
+    let dpc = body.child("dp_sec").child("dpc")
+    let dp_ctrls = dpc.child("dp_ctrls")
+    w.input_with(mut s, .Activate { id: dp_ctrls.child("btn_date_range") }, draw, on)
+    assert s.date_picker.range_mode
+    w.input_with(mut s, .Activate { id: dp_ctrls.child("btn_open_modal_date") }, draw, on)
+    assert s.date_modal_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.shown.find(ov_root.child("modal_date_picker")) is .Some(_)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert !s.date_modal_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // 5. Time Picker: 12h <-> 24h toggle updates display & dial renders with strokes!
+    let tpc = body.child("tp_sec").child("tpc")
+    assert !s.time_picker.is_24_hour
+    w.input_with(mut s, .Activate { id: tpc.child("tp_ctrls").child("btn_time_24h") }, draw, on)
+    assert s.time_picker.is_24_hour
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.slab.shown.find(material.time_picker.time_dial_id(tpc.child("demo_time_picker"))) is .Some(_)
+
+    // 6. Carousel: Strategy switching & Prev/Next stepping work cleanly with no phantom track Tab stop!
+    let carc = body.child("car_sec").child("carc")
+    let car_id = carc.child("demo_carousel")
+    w.input_with(mut s, .Activate { id: carc.child("car_strats").child("car_s2") }, draw, on)
+    assert s.carousel_strategy == 2u64
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: material.carousel.carousel_next_id(car_id) }, draw, on)
+    assert s.carousel_state.active_index == 1u32
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let track_id = material.carousel.carousel_track_id(car_id)
+    for hit in w.slab.out.hits.view_of() {
+        assert hit.id != track_id
+    }
+
+    // 7. All 6 viewports in Dark & Light pass strict layout lint on Page.Inputs (plus short 680x250 Modal DatePicker)!
+    for dark in [true, false] {
+        for pair in [(1280.0f32, 800.0f32), (840.0f32, 700.0f32), (717.0f32, 730.0f32), (680.0f32, 250.0f32), (390.0f32, 728.0f32), (320.0f32, 728.0f32)] {
+            let sm = Model.new()
+            sm.page = .Inputs
+            sm.brightness = if dark { .Dark } else { .Light }
+            let wm = ui.Scene.open<Msg>(4096, pair.0, pair.1)
+            wm.prefer(.Instant)
+            let sh_m = ui.FakeShell {}
+            let _ = wm.step_with(sm, mut sh_m, ui.OutlineText {}, draw)
+            assert lint_viewport(wm, pair.0, pair.1, dark).len() == 0u64
+        }
+    }
+    let s_modal = Model.new()
+    s_modal.page = .Inputs
+    s_modal.date_modal_open = true
+    let w_modal = ui.Scene.open<Msg>(4096, 680.0, 250.0)
+    w_modal.prefer(.Instant)
+    let sh_modal = ui.FakeShell {}
+    let _ = w_modal.step_with(s_modal, mut sh_modal, ui.OutlineText {}, draw)
+    assert lint_viewport(w_modal, 680.0, 250.0, true).len() == 0u64
+
+    // 8. 14th rail destination (`nav_inputs`) is reachable by wheeling to bottom at 680x250!
+    let sr = Model.new()
+    let wr = ui.Scene.open<Msg>(4096, 680.0, 250.0)
+    wr.prefer(.Instant)
+    let sh_r = ui.FakeShell {}
+    let _ = wr.step_with(sr, mut sh_r, ui.OutlineText {}, draw)
+    let rail_items_id = sc.child("shell").child("nav").child("rail_col").child("panel").child("body").child("items")
+    let .Some(items_r) = rect_of(wr.slab.shown, rail_items_id) else { assert false; return }
+    wr.input_with(mut sr, ui.Input.Wheel { x: items_r.x + items_r.w * 0.5, y: items_r.y + items_r.h * 0.5, dy: 1200.0 }, draw, on)
+    let _ = wr.step_with(sr, mut sh_r, ui.OutlineText {}, draw)
+    let nav_in = rail_items_id.child("nav_inputs")
+    let .Some(in_r) = rect_of(wr.slab.shown, nav_in) else { assert false; return }
+    wr.input_with(mut sr, .Down { x: in_r.x + in_r.w * 0.5, y: in_r.y + in_r.h * 0.5 }, draw, on)
+    wr.input_with(mut sr, .Up { x: in_r.x + in_r.w * 0.5, y: in_r.y + in_r.h * 0.5 }, draw, on)
+    assert sr.page is .Inputs
+
+    // 9. Zero warm-frame heap allocations on Page.Inputs!
+    let sz = Model.new()
+    sz.page = .Inputs
+    let wz = ui.Scene.open<Msg>(4096, 1280.0, 860.0)
+    let sh_z = ui.FakeShell {}
+    let _ = wz.step_with(sz, mut sh_z, ui.OutlineText {}, draw)
+    let _ = wz.step_with(sz, mut sh_z, ui.OutlineText {}, draw)
+    let allocs_before = std.perf.heap_allocs()
+    for tick in 1u64..=6u64 {
+        wz.input_with(mut sz, .Tick { now_ns: tick * 16_000_000u64 }, draw, on)
+        let _ = wz.step_with(sz, mut sh_z, ui.OutlineText {}, draw)
+    }
+    let allocs_after = std.perf.heap_allocs()
+    assert allocs_after == allocs_before
+
+    // 10. Astra Round 1 Regressions:
+    //     (a) Blocker #2 — Modal DatePicker draft state: picking a new date & Cancel/Escape keeps
+    //         committed `s.date_picker` unchanged; picking & OK commits it cleanly!
+    let sd = Model.new()
+    sd.page = .Inputs
+    let wd = ui.Scene.open<Msg>(4096, 1280.0, 3600.0)
+    wd.prefer(.Instant)
+    let sh_d = ui.FakeShell {}
+    let _ = wd.step_with(sd, mut sh_d, ui.OutlineText {}, draw)
+    let d_orig = material.date_picker.Date.new(2026i32, 6u8, 15u8)
+    let d_cancel = material.date_picker.Date.new(2026i32, 6u8, 20u8)
+    let d_commit = material.date_picker.Date.new(2026i32, 6u8, 22u8)
+    assert sd.date_picker.selected == .Some(d_orig)
+    wd.input_with(mut sd, .Activate { id: dp_ctrls.child("btn_open_modal_date") }, draw, on)
+    assert sd.date_modal_open
+    let _ = wd.step_with(sd, mut sh_d, ui.OutlineText {}, draw)
+    let _ = on(mut sd, .Direct(.ModalDatePickerEv { ev: .SelectDate(d_cancel) }), ui.Cmds.new<Msg>())
+    assert sd.date_modal_draft.selected == .Some(d_cancel)
+    assert sd.date_picker.selected == .Some(d_orig)
+    wd.input_with(mut sd, .Key { key: .Escape }, draw, on)
+    assert !sd.date_modal_open
+    assert sd.date_picker.selected == .Some(d_orig)
+    assert sd.date_last == "Dismissed"
+    let _ = wd.step_with(sd, mut sh_d, ui.OutlineText {}, draw)
+
+    // Re-open -> draft re-snapshots `d_orig`, pick `d_commit` -> Confirm commits!
+    wd.input_with(mut sd, .Activate { id: dp_ctrls.child("btn_open_modal_date") }, draw, on)
+    assert sd.date_modal_draft.selected == .Some(d_orig)
+    let _ = on(mut sd, .Direct(.ModalDatePickerEv { ev: .SelectDate(d_commit) }), ui.Cmds.new<Msg>())
+    let _ = on(mut sd, .Direct(.ModalDatePickerEv { ev: .Confirm }), ui.Cmds.new<Msg>())
+    assert !sd.date_modal_open
+    assert sd.date_picker.selected == .Some(d_commit)
+    assert sd.date_last == "Confirmed"
+
+    //     (b) Blocker #3 — Carousel 6-item MultiBrowse at 1280 px steps 0->1->2->3->4->5->4->3->2->1->0!
+    let sc_nav = Model.new()
+    sc_nav.page = .Inputs
+    let wc_nav = ui.Scene.open<Msg>(4096, 1280.0, 3600.0)
+    wc_nav.prefer(.Instant)
+    let sh_cn = ui.FakeShell {}
+    let _ = wc_nav.step_with(sc_nav, mut sh_cn, ui.OutlineText {}, draw)
+    let next_btn = material.carousel.carousel_next_id(car_id)
+    let prev_btn = material.carousel.carousel_prev_id(car_id)
+    for exp in 1u32..=5u32 {
+        wc_nav.input_with(mut sc_nav, .Activate { id: next_btn }, draw, on)
+        assert sc_nav.carousel_state.active_index == exp
+        let _ = wc_nav.step_with(sc_nav, mut sh_cn, ui.OutlineText {}, draw)
+    }
+    for k in 0u32..5u32 {
+        let exp = 4u32 - k
+        wc_nav.input_with(mut sc_nav, .Activate { id: prev_btn }, draw, on)
+        assert sc_nav.carousel_state.active_index == exp
+        let _ = wc_nav.step_with(sc_nav, mut sh_cn, ui.OutlineText {}, draw)
+    }
+
+    //     (c) Blocker #4 — 320 px Hero 95 pt leftward drag syncs readout & active dot via avail_w == 252!
+    let sc_drag = Model.new()
+    sc_drag.page = .Inputs
+    sc_drag.carousel_strategy = 2u64
+    let wc_drag = ui.Scene.open<Msg>(4096, 320.0, 3600.0)
+    wc_drag.prefer(.Instant)
+    let sh_cd = ui.FakeShell {}
+    let _ = wc_drag.step_with(sc_drag, mut sh_cd, ui.OutlineText {}, draw)
+    let item0_id = material.carousel.carousel_item_id(car_id, 0u64)
+    let .Some(i0_r) = rect_of(wc_drag.slab.shown, item0_id) else { assert false; return }
+    let drag_y = i0_r.y + i0_r.h * 0.5
+    let drag_x0 = i0_r.x + i0_r.w * 0.75
+    wc_drag.input_with(mut sc_drag, .Down { x: drag_x0, y: drag_y }, draw, on)
+    wc_drag.input_with(mut sc_drag, .Move { x: drag_x0 - 95.0, y: drag_y }, draw, on)
+    wc_drag.input_with(mut sc_drag, .Up { x: drag_x0 - 95.0, y: drag_y }, draw, on)
+    let _ = wc_drag.step_with(sc_drag, mut sh_cd, ui.OutlineText {}, draw)
+    assert sc_drag.carousel_state.scroll_offset > 50.0
+    let expected_idx = material.carousel.nearest_index_for_scroll(
+        demo_carousel_strategy(2u64), 252.0, material.carousel.DEFAULT_ITEM_SPACING, DEMO_CAROUSEL_COUNT,
+        sc_drag.carousel_state.scroll_offset,
+    )
+    assert sc_drag.carousel_state.active_index == expected_idx
+
+    //     (d) Blocker #5 & Astra Round 2 — All 6 carousel titles & subtitles fit within 160 pt
+    //         with >= 1.18x Canvas 2D safety margin, and all 4 strategies x all 6 active items
+    //         at 320 px strictly enforce width-tiered labels (full >= 184, short >= 110, icon < 110)!
+    let ty_b = material.typography.Typography.baseline()
+    let title_font = ty_b.emphasized(.TitleSmall).font()
+    let sub_font = ty_b.get(.BodySmall).font()
+    let meas = ui.OutlineText {}
+    for idx in 0u64..DEMO_CAROUSEL_COUNT {
+        let tb = std.bytes.of_str(demo_carousel_title(idx))
+        let sb_v = std.bytes.of_str(demo_carousel_sub(idx))
+        let tw = ui.engine.TextSystem.line(meas, title_font, tb, 0u32, tb.len().to_u32()).w
+        let sw = ui.engine.TextSystem.line(meas, sub_font, sb_v, 0u32, sb_v.len().to_u32()).w
+        assert tw * 1.18 <= 160.0
+        assert sw * 1.18 <= 160.0
+    }
+    for strat in 0u64..4u64 {
+        for active in 0u32..6u32 {
+            let sc_ch = Model.new()
+            sc_ch.page = .Inputs
+            sc_ch.carousel_strategy = strat
+            sc_ch.carousel_state.active_index = active
+            let wc_ch = ui.Scene.open<Msg>(4096, 320.0, 3600.0)
+            wc_ch.prefer(.Instant)
+            let sh_ch = ui.FakeShell {}
+            let _ = wc_ch.step_with(sc_ch, mut sh_ch, ui.OutlineText {}, draw)
+            assert lint_viewport(wc_ch, 320.0, 3600.0, true).len() == 0u64
+            for idx in 0u64..DEMO_CAROUSEL_COUNT {
+                let it_id = material.carousel.carousel_item_id(car_id, idx)
+                if rect_of(wc_ch.slab.shown, it_id) is .Some(r) && r.w > 0.0 {
+                    let inner = it_id.child("slide_inner")
+                    if r.w < 184.0 {
+                        assert wc_ch.slab.v.decl.find(inner.child("slide_txt")) is .None
+                    }
+                    if r.w < 110.0 {
+                        assert wc_ch.slab.v.decl.find(inner.child("t")) is .None
+                    }
+                }
+            }
+        }
+    }
 }

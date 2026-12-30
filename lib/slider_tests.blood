@@ -1,0 +1,972 @@
+namespace material.slider_tests
+
+@derive(Copy, Eq)
+enum Msg {
+    Cont(material.slider.SliderEvent)
+    Centered(material.slider.SliderEvent)
+    Discrete(material.slider.SliderEvent)
+    Compact(material.slider.SliderEvent)
+    Disabled(material.slider.SliderEvent)
+    Range(material.slider.RangeEvent)
+    RangeDiscrete(material.slider.RangeEvent)
+    RangeDisabled(material.slider.RangeEvent)
+}
+
+struct Harness {
+    dark: bool = true
+    rtl: bool = false
+    cont: f32 = 0.5
+    centered: f32 = 0.75
+    discrete: f32 = 0.4
+    compact: f32 = 0.0
+    disabled_val: f32 = 0.35
+    range_lo: f32 = 0.25
+    range_hi: f32 = 0.75
+    range_disc_lo: f32 = 0.2
+    range_disc_hi: f32 = 0.8
+    range_dis_lo: f32 = 0.3
+    range_dis_hi: f32 = 0.7
+    disabled_events: u64 = 0u64
+    tracker: material.slider.SliderTracker = material.slider.SliderTracker {}
+}
+
+priv fn approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        pad: ui.Insets.all(16.0)
+        direction: dir
+    })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        v.row("row_a", ui.Box { w: .Fill, h: .Hug, gap: 24.0, align: .Center }) { mut v =>
+            material.slider.slider(
+                mut v, "cont", "Volume", s.cont,
+                material.slider.SliderSpec { width: 240.0, show_value_indicator: .OnActive },
+                s.tracker,
+                { ev => .Cont(ev) },
+            )
+            material.slider.slider(
+                mut v, "centered", "Balance", s.centered,
+                material.slider.SliderSpec { width: 240.0, centered: true, show_value_indicator: .OnActive },
+                s.tracker,
+                { ev => .Centered(ev) },
+            )
+            material.slider.slider(
+                mut v, "discrete", "Quality", s.discrete,
+                material.slider.SliderSpec { width: 240.0, steps: 4u32, show_value_indicator: .Always },
+                s.tracker,
+                { ev => .Discrete(ev) },
+            )
+        }
+        v.row("row_b", ui.Box { w: .Fill, h: .Hug, gap: 24.0, align: .Center }) { mut v =>
+            material.slider.slider(
+                mut v, "compact", "Edge", s.compact,
+                material.slider.SliderSpec { width: 240.0, show_value_indicator: .Never },
+                s.tracker,
+                { ev => .Compact(ev) },
+            )
+            material.slider.slider(
+                mut v, "disabled", "Locked", s.disabled_val,
+                material.slider.SliderSpec { width: 240.0, disabled: true, show_value_indicator: .Never },
+                s.tracker,
+                { ev => .Disabled(ev) },
+            )
+        }
+        v.row("row_c", ui.Box { w: .Fill, h: .Hug, gap: 24.0, align: .Center }) { mut v =>
+            material.slider.range_slider(
+                mut v, "range", "Price", s.range_lo, s.range_hi,
+                material.slider.RangeSliderSpec { width: 240.0, show_value_indicator: .OnActive },
+                s.tracker,
+                { ev => .Range(ev) },
+            )
+            material.slider.range_slider(
+                mut v, "range_disc", "Steps", s.range_disc_lo, s.range_disc_hi,
+                material.slider.RangeSliderSpec { width: 240.0, steps: 4u32, show_value_indicator: .Always },
+                s.tracker,
+                { ev => .RangeDiscrete(ev) },
+            )
+            material.slider.range_slider(
+                mut v, "range_dis", "Locked range", s.range_dis_lo, s.range_dis_hi,
+                material.slider.RangeSliderSpec { width: 240.0, disabled: true, show_value_indicator: .Never },
+                s.tracker,
+                { ev => .RangeDisabled(ev) },
+            )
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Cont(ev) => {
+            if s.tracker.route(ev) is .Some(val) { s.cont = val }
+        }
+        .Centered(ev) => {
+            if s.tracker.route(ev) is .Some(val) { s.centered = val }
+        }
+        .Discrete(ev) => {
+            if s.tracker.route(ev) is .Some(val) { s.discrete = val }
+        }
+        .Compact(ev) => {
+            if s.tracker.route(ev) is .Some(val) { s.compact = val }
+        }
+        .Disabled(ev) => {
+            s.disabled_events += 1u64
+            let _ = s.tracker.route(ev)
+        }
+        .Range(ev) => {
+            if s.tracker.route_range(ev) is .Some((lo, hi)) {
+                s.range_lo = lo
+                s.range_hi = hi
+            }
+        }
+        .RangeDiscrete(ev) => {
+            if s.tracker.route_range(ev) is .Some((lo, hi)) {
+                s.range_disc_lo = lo
+                s.range_disc_hi = hi
+            }
+        }
+        .RangeDisabled(ev) => {
+            s.disabled_events += 1u64
+            let _ = s.tracker.route_range(ev)
+        }
+    }
+    move cmds
+}
+
+// ---------------------------------------------------------------------------
+// 1. Copy Struct Sizes & Pure Zero-Alloc Helpers
+// ---------------------------------------------------------------------------
+
+test "all @derive(Copy) slider structs and enums are strictly <= 64 bytes" {
+    assert std.mem.size_of<material.slider.SliderSpec>() <= 64u64
+    assert std.mem.size_of<material.slider.RangeSliderSpec>() <= 64u64
+    assert std.mem.size_of<material.slider.SliderTracker>() <= 64u64
+    assert std.mem.size_of<material.slider.RangeDragResult>() <= 64u64
+    assert std.mem.size_of<material.slider.SliderEvent>() <= 64u64
+    assert std.mem.size_of<material.slider.RangeEvent>() <= 64u64
+    assert std.mem.size_of<material.slider.ValueIndicatorMode>() <= 64u64
+    assert std.mem.size_of<material.slider.SliderVisualState>() <= 64u64
+    assert std.mem.size_of<material.slider.RangeThumb>() <= 64u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_pure_math_checks() {
+    // Canonical SliderTokens.kt constants.
+    assert material.slider.TRACK_HEIGHT == 16.0
+    assert material.slider.TRACK_OUTER_RADIUS == 8.0
+    assert material.slider.TRACK_INNER_RADIUS == 2.0
+    assert material.slider.HANDLE_WIDTH == 4.0
+    assert material.slider.ACTIVE_HANDLE_WIDTH == 2.0
+    assert material.slider.HANDLE_HEIGHT == 44.0
+    assert material.slider.ACTIVE_HANDLE_PADDING == 6.0
+    assert material.slider.STOP_INDICATOR_SIZE == 4.0
+    assert material.slider.STOP_INDICATOR_TRAILING_SPACE == 6.0
+    assert material.slider.VALUE_INDICATOR_GAP == 12.0
+    assert material.slider.SLIDER_TOUCH_HEIGHT >= 48.0
+    assert material.slider.SLIDER_FOCUS_INSET == 4.0
+
+    // snap_slider_value: continuous clamping, discrete snapping, non-finite & degenerate bounds.
+    assert approx(material.slider.snap_slider_value(0.37, 0.0, 1.0, 0u32), 0.37, 1.0e-6)
+    assert material.slider.snap_slider_value(-5.0, 0.0, 1.0, 0u32) == 0.0
+    assert material.slider.snap_slider_value(9.0, 0.0, 1.0, 0u32) == 1.0
+    assert material.slider.snap_slider_value(0.0 / 0.0, 10.0, 20.0, 0u32) == 10.0
+    assert material.slider.snap_slider_value(5.0, 10.0, 10.0, 4u32) == 10.0
+
+    // steps = 4 -> 5 intervals: 0.0, 0.2, 0.4, 0.6, 0.8, 1.0.
+    assert material.slider.snap_slider_value(0.09, 0.0, 1.0, 4u32) == 0.0
+    assert approx(material.slider.snap_slider_value(0.11, 0.0, 1.0, 4u32), 0.2, 1.0e-5)
+    assert approx(material.slider.snap_slider_value(0.48, 0.0, 1.0, 4u32), 0.4, 1.0e-5)
+    assert approx(material.slider.snap_slider_value(0.52, 0.0, 1.0, 4u32), 0.6, 1.0e-5)
+    assert material.slider.snap_slider_value(0.95, 0.0, 1.0, 4u32) == 1.0
+    assert approx(material.slider.snap_slider_value(62.0, 0.0, 100.0, 3u32), 50.0, 1.0e-5)
+    assert approx(material.slider.snap_slider_value(63.0, 0.0, 100.0, 3u32), 75.0, 1.0e-5)
+
+    // slider_fraction.
+    assert material.slider.slider_fraction(0.0, 0.0, 1.0) == 0.0
+    assert approx(material.slider.slider_fraction(50.0, 0.0, 200.0), 0.25, 1.0e-6)
+    assert material.slider.slider_fraction(300.0, 0.0, 200.0) == 1.0
+    assert material.slider.slider_fraction(-10.0, 0.0, 200.0) == 0.0
+    assert material.slider.slider_fraction(0.0 / 0.0, 0.0, 1.0) == 0.0
+    assert material.slider.slider_fraction(5.0, 10.0, 5.0) == 0.0
+
+    // pointer_ratio: exact inverse of handle_center_x across [rect_x + 8, rect_x + w - 8] in LTR & RTL.
+    let fracs: [f32; 7] = [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]
+    let widths: [f32; 4] = [64.0, 236.0, 240.0, 320.0]
+    for w_pt in widths {
+        for rtl_flag in [false, true] {
+            for f in fracs {
+                let hx = material.slider.handle_center_x(f, w_pt, rtl_flag)
+                let got = material.slider.pointer_ratio(100.0 + hx, 100.0, w_pt, rtl_flag)
+                assert approx(got, f, 1.0e-6)
+            }
+        }
+    }
+    // Outside inset bounds clamps to 0.0 / 1.0, and narrow rect_w <= 16.0 falls back to full rect_w.
+    assert material.slider.pointer_ratio(104.0, 100.0, 236.0, false) == 0.0
+    assert material.slider.pointer_ratio(104.0, 100.0, 236.0, true) == 1.0
+    assert material.slider.pointer_ratio(332.0, 100.0, 236.0, false) == 1.0
+    assert material.slider.pointer_ratio(332.0, 100.0, 236.0, true) == 0.0
+    assert approx(material.slider.pointer_ratio(103.0, 100.0, 12.0, false), 0.25, 1.0e-6)
+    assert approx(material.slider.pointer_ratio(103.0, 100.0, 12.0, true), 0.75, 1.0e-6)
+
+    // resolve_slider_tokens: Dark & Light, Resting / Active / Disabled.
+    let dark = material.color.ColorScheme.baseline_dark()
+    let light = material.color.ColorScheme.baseline_light()
+    let tr_d = material.slider.resolve_slider_tokens(dark, .Resting)
+    let ta_d = material.slider.resolve_slider_tokens(dark, .Active)
+    let td_d = material.slider.resolve_slider_tokens(dark, .Disabled)
+    assert tr_d.active_track == dark.primary
+    assert tr_d.inactive_track == dark.secondary_container
+    assert tr_d.handle == dark.primary
+    assert tr_d.active_stop == dark.secondary_container
+    assert tr_d.inactive_stop == dark.primary
+    assert tr_d.value_bg == dark.inverse_surface
+    assert tr_d.value_fg == dark.inverse_on_surface
+    assert tr_d.handle_width == 4.0
+    assert ta_d.handle_width == 2.0
+    assert td_d.active_track == dark.on_surface.with_alpha(0.38)
+    assert td_d.inactive_track == dark.on_surface.with_alpha(0.12)
+    assert td_d.handle == dark.on_surface.with_alpha(0.38)
+    assert td_d.active_stop == dark.on_surface.with_alpha(0.38)
+    assert td_d.inactive_stop == dark.on_surface.with_alpha(0.38)
+    assert td_d.handle_width == 4.0
+
+    let tr_l = material.slider.resolve_slider_tokens(light, .Resting)
+    let td_l = material.slider.resolve_slider_tokens(light, .Disabled)
+    assert tr_l.active_track == light.primary
+    assert tr_l.inactive_track == light.secondary_container
+    assert td_l.inactive_track == light.on_surface.with_alpha(0.12)
+
+    // range_drag_update: nearest thumb selection, non-crossing, touching-thumb separation.
+    let r1 = material.slider.range_drag_update(0.2, 0.8, 0.3, 0.0, 1.0, 0u32, .None)
+    assert r1.thumb == .Start && approx(r1.start, 0.3, 1.0e-5) && approx(r1.end, 0.8, 1.0e-5)
+    let r2 = material.slider.range_drag_update(0.2, 0.8, 0.7, 0.0, 1.0, 0u32, .None)
+    assert r2.thumb == .End && approx(r2.start, 0.2, 1.0e-5) && approx(r2.end, 0.7, 1.0e-5)
+    // Locked Start cannot cross End.
+    let r3 = material.slider.range_drag_update(0.2, 0.8, 0.95, 0.0, 1.0, 0u32, .Start)
+    assert r3.thumb == .Start && approx(r3.start, 0.8, 1.0e-5) && approx(r3.end, 0.8, 1.0e-5)
+    // Locked End cannot cross Start.
+    let r4 = material.slider.range_drag_update(0.2, 0.8, 0.05, 0.0, 1.0, 0u32, .End)
+    assert r4.thumb == .End && approx(r4.start, 0.2, 1.0e-5) && approx(r4.end, 0.2, 1.0e-5)
+    // Touching thumbs (0.5, 0.5): dragging right moves End, dragging left moves Start.
+    let r5 = material.slider.range_drag_update(0.5, 0.5, 0.7, 0.0, 1.0, 0u32, .None)
+    assert r5.thumb == .End && approx(r5.start, 0.5, 1.0e-5) && approx(r5.end, 0.7, 1.0e-5)
+    let r6 = material.slider.range_drag_update(0.5, 0.5, 0.3, 0.0, 1.0, 0u32, .None)
+    assert r6.thumb == .Start && approx(r6.start, 0.3, 1.0e-5) && approx(r6.end, 0.5, 1.0e-5)
+
+    // slider_key_step: LTR & RTL Left/Right, Up/Down, PageUp/PageDown, Home/End.
+    assert approx(material.slider.slider_key_step(0.5, 0.0, 1.0, 0u32, .Right, false) ?? -1.0, 0.51, 1.0e-5)
+    assert approx(material.slider.slider_key_step(0.5, 0.0, 1.0, 0u32, .Right, true) ?? -1.0, 0.49, 1.0e-5)
+    assert approx(material.slider.slider_key_step(0.5, 0.0, 1.0, 0u32, .Left, true) ?? -1.0, 0.51, 1.0e-5)
+    assert approx(material.slider.slider_key_step(0.5, 0.0, 1.0, 0u32, .Up, true) ?? -1.0, 0.51, 1.0e-5)
+    assert approx(material.slider.slider_key_step(0.5, 0.0, 1.0, 0u32, .Down, false) ?? -1.0, 0.49, 1.0e-5)
+    assert approx(material.slider.slider_key_step(0.5, 0.0, 1.0, 0u32, .PageUp, false) ?? -1.0, 0.6, 1.0e-5)
+    assert approx(material.slider.slider_key_step(0.5, 0.0, 1.0, 0u32, .PageDown, false) ?? -1.0, 0.4, 1.0e-5)
+    assert material.slider.slider_key_step(0.5, 0.0, 1.0, 0u32, .Home, false) == .Some(0.0)
+    assert material.slider.slider_key_step(0.5, 0.0, 1.0, 0u32, .End, false) == .Some(1.0)
+    assert material.slider.slider_key_step(0.5, 0.0, 1.0, 0u32, .Escape, false) is .None
+    // Discrete steps = 4 -> step = 0.2.
+    assert approx(material.slider.slider_key_step(0.4, 0.0, 1.0, 4u32, .Right, false) ?? -1.0, 0.6, 1.0e-5)
+
+    // format_slider_value zero-alloc inline str formatting.
+    assert material.slider.format_slider_value(0.5, 0.0, 1.0) == "50%"
+    assert material.slider.format_slider_value(1.0, 0.0, 1.0) == "100%"
+    assert material.slider.format_slider_value(42.0, 0.0, 100.0) == "42"
+    assert material.slider.format_slider_value(-2.5, -10.0, 10.0) == "-2.5"
+
+    // SliderTracker routing (zero allocs).
+    let trk = material.slider.SliderTracker {}
+    let k1 = ui.key("s1")
+    assert trk.route(.PressStart { id: k1, value: 0.7 }) == .Some(0.7)
+    assert trk.is_pressed(k1) && trk.is_active(k1)
+    assert trk.route(.Focus { id: k1 }) is .None
+    assert trk.is_focused(k1)
+    assert trk.route(.PressEnd { id: k1 }) is .None
+    assert !trk.is_pressed(k1) && trk.is_active(k1)
+    assert trk.route(.Blur { id: k1 }) is .None
+    assert !trk.is_active(k1)
+}
+
+test "pure M3E slider math, token resolution, range_drag_update, keyboard steps, and tracker allocate 0 bytes" {
+    run_pure_math_checks()
+}
+
+// ---------------------------------------------------------------------------
+// 2. Geometry, Track Radii, Stop Indicators, Value Pill, Zero Tris, Strict Lint
+// ---------------------------------------------------------------------------
+
+test "M3E sliders render exact 16pt tracks, 8/2pt corners, 6pt gaps, 4pt stops, 12pt pill, zero tris, and 0 strict lint findings in Dark & Light" {
+    for dark in [true, false] {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(1024u64, 900.0, 480.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        // Strict layout lint = 0 findings in both Dark and Light.
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 900.0, 480.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        // Zero Style.transition overrides (all .Inherit).
+        for st in w.slab.shown.style {
+            assert st.transition is .Inherit
+        }
+
+        // Zero v.tris emitted across the entire scene (portable v.rect + v.canvas_static only).
+        let fb = ui.engine.FrameBuffers.empty()
+        fb.ensure_for(w.slab.v.decl, w.slab.shown)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+        assert fb.tris.len() == 0u64
+
+        let scheme = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+
+        // Continuous slider: 16 pt track height, 8 pt outer / 2 pt inner radii, 4x44 handle, 6 pt gaps on both sides.
+        let cont_hit = ui.key("root").child("row_a").child("cont").child("track_hit")
+        let .Some(hit_r) = rect_of(w.slab.shown, cont_hit) else { assert false; return }
+        assert hit_r.h >= 48.0 && approx(hit_r.h, 52.0, 0.01)
+
+        let .Some(act_ix) = w.slab.shown.find(cont_hit.child("act").child("bar")) else { assert false; return }
+        let .Some(inact_ix) = w.slab.shown.find(cont_hit.child("inact").child("bar")) else { assert false; return }
+        let .Some(hdl_ix) = w.slab.shown.find(cont_hit.child("handle_wrap").child("knob")) else { assert false; return }
+        let act_r = w.slab.shown.presented[act_ix]
+        let inact_r = w.slab.shown.presented[inact_ix]
+        let hdl_r = w.slab.shown.presented[hdl_ix]
+
+        assert approx(act_r.h, 16.0, 0.01) && approx(inact_r.h, 16.0, 0.01)
+        assert approx(hdl_r.w, 4.0, 0.01) && approx(hdl_r.h, 44.0, 0.01)
+        // Exact 6.0 pt gap on BOTH sides of the handle.
+        assert approx(hdl_r.x - (act_r.x + act_r.w), 6.0, 0.05)
+        assert approx(inact_r.x - (hdl_r.x + hdl_r.w), 6.0, 0.05)
+
+        // Exact colors & corner radii (8 pt outer, 2 pt inner).
+        assert w.slab.shown.style[act_ix].bg == .Some(scheme.primary)
+        assert w.slab.shown.style[inact_ix].bg == .Some(scheme.secondary_container)
+        assert w.slab.shown.style[hdl_ix].bg == .Some(scheme.primary)
+        assert w.slab.shown.style[hdl_ix].corners == .Capsule
+        let .Some(ar) = w.slab.shown.style[act_ix].radii else { assert false; return }
+        assert approx(ar.tl, 8.0, 0.01) && approx(ar.bl, 8.0, 0.01)
+        assert approx(ar.tr, 2.0, 0.01) && approx(ar.br, 2.0, 0.01)
+        let .Some(ir) = w.slab.shown.style[inact_ix].radii else { assert false; return }
+        assert approx(ir.tl, 2.0, 0.01) && approx(ir.bl, 2.0, 0.01)
+        assert approx(ir.tr, 8.0, 0.01) && approx(ir.br, 8.0, 0.01)
+
+        // Stop indicator canvas node present on continuous, centered, discrete, and range sliders.
+        assert w.slab.shown.find(cont_hit.child("stops_wrap").child("stops")) is .Some(_)
+
+        // Centered slider at 0.75: active track radiates from midpoint (120 pt) rightward to handle left gap.
+        let ctr_hit = ui.key("root").child("row_a").child("centered").child("track_hit")
+        let .Some(ctr_r) = rect_of(w.slab.shown, ctr_hit) else { assert false; return }
+        let .Some(ctr_act) = rect_of(w.slab.shown, ctr_hit.child("act").child("bar")) else { assert false; return }
+        let .Some(ctr_inact_l) = rect_of(w.slab.shown, ctr_hit.child("inact_l").child("bar")) else { assert false; return }
+        let .Some(ctr_inact_r) = rect_of(w.slab.shown, ctr_hit.child("inact_r").child("bar")) else { assert false; return }
+        assert approx(ctr_act.x - ctr_r.x, 120.0, 0.1)
+        assert approx(ctr_inact_l.w, 120.0, 0.1)
+        assert ctr_inact_r.w > 10.0
+
+        // Discrete slider with show_value_indicator: .Always emits inverse_surface pill 12 pt above handle.
+        let disc_root = ui.key("root").child("row_a").child("discrete")
+        let disc_hit = disc_root.child("track_hit")
+        let .Some(pill_ix) = w.slab.shown.find(disc_root.child("value_band").child("pill_wrap").child("pill")) else {
+            assert false
+            return
+        }
+        let pill_r = w.slab.shown.presented[pill_ix]
+        let .Some(disc_hdl_r) = rect_of(w.slab.shown, disc_hit.child("handle_wrap").child("knob")) else {
+            assert false
+            return
+        }
+        assert w.slab.shown.style[pill_ix].bg == .Some(scheme.inverse_surface)
+        assert w.slab.shown.style[pill_ix].corners == .Capsule
+        assert approx(disc_hdl_r.y - (pill_r.y + pill_r.h), 12.0, 0.1)
+
+        // Compact slider (ValueIndicatorMode.Never) has height == 52.0 pt and no value_band.
+        let cmp_id = ui.key("root").child("row_b").child("compact")
+        let .Some(cmp_r) = rect_of(w.slab.shown, cmp_id) else { assert false; return }
+        assert approx(cmp_r.h, 52.0, 0.01)
+
+        // Disabled slider uses exact disabled tokens.
+        let dis_id = ui.key("root").child("row_b").child("disabled")
+        let .Some(dis_act_ix) = w.slab.shown.find(dis_id.child("act").child("bar")) else { assert false; return }
+        let .Some(dis_inact_ix) = w.slab.shown.find(dis_id.child("inact").child("bar")) else { assert false; return }
+        let .Some(dis_hdl_ix) = w.slab.shown.find(dis_id.child("handle_wrap").child("knob")) else { assert false; return }
+        assert w.slab.shown.style[dis_act_ix].bg == .Some(scheme.on_surface.with_alpha(0.38))
+        assert w.slab.shown.style[dis_inact_ix].bg == .Some(scheme.on_surface.with_alpha(0.12))
+        assert w.slab.shown.style[dis_hdl_ix].bg == .Some(scheme.on_surface.with_alpha(0.38))
+
+        // RangeSlider: active track spans strictly between left and right handle gaps with 2 pt inner corners.
+        let rng_hit = ui.key("root").child("row_c").child("range").child("track_hit")
+        let .Some(rng_act_ix) = w.slab.shown.find(rng_hit.child("act").child("bar")) else { assert false; return }
+        let .Some(rng_sh) = rect_of(w.slab.shown, rng_hit.child("start_handle").child("knob")) else { assert false; return }
+        let .Some(rng_eh) = rect_of(w.slab.shown, rng_hit.child("end_handle").child("knob")) else { assert false; return }
+        let rng_act_r = w.slab.shown.presented[rng_act_ix]
+        assert approx(rng_act_r.x - (rng_sh.x + rng_sh.w), 6.0, 0.05)
+        assert approx(rng_eh.x - (rng_act_r.x + rng_act_r.w), 6.0, 0.05)
+        let .Some(rar) = w.slab.shown.style[rng_act_ix].radii else { assert false; return }
+        assert approx(rar.tl, 2.0, 0.01) && approx(rar.tr, 2.0, 0.01)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Drag, Click-to-Seek, Handle Morph (4 -> 2 pt), Pill Show/Hide, Keyboard, Disabled
+// ---------------------------------------------------------------------------
+
+test "Slider supports click-to-seek, continuous & discrete drag, 4->2pt FastSpatial spring handle morph, OnActive pill, keyboard navigation, and disabled blocking" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(1024u64, 900.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let cont_root = ui.key("root").child("row_a").child("cont")
+    let cont_hit = cont_root.child("track_hit")
+    let .Some(r) = rect_of(w.slab.shown, cont_hit) else { assert false; return }
+
+    // Resting: handle width = 4.0 pt, OnActive pill hidden.
+    let .Some(hdl0) = rect_of(w.slab.shown, cont_hit.child("handle_wrap").child("knob")) else { assert false; return }
+    assert approx(hdl0.w, 4.0, 0.05)
+    assert w.slab.shown.find(cont_root.child("value_band").child("pill_wrap").child("pill")) is .None
+
+    // Click-to-seek at 75% handle position immediately seeks to 0.75 and activates press.
+    let cy = r.y + r.h * 0.5
+    let x75 = r.x + material.slider.handle_center_x(0.75, r.w, false)
+    w.input_with(mut s, .Down { x: x75, y: cy }, draw_harness, on_harness)
+    assert approx(s.cont, 0.75, 1.0e-5)
+    assert s.tracker.is_pressed(cont_hit)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Mid-spring (24 ms): handle is morphing between 4.0 pt and 2.0 pt, and OnActive pill is visible!
+    w.input_with(mut s, .Tick { now_ns: 24_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(hdl_mid) = rect_of(w.slab.shown, cont_hit.child("handle_wrap").child("knob")) else { assert false; return }
+    assert hdl_mid.w < 3.9 && hdl_mid.w >= 1.5
+    assert w.slab.shown.find(cont_root.child("value_band").child("pill_wrap").child("pill")) is .Some(_)
+
+    // Drag smoothly outside track left edge -> clamps to 0.0, then drag to 25% -> 0.25.
+    w.input_with(mut s, .Move { x: r.x - 40.0, y: cy }, draw_harness, on_harness)
+    assert s.cont == 0.0
+    let x25 = r.x + material.slider.handle_center_x(0.25, r.w, false)
+    w.input_with(mut s, .Move { x: x25, y: cy }, draw_harness, on_harness)
+    assert approx(s.cont, 0.25, 1.0e-5)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Settle while held: handle width settles at 2.0 pt!
+    w.input_with(mut s, .Tick { now_ns: 800_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(hdl_active) = rect_of(w.slab.shown, cont_hit.child("handle_wrap").child("knob")) else { assert false; return }
+    assert approx(hdl_active.w, 2.0, 0.05)
+
+    // Release drag; control retains focus so keyboard arrows work immediately!
+    w.input_with(mut s, .Up { x: x25, y: cy }, draw_harness, on_harness)
+    assert !s.tracker.is_pressed(cont_hit)
+
+    // Keyboard navigation on continuous slider: Right (+1%), Up (+1%), PageUp (+10%), End (1.0), Home (0.0).
+    w.input_with(mut s, .Focus { id: cont_hit }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let before_k = s.cont
+    w.input_with(mut s, .Key { key: .Right }, draw_harness, on_harness)
+    assert approx(s.cont, before_k + 0.01, 0.002)
+    w.input_with(mut s, .Key { key: .Up }, draw_harness, on_harness)
+    assert approx(s.cont, before_k + 0.02, 0.002)
+    w.input_with(mut s, .Key { key: .PageUp }, draw_harness, on_harness)
+    assert approx(s.cont, before_k + 0.12, 0.002)
+    w.input_with(mut s, .Key { key: .PageDown }, draw_harness, on_harness)
+    assert approx(s.cont, before_k + 0.02, 0.002)
+    w.input_with(mut s, .Key { key: .End }, draw_harness, on_harness)
+    assert s.cont == 1.0
+    w.input_with(mut s, .Key { key: .Home }, draw_harness, on_harness)
+    assert s.cont == 0.0
+
+    // Discrete slider (steps = 4): drag to 0.72 snaps to 0.8; Right arrow steps by 0.2 to 1.0.
+    let disc_hit = ui.key("root").child("row_a").child("discrete").child("track_hit")
+    let .Some(dr) = rect_of(w.slab.shown, disc_hit) else { assert false; return }
+    let dcy = dr.y + dr.h * 0.5
+    w.input_with(mut s, .Down { x: dr.x + dr.w * 0.72, y: dcy }, draw_harness, on_harness)
+    assert approx(s.discrete, 0.8, 0.001)
+    w.input_with(mut s, .Up { x: dr.x + dr.w * 0.72, y: dcy }, draw_harness, on_harness)
+    w.input_with(mut s, .Focus { id: disc_hit }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Key { key: .Right }, draw_harness, on_harness)
+    assert approx(s.discrete, 1.0, 0.001)
+    w.input_with(mut s, .Key { key: .Left }, draw_harness, on_harness)
+    assert approx(s.discrete, 0.8, 0.001)
+
+    // After focus moved away from cont_hit, cont_hit's handle returns to 4.0 pt and pill hides.
+    w.input_with(mut s, .Tick { now_ns: 2_000_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(hdl_rest) = rect_of(w.slab.shown, cont_hit.child("handle_wrap").child("knob")) else { assert false; return }
+    assert approx(hdl_rest.w, 4.0, 0.05)
+    assert w.slab.shown.find(cont_root.child("value_band").child("pill_wrap").child("pill")) is .None
+
+    // Disabled slider blocks ALL drag, click, focus, and keyboard changes.
+    let dis_id = ui.key("root").child("row_b").child("disabled")
+    let .Some(dis_r) = rect_of(w.slab.shown, dis_id) else { assert false; return }
+    let dis_cy = dis_r.y + dis_r.h * 0.5
+    w.input_with(mut s, .Down { x: dis_r.x + dis_r.w * 0.8, y: dis_cy }, draw_harness, on_harness)
+    w.input_with(mut s, .Move { x: dis_r.x + dis_r.w * 0.9, y: dis_cy }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: dis_r.x + dis_r.w * 0.9, y: dis_cy }, draw_harness, on_harness)
+    w.input_with(mut s, .Focus { id: dis_id }, draw_harness, on_harness)
+    w.input_with(mut s, .Key { key: .Right }, draw_harness, on_harness)
+    assert approx(s.disabled_val, 0.35, 1.0e-5)
+    assert s.disabled_events == 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 4. RangeSlider Drag (Nearest Thumb, Non-Crossing), Keyboard, and Disabled
+// ---------------------------------------------------------------------------
+
+test "RangeSlider drags nearest thumb without crossing, steps start & end thumbs independently via keyboard, and blocks disabled" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(1024u64, 900.0, 480.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let rng_hit = ui.key("root").child("row_c").child("range").child("track_hit")
+    let start_id = rng_hit.child("thumbs").child("start")
+    let end_id = rng_hit.child("thumbs").child("end")
+    let .Some(rr) = rect_of(w.slab.shown, rng_hit) else { assert false; return }
+    let cy = rr.y + rr.h * 0.5
+
+    // Press near start (0.15) -> picks Start thumb; drag past end (0.95) -> clamps at end (0.75) without crossing!
+    let x15 = rr.x + material.slider.handle_center_x(0.15, rr.w, false)
+    let x95 = rr.x + material.slider.handle_center_x(0.95, rr.w, false)
+    let x30 = rr.x + material.slider.handle_center_x(0.30, rr.w, false)
+    w.input_with(mut s, .Down { x: x15, y: cy }, draw_harness, on_harness)
+    assert approx(s.range_lo, 0.15, 1.0e-5) && approx(s.range_hi, 0.75, 1.0e-5)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Move { x: x95, y: cy }, draw_harness, on_harness)
+    assert approx(s.range_lo, 0.75, 1.0e-5) && approx(s.range_hi, 0.75, 1.0e-5)
+    w.input_with(mut s, .Move { x: x30, y: cy }, draw_harness, on_harness)
+    assert approx(s.range_lo, 0.30, 1.0e-5) && approx(s.range_hi, 0.75, 1.0e-5)
+    w.input_with(mut s, .Up { x: x30, y: cy }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Press near end (0.85) -> picks End thumb; drag past start (0.10) -> clamps at start (0.30) without crossing!
+    let x85 = rr.x + material.slider.handle_center_x(0.85, rr.w, false)
+    let x10 = rr.x + material.slider.handle_center_x(0.10, rr.w, false)
+    let x70 = rr.x + material.slider.handle_center_x(0.70, rr.w, false)
+    w.input_with(mut s, .Down { x: x85, y: cy }, draw_harness, on_harness)
+    assert approx(s.range_lo, 0.30, 1.0e-5) && approx(s.range_hi, 0.85, 1.0e-5)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Move { x: x10, y: cy }, draw_harness, on_harness)
+    assert approx(s.range_lo, 0.30, 1.0e-5) && approx(s.range_hi, 0.30, 1.0e-5)
+    w.input_with(mut s, .Move { x: x70, y: cy }, draw_harness, on_harness)
+    assert approx(s.range_lo, 0.30, 1.0e-5) && approx(s.range_hi, 0.70, 1.0e-5)
+    w.input_with(mut s, .Up { x: x70, y: cy }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Keyboard on start_id and end_id independently (and non-crossing).
+    w.input_with(mut s, .Focus { id: start_id }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Key { key: .PageUp }, draw_harness, on_harness)
+    assert approx(s.range_lo, 0.40, 0.01) && approx(s.range_hi, 0.70, 0.01)
+    w.input_with(mut s, .Key { key: .End }, draw_harness, on_harness)
+    assert approx(s.range_lo, 0.70, 0.01) && approx(s.range_hi, 0.70, 0.01)
+
+    w.input_with(mut s, .Focus { id: end_id }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Key { key: .PageUp }, draw_harness, on_harness)
+    assert approx(s.range_lo, 0.70, 0.01) && approx(s.range_hi, 0.80, 0.01)
+    w.input_with(mut s, .Key { key: .Home }, draw_harness, on_harness)
+    assert approx(s.range_lo, 0.70, 0.01) && approx(s.range_hi, 0.70, 0.01)
+
+    // Disabled range slider drops drag and keyboard events.
+    let dis_rng = ui.key("root").child("row_c").child("range_dis")
+    let .Some(dr) = rect_of(w.slab.shown, dis_rng) else { assert false; return }
+    w.input_with(mut s, .Down { x: dr.x + dr.w * 0.1, y: dr.y + dr.h * 0.5 }, draw_harness, on_harness)
+    w.input_with(mut s, .Up { x: dr.x + dr.w * 0.1, y: dr.y + dr.h * 0.5 }, draw_harness, on_harness)
+    assert approx(s.range_dis_lo, 0.3, 1.0e-5) && approx(s.range_dis_hi, 0.7, 1.0e-5)
+    assert s.disabled_events == 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 5. RTL Mirroring (Track, Handle, Drag, Keyboard, RangeSlider)
+// ---------------------------------------------------------------------------
+
+test "RTL mirrors track fill, handle position, pointer drag ratio, Left/Right keyboard arrows, and RangeSlider thumbs" {
+    let s = Harness { rtl: true, cont: 0.25, centered: 0.75, range_lo: 0.2, range_hi: 0.8 }
+    let w = ui.Scene.open<Msg>(1024u64, 900.0, 480.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Strict lint passes in RTL with 0 findings.
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 900.0, 480.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    // In RTL with cont = 0.25, active track is on the RIGHT and handle is right of midpoint.
+    let cont_hit = ui.key("root").child("row_a").child("cont").child("track_hit")
+    let .Some(r) = rect_of(w.slab.shown, cont_hit) else { assert false; return }
+    let .Some(act_r) = rect_of(w.slab.shown, cont_hit.child("act").child("bar")) else { assert false; return }
+    let .Some(inact_r) = rect_of(w.slab.shown, cont_hit.child("inact").child("bar")) else { assert false; return }
+    let .Some(hdl_r) = rect_of(w.slab.shown, cont_hit.child("handle_wrap").child("knob")) else { assert false; return }
+    assert act_r.x > inact_r.x
+    assert hdl_r.x > r.x + r.w * 0.5
+
+    // RTL drag: clicking at RTL handle position for 0.75 seeks to exact 0.75!
+    let cy = r.y + r.h * 0.5
+    let rx75 = r.x + material.slider.handle_center_x(0.75, r.w, true)
+    w.input_with(mut s, .Down { x: rx75, y: cy }, draw_harness, on_harness)
+    assert approx(s.cont, 0.75, 1.0e-5)
+    w.input_with(mut s, .Up { x: rx75, y: cy }, draw_harness, on_harness)
+
+    // RTL keyboard: Left INCREASES value (+0.01), Right DECREASES value (-0.01)!
+    w.input_with(mut s, .Focus { id: cont_hit }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let base = s.cont
+    w.input_with(mut s, .Key { key: .Left }, draw_harness, on_harness)
+    assert approx(s.cont, base + 0.01, 0.002)
+    w.input_with(mut s, .Key { key: .Right }, draw_harness, on_harness)
+    assert approx(s.cont, base, 0.002)
+
+    // RTL RangeSlider: start handle is physically RIGHT of end handle; dragging near physical left moves End!
+    let rng_hit = ui.key("root").child("row_c").child("range").child("track_hit")
+    let .Some(rr) = rect_of(w.slab.shown, rng_hit) else { assert false; return }
+    let .Some(sh_r) = rect_of(w.slab.shown, rng_hit.child("start_handle").child("knob")) else { assert false; return }
+    let .Some(eh_r) = rect_of(w.slab.shown, rng_hit.child("end_handle").child("knob")) else { assert false; return }
+    assert sh_r.x > eh_r.x
+    // Click at RTL handle position for 0.90 -> moves End from 0.80 to exact 0.90!
+    let rcy = rr.y + rr.h * 0.5
+    let rx90 = rr.x + material.slider.handle_center_x(0.90, rr.w, true)
+    w.input_with(mut s, .Down { x: rx90, y: rcy }, draw_harness, on_harness)
+    assert approx(s.range_lo, 0.20, 1.0e-5) && approx(s.range_hi, 0.90, 1.0e-5)
+    w.input_with(mut s, .Up { x: rx90, y: rcy }, draw_harness, on_harness)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Accessibility (`describe_range`, labels, `ui.DISABLED`, separate Range thumbs)
+// ---------------------------------------------------------------------------
+
+priv fn find_slider_range_mark(decl: ui.engine.Decl, id: ui.Id) -> Option<(f32, f32, f32)> {
+    let .Some(node) = decl.find(id) else { return .None }
+    for mk in decl.marks {
+        if mk.node == node && mk.extra == ui.engine.MARK_SLIDER {
+            return .Some((
+                std.f32.from_bits(mk.aux0),
+                std.f32.from_bits(mk.aux1),
+                std.f32.from_bits(mk.aux2),
+            ))
+        }
+    }
+    .None
+}
+
+priv fn canvas_stroke_count(decl: ui.engine.Decl, id: ui.Id) -> (u64, u32) {
+    for rec in decl.canvases {
+        if decl.id[rec.node.to_u64()] == id {
+            assert rec.pure
+            return ((rec.to - rec.from).to_u64(), rec.dropped)
+        }
+    }
+    (0u64, 999u32)
+}
+
+test "Sliders emit MARK_SLIDER describe_range semantics and RangeSlider exposes separate accessible start & end thumb controls" {
+    let s = Harness { cont: 0.65, disabled_val: 0.35, range_lo: 0.25, range_hi: 0.75 }
+    let w = ui.Scene.open<Msg>(1024u64, 900.0, 480.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Enabled single slider: a11y node present, enabled, label "Volume", MARK_SLIDER with (0.65, 0.0, 1.0).
+    let cont_hit = ui.key("root").child("row_a").child("cont").child("track_hit")
+    let .Some(sem_c) = w.a11y.node(cont_hit) else { assert false; return }
+    assert (sem_c.flags & ui.DISABLED) == 0u8
+    assert w.a11y.speak(cont_hit).contains("Volume")
+    let .Some((cv, cmin, cmax)) = find_slider_range_mark(w.slab.v.decl, cont_hit) else { assert false; return }
+    assert approx(cv, 0.65, 0.001) && cmin == 0.0 && cmax == 1.0
+
+    // Disabled single slider keeps a11y node + DISABLED flag + MARK_SLIDER with (0.35, 0.0, 1.0).
+    let dis_id = ui.key("root").child("row_b").child("disabled")
+    let .Some(sem_d) = w.a11y.node(dis_id) else { assert false; return }
+    assert (sem_d.flags & ui.DISABLED) != 0u8
+    assert w.a11y.speak(dis_id).contains("Locked")
+    let .Some((dv, dmin, dmax)) = find_slider_range_mark(w.slab.v.decl, dis_id) else { assert false; return }
+    assert approx(dv, 0.35, 0.001) && dmin == 0.0 && dmax == 1.0
+
+    // RangeSlider exposes TWO separate accessible thumb nodes with independent MARK_SLIDER ranges & labels!
+    let rng_hit = ui.key("root").child("row_c").child("range").child("track_hit")
+    let start_id = rng_hit.child("thumbs").child("start")
+    let end_id = rng_hit.child("thumbs").child("end")
+    let .Some(sem_s) = w.a11y.node(start_id) else { assert false; return }
+    let .Some(sem_e) = w.a11y.node(end_id) else { assert false; return }
+    assert (sem_s.flags & ui.DISABLED) == 0u8 && (sem_e.flags & ui.DISABLED) == 0u8
+    assert w.a11y.speak(start_id).contains("Price start")
+    assert w.a11y.speak(end_id).contains("Price end")
+    let .Some((sv, smin, smax)) = find_slider_range_mark(w.slab.v.decl, start_id) else { assert false; return }
+    let .Some((ev, emin, emax)) = find_slider_range_mark(w.slab.v.decl, end_id) else { assert false; return }
+    assert approx(sv, 0.25, 0.001) && smin == 0.0 && smax == 1.0
+    assert approx(ev, 0.75, 0.001) && emin == 0.0 && emax == 1.0
+
+    // Verify all stop indicator canvases painted exact dot counts with 0 dropped strokes:
+    // Continuous = 1 trailing dot, Centered = 2 end dots, Discrete (steps=4) = 5 dots (6 - 1 under handle),
+    // Range Discrete (steps=4, lo=0.2, hi=0.8) = 4 dots (6 - 2 under both handles).
+    let (cont_n, cont_drop) = canvas_stroke_count(w.slab.v.decl, cont_hit.child("stops_wrap").child("stops"))
+    let (ctr_n, ctr_drop) = canvas_stroke_count(
+        w.slab.v.decl,
+        ui.key("root").child("row_a").child("centered").child("track_hit").child("stops_wrap").child("stops"),
+    )
+    let (disc_n, disc_drop) = canvas_stroke_count(
+        w.slab.v.decl,
+        ui.key("root").child("row_a").child("discrete").child("track_hit").child("stops_wrap").child("stops"),
+    )
+    let (rng_n, rng_drop) = canvas_stroke_count(
+        w.slab.v.decl,
+        ui.key("root").child("row_c").child("range_disc").child("track_hit").child("stops_wrap").child("stops"),
+    )
+    assert cont_drop == 0u32 && cont_n == 1u64
+    assert ctr_drop == 0u32 && ctr_n == 2u64
+    assert disc_drop == 0u32 && disc_n == 5u64
+    assert rng_drop == 0u32 && rng_n == 4u64
+}
+
+// ---------------------------------------------------------------------------
+// 7. Unclipped Focus Rings (Dark & Light, Edge Values 0.0 / 1.0, Range Thumbs)
+// ---------------------------------------------------------------------------
+
+priv fn assert_focus_ring_unclipped(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.FakeShell,
+    dark: bool,
+    vw: f32,
+    vh: f32,
+    id: ui.Id,
+) {
+    w.eph.focus = id
+    w.eph.pointer_focus = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.focus_anchor != ui.NO_NODE
+
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+
+    let quads = fb.quads.view_of()
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+test "Slider and RangeSlider emit unclipped +3.5pt focus rings in Dark and Light including at 0.0 and 1.0 endpoints" {
+    for dark in [true, false] {
+        let s = Harness { dark, cont: 1.0, compact: 0.0, range_lo: 0.0, range_hi: 1.0 }
+        let w = ui.Scene.open<Msg>(1024u64, 900.0, 480.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let cont_hit = ui.key("root").child("row_a").child("cont").child("track_hit")
+        let cmp_id = ui.key("root").child("row_b").child("compact")
+        let rng_thumbs = ui.key("root").child("row_c").child("range").child("track_hit").child("thumbs")
+
+        assert_focus_ring_unclipped(mut w, s, mut sh, dark, 900.0, 480.0, cont_hit)
+        assert_focus_ring_unclipped(mut w, s, mut sh, dark, 900.0, 480.0, cmp_id)
+        assert_focus_ring_unclipped(mut w, s, mut sh, dark, 900.0, 480.0, rng_thumbs.child("start"))
+        assert_focus_ring_unclipped(mut w, s, mut sh, dark, 900.0, 480.0, rng_thumbs.child("end"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Zero Warm-Frame Heap Allocations
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn assert_warm_frame_zero_alloc(mut w: ui.Scene<Msg>, s: Harness, mut sh: ui.FakeShell) {
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.id.len() > 0u64
+}
+
+test "warm-frame Sliders (Continuous, Centered, Discrete, Range, active drag & value pills) allocate 0 heap bytes" {
+    let s = Harness {}
+    let w = ui.Scene.open<Msg>(1024u64, 900.0, 480.0)
+    let sh = ui.FakeShell {}
+
+    // Warm up slab, styles, text cache, and spring tracks across resting + active states.
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let cont_hit = ui.key("root").child("row_a").child("cont").child("track_hit")
+    s.tracker.active = cont_hit
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 32_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    // Measure strictly 0 heap allocations across multiple warm frames (resting + active + centered < 0.5).
+    assert_warm_frame_zero_alloc(mut w, s, mut sh)
+    s.cont = 0.62
+    s.centered = 0.25
+    s.range_lo = 0.30
+    s.range_hi = 0.80
+    assert_warm_frame_zero_alloc(mut w, s, mut sh)
+    s.tracker.active = ui.NO_KEY
+    assert_warm_frame_zero_alloc(mut w, s, mut sh)
+}
+
+// ---------------------------------------------------------------------------
+// 9. Zero-Jump Handle Press Alignment (236 pt Track, Single + Range, LTR + RTL)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+struct PressAlignHarness {
+    rtl: bool = false
+    val: f32 = 0.0
+    lo: f32 = 0.0
+    hi: f32 = 1.0
+    tracker: material.slider.SliderTracker = material.slider.SliderTracker {}
+}
+
+@derive(Copy, Eq)
+enum PressAlignMsg {
+    Single(material.slider.SliderEvent)
+    Range(material.slider.RangeEvent)
+}
+
+priv fn draw_press_align(s: PressAlignHarness, mut v: ui.View<PressAlignMsg>) {
+    provide { material.Theme.BaselineDark } {
+        let c = material.Theme.colors()
+        let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+        let root_st = v.style(ui.Style { bg: .Some(c.surface), pad: ui.Insets.all(16.0), direction: dir })
+        v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: root_st }) { mut v =>
+            material.slider.slider(
+                mut v, "single", "Volume", s.val,
+                material.slider.SliderSpec { width: 236.0, show_value_indicator: .Never },
+                s.tracker,
+                { ev => .Single(ev) },
+            )
+            material.slider.range_slider(
+                mut v, "range", "Range", s.lo, s.hi,
+                material.slider.RangeSliderSpec { width: 236.0, show_value_indicator: .Never },
+                s.tracker,
+                { ev => .Range(ev) },
+            )
+        }
+    }
+}
+
+priv fn on_press_align(
+    mut s: PressAlignHarness,
+    move msg: PressAlignMsg,
+    move cmds: ui.Cmds<PressAlignMsg>,
+) -> ui.Cmds<PressAlignMsg> {
+    match msg {
+        .Single(ev) => {
+            if s.tracker.route(ev) is .Some(v) { s.val = v }
+        }
+        .Range(ev) => {
+            if s.tracker.route_range(ev) is .Some((lo, hi)) {
+                s.lo = lo
+                s.hi = hi
+            }
+        }
+    }
+    move cmds
+}
+
+test "pressing exact center of min (0%), mid (50%), and max (100%) handles on a 236 pt track causes 0.0 value jump (single + range, LTR + RTL)" {
+    let single_id = ui.key("root").child("single")
+    let single_knob = single_id.child("handle_wrap").child("knob")
+    let range_id = ui.key("root").child("range")
+    let start_knob = range_id.child("start_handle").child("knob")
+    let end_knob = range_id.child("end_handle").child("knob")
+
+    for rtl in [false, true] {
+        // Single slider at 0.0, 0.5, and 1.0 on a 236 pt track.
+        let targets: [f32; 3] = [0.0, 0.5, 1.0]
+        for target in targets {
+            let s = PressAlignHarness { rtl, val: target }
+            let w = ui.Scene.open<PressAlignMsg>(256u64, 400.0, 240.0)
+            w.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_press_align)
+
+            let .Some(track_r) = rect_of(w.slab.shown, single_id) else { assert false; return }
+            let .Some(knob_r) = rect_of(w.slab.shown, single_knob) else { assert false; return }
+            assert approx(track_r.w, 236.0, 0.01)
+
+            let cx = knob_r.x + knob_r.w * 0.5
+            let cy = knob_r.y + knob_r.h * 0.5
+            w.input_with(mut s, .Down { x: cx, y: cy }, draw_press_align, on_press_align)
+            assert s.val == target
+            w.input_with(mut s, .Up { x: cx, y: cy }, draw_press_align, on_press_align)
+            assert s.val == target
+        }
+
+        // RangeSlider handles at (0.0, 1.0), (0.0, 0.5), and (0.5, 1.0) on a 236 pt track.
+        let pairs: [(f32, f32); 3] = [(0.0, 1.0), (0.0, 0.5), (0.5, 1.0)]
+        for pair in pairs {
+            let (lo0, hi0) = pair
+            let s = PressAlignHarness { rtl, lo: lo0, hi: hi0 }
+            let w = ui.Scene.open<PressAlignMsg>(256u64, 400.0, 240.0)
+            w.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_press_align)
+
+            let .Some(sk_r) = rect_of(w.slab.shown, start_knob) else { assert false; return }
+            let sx = sk_r.x + sk_r.w * 0.5
+            let sy = sk_r.y + sk_r.h * 0.5
+            w.input_with(mut s, .Down { x: sx, y: sy }, draw_press_align, on_press_align)
+            assert s.lo == lo0 && s.hi == hi0
+            w.input_with(mut s, .Up { x: sx, y: sy }, draw_press_align, on_press_align)
+            assert s.lo == lo0 && s.hi == hi0
+
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_press_align)
+            let .Some(ek_r) = rect_of(w.slab.shown, end_knob) else { assert false; return }
+            let ex = ek_r.x + ek_r.w * 0.5
+            let ey = ek_r.y + ek_r.h * 0.5
+            w.input_with(mut s, .Down { x: ex, y: ey }, draw_press_align, on_press_align)
+            assert s.lo == lo0 && s.hi == hi0
+            w.input_with(mut s, .Up { x: ex, y: ey }, draw_press_align, on_press_align)
+            assert s.lo == lo0 && s.hi == hi0
+        }
+    }
+}

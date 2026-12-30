@@ -1,0 +1,809 @@
+namespace material.date_picker_tests
+
+enum Msg {
+    Picker(material.date_picker.DatePickerEvent)
+    InputChange(ui.FieldChange)
+    BgTap
+}
+
+fn wrap_event(ev: material.date_picker.DatePickerEvent) -> Msg {
+    .Picker(ev)
+}
+
+fn wrap_input(move ch: ui.FieldChange) -> Msg {
+    .InputChange(move ch)
+}
+
+struct Harness {
+    state: material.date_picker.DatePickerState = material.date_picker.DatePickerState {
+        displayed_year: 2026i32
+        displayed_month: 12u8
+        selected: .Some(material.date_picker.Date { year: 2026i32, month: 12u8, day: 15u8 })
+        range_end: .None
+        today: material.date_picker.Date { year: 2026i32, month: 12u8, day: 30u8 }
+        mode: .Calendar
+        selecting_year: false
+        range_mode: false
+    }
+    input_field: ui.TextField = ui.TextField {}
+    modal: bool = false
+    modal_open: bool = true
+    dark: bool = true
+    rtl: bool = false
+    outer_pad_x: f32 = 16.0
+    confirms: u64 = 0u64
+    dismisses: u64 = 0u64
+    bg_taps: u64 = 0u64
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn count_shadow_quads(quads: [ui.engine.QuadInst]) -> (u64, f32, f32, f32, f32) {
+    let n: u64 = 0u64
+    let amb_blur: f32 = 0.0
+    let amb_alpha: f32 = 0.0
+    let key_blur: f32 = 0.0
+    let key_alpha: f32 = 0.0
+    for q in quads {
+        let sh4 = std.simd.f16x4.to_array(q.shadow)
+        let blur = sh4[0u64].to_f32()
+        let sa = sh4[3u64].to_f32()
+        if sa > 0.0 && blur > 0.0 {
+            if n == 0u64 {
+                amb_blur = blur
+                amb_alpha = sa
+            } else if n == 1u64 {
+                key_blur = blur
+                key_alpha = sa
+            }
+            n += 1u64
+        }
+    }
+    (n, amb_blur, amb_alpha, key_blur, key_alpha)
+}
+
+priv fn assert_focus_ring_emitted(quads: [ui.engine.QuadInst], target_r: ui.Rect, vw: f32, vh: f32) {
+    let found = false
+    for q in quads {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let cl = std.simd.f32x4.to_array(q.clip)
+            assert r[0u64] >= -0.5 && r[1u64] >= -0.5
+            assert r[0u64] + r[2u64] <= vw + 0.5 && r[1u64] + r[3u64] <= vh + 0.5
+            assert r[0u64] <= target_r.x + 1.0 && r[1u64] <= target_r.y + 1.0
+            assert r[0u64] + r[2u64] >= target_r.x + target_r.w - 1.0
+            assert r[1u64] + r[3u64] >= target_r.y + target_r.h - 1.0
+            if cl[2u64] > 0.0 && cl[3u64] > 0.0 {
+                assert r[0u64] >= cl[0u64] - 0.5 && r[1u64] >= cl[1u64] - 0.5
+                assert r[0u64] + r[2u64] <= cl[0u64] + cl[2u64] + 0.5
+                assert r[1u64] + r[3u64] <= cl[1u64] + cl[3u64] + 0.5
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+priv fn has_pane_title_mark(decl: ui.engine.Decl, target_id: ui.Id, expected: str) -> bool {
+    let target_node: Option<u32> = .None
+    for i in 0u64..decl.len() {
+        if decl.id[i] == target_id {
+            target_node = .Some(i.to_u32())
+            break
+        }
+    }
+    let .Some(node_ix) = target_node else { return false }
+    for mk in decl.marks {
+        if mk.node == node_ix && mk.extra == ui.engine.MARK_PANE_TITLE {
+            let start = mk.value_at.to_u64()
+            let end = start + mk.value_len.to_u64()
+            if end <= decl.bytes.len() && mk.value_len.to_u64() == expected.len() {
+                let slice = decl.bytes.view_of()[start..end]
+                let eq = true
+                for k in 0u64..expected.len() {
+                    if slice[k] != expected.byte(k) {
+                        eq = false
+                        break
+                    }
+                }
+                if eq { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn count_text_nodes_matching(decl: ui.engine.Decl, expected: str) -> (u64, u64) {
+    let plain_text_count: u64 = 0u64
+    let field_count: u64 = 0u64
+    for i in 0u64..decl.len() {
+        let start = decl.text_at[i].to_u64()
+        let len = decl.text_len[i].to_u64()
+        if len == expected.len() && start + len <= decl.bytes.len() {
+            let slice = decl.bytes.view_of()[start..(start + len)]
+            let eq = true
+            for k in 0u64..expected.len() {
+                if slice[k] != expected.byte(k) {
+                    eq = false
+                    break
+                }
+            }
+            if eq {
+                if decl.kind[i] is ui.engine.Kind.Text {
+                    plain_text_count += 1u64
+                } else if decl.kind[i] is ui.engine.Kind.Button {
+                    field_count += 1u64
+                }
+            }
+        }
+    }
+    (plain_text_count, field_count)
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        direction: dir
+        transition: .Inherit
+    })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.col("content", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(s.outer_pad_x, 16.0), gap: 12.0 }) { mut v =>
+            if s.modal {
+                material.button(
+                    mut v, "bg_btn", "Background",
+                    material.ButtonStyle { variant: .Filled, size: .Small },
+                    .BgTap,
+                )
+            } else {
+                material.date_picker.date_picker(
+                    mut v, "dp", s.state, s.input_field,
+                    material.date_picker.DatePickerSpec {},
+                    wrap_event, wrap_input,
+                )
+            }
+        }
+        if s.modal {
+            material.date_picker.modal_date_picker(
+                mut v, "mdp", s.modal_open, s.state, s.input_field,
+                material.date_picker.DatePickerSpec { pane_title: "Pick launch date" },
+                wrap_event, wrap_input,
+            )
+        }
+    }
+}
+
+fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+fn apply_msg(mut s: Harness, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m {
+        .Picker(ev) => {
+            match ev {
+                .Confirm => {
+                    s.confirms += 1u64
+                    if s.modal { s.modal_open = false }
+                }
+                .Dismiss => {
+                    s.dismisses += 1u64
+                    if s.modal { s.modal_open = false }
+                }
+                .SetMode(mode) => {
+                    s.state.apply(ev)
+                    if mode is .Input {
+                        if s.state.selected is .Some(d) {
+                            s.input_field.set(d.format_iso())
+                        }
+                    }
+                }
+                _ => {
+                    s.state.apply(ev)
+                }
+            }
+        }
+        .InputChange(ch) => {
+            let _ = s.input_field.apply_change(ch)
+            let _ = s.state.apply_input_text(s.input_field.value)
+        }
+        .BgTap => {
+            s.bg_taps += 1u64
+        }
+    }
+    move cmds
+}
+
+@budget(max_heap_allocs: 0)
+fn zero_alloc_calendar_math() -> (bool, u8, u8, Ordering, bool, (i32, u8), Option<material.date_picker.Date>) {
+    let leap = material.date_picker.is_leap_year(2000i32)
+        && material.date_picker.is_leap_year(2024i32)
+        && !material.date_picker.is_leap_year(1900i32)
+        && !material.date_picker.is_leap_year(2025i32)
+    let dim = material.date_picker.days_in_month(2024i32, 2u8)
+    let d = material.date_picker.Date.new(2024i32, 2u8, 29u8)
+    let dow = d.day_of_week()
+    let cmp = material.date_picker.Date.compare(d, material.date_picker.Date.new(2024i32, 3u8, 1u8))
+    let in_r = d.in_range(
+        material.date_picker.Date.new(2024i32, 2u8, 1u8),
+        material.date_picker.Date.new(2024i32, 3u8, 1u8),
+    )
+    let stepped = material.date_picker.step_month(2024i32, 1u8, -1i32)
+    let parsed = material.date_picker.parse_iso_date("2024-02-29")
+    let _ = d.format_iso()
+    let _ = d.format_short()
+    let _ = material.date_picker.month_name(2u8)
+    let _ = material.date_picker.month_short_name(12u8)
+    (leap, dim, dow, cmp, in_r, stepped, parsed)
+}
+
+@budget(max_heap_allocs: 0)
+fn warm_step(mut w: ui.Scene<Msg>, s: Harness, mut sh: ui.Window) {
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.presented.len() > 0u64
+}
+
+test "DatePicker Copy structs obey size budgets" {
+    assert std.mem.size_of<material.date_picker.Date>() <= 16u64
+    assert std.mem.size_of<material.date_picker.DatePickerState>() <= 64u64
+    assert std.mem.size_of<material.date_picker.DatePickerEvent>() <= 32u64
+    assert std.mem.size_of<material.date_picker.DatePickerStyle>() <= 64u64
+}
+
+test "Pure O(1) Gregorian calendar math handles leap years, Sakamoto day_of_week, step_month, and zero-alloc parse_iso_date" {
+    let (leap, dim, dow, cmp, in_r, stepped, parsed) = zero_alloc_calendar_math()
+    assert leap
+    assert dim == 29u8
+    assert dow == 4u8
+    assert cmp is .Less
+    assert in_r
+    assert stepped == (2023i32, 12u8)
+    assert parsed == .Some(material.date_picker.Date.new(2024i32, 2u8, 29u8))
+
+    // Leap year matrix
+    assert material.date_picker.is_leap_year(2000i32)
+    assert material.date_picker.is_leap_year(2024i32)
+    assert material.date_picker.is_leap_year(2400i32)
+    assert !material.date_picker.is_leap_year(1900i32)
+    assert !material.date_picker.is_leap_year(2025i32)
+    assert !material.date_picker.is_leap_year(2100i32)
+
+    assert material.date_picker.days_in_month(2000i32, 2u8) == 29u8
+    assert material.date_picker.days_in_month(1900i32, 2u8) == 28u8
+    assert material.date_picker.days_in_month(2025i32, 2u8) == 28u8
+    assert material.date_picker.days_in_month(2026i32, 4u8) == 30u8
+    assert material.date_picker.days_in_month(2026i32, 12u8) == 31u8
+    assert material.date_picker.days_in_month(2026i32, 13u8) == 0u8
+
+    // Sakamoto day_of_week across centuries
+    assert material.date_picker.Date.new(2000i32, 1u8, 1u8).day_of_week() == 6u8
+    assert material.date_picker.Date.new(1900i32, 3u8, 1u8).day_of_week() == 4u8
+    assert material.date_picker.Date.new(2025i32, 1u8, 1u8).day_of_week() == 3u8
+    assert material.date_picker.Date.new(2026i32, 12u8, 30u8).day_of_week() == 3u8
+
+    // step_month forward, backward, multi-year
+    assert material.date_picker.step_month(2026i32, 12u8, 1i32) == (2027i32, 1u8)
+    assert material.date_picker.step_month(2026i32, 1u8, -1i32) == (2025i32, 12u8)
+    assert material.date_picker.step_month(2026i32, 3u8, -15i32) == (2024i32, 12u8)
+    assert material.date_picker.step_month(2026i32, 3u8, 25i32) == (2028i32, 4u8)
+
+    // parse_iso_date edge cases
+    assert material.date_picker.parse_iso_date(" 2026-12-30 ") == .Some(material.date_picker.Date.new(2026i32, 12u8, 30u8))
+    assert material.date_picker.parse_iso_date("2000-02-29") == .Some(material.date_picker.Date.new(2000i32, 2u8, 29u8))
+    assert material.date_picker.parse_iso_date("1900-02-29") is .None
+    assert material.date_picker.parse_iso_date("2025-02-29") is .None
+    assert material.date_picker.parse_iso_date("2026-13-01") is .None
+    assert material.date_picker.parse_iso_date("2026/12/30") is .None
+    assert material.date_picker.parse_iso_date("2026-1-5") is .None
+    assert material.date_picker.parse_iso_date("") is .None
+
+    assert material.date_picker.Date.new(2026i32, 12u8, 30u8).format_iso() == "2026-12-30"
+    assert material.date_picker.Date.new(2026i32, 12u8, 30u8).format_short() == "Wed, Dec 30"
+    assert material.date_picker.month_name(1u8) == "January"
+    assert material.date_picker.month_name(12u8) == "December"
+    assert material.date_picker.month_short_name(2u8) == "Feb"
+    assert material.date_picker.month_short_name(9u8) == "Sep"
+}
+
+test "DatePickerState handles single-date, range selection, month stepping, year grid, and input parsing" {
+    let today = material.date_picker.Date.new(2026i32, 12u8, 30u8)
+    let st = material.date_picker.DatePickerState.new(today, .None, true)
+    let d10 = material.date_picker.Date.new(2026i32, 12u8, 10u8)
+    let d20 = material.date_picker.Date.new(2026i32, 12u8, 20u8)
+    let d05 = material.date_picker.Date.new(2026i32, 12u8, 5u8)
+    let d25 = material.date_picker.Date.new(2026i32, 12u8, 25u8)
+
+    st.apply(.SelectDate(d10))
+    assert st.selected == .Some(d10) && st.range_end is .None
+
+    // Selecting earlier date moves start
+    st.apply(.SelectDate(d05))
+    assert st.selected == .Some(d05) && st.range_end is .None
+
+    // Selecting later date completes range
+    st.apply(.SelectDate(d20))
+    assert st.selected == .Some(d05) && st.range_end == .Some(d20)
+
+    // Third tap starts a fresh range
+    st.apply(.SelectDate(d25))
+    assert st.selected == .Some(d25) && st.range_end is .None
+
+    // Disabling range_mode clears range_end
+    st.apply(.SelectDate(today))
+    assert st.range_end == .Some(today)
+    st.set_range_mode(false)
+    assert !st.range_mode && st.range_end is .None
+
+    // Month stepping + year grid
+    st.apply(.NextMonth)
+    assert st.displayed_year == 2027i32 && st.displayed_month == 1u8
+    st.apply(.PrevMonth)
+    assert st.displayed_year == 2026i32 && st.displayed_month == 12u8
+    st.apply(.ToggleYearGrid)
+    assert st.selecting_year
+    st.apply(.SelectYear(2024i32))
+    assert !st.selecting_year && st.displayed_year == 2024i32
+
+    // Input text parsing
+    assert st.apply_input_text("2024-02-29")
+    assert st.selected == .Some(material.date_picker.Date.new(2024i32, 2u8, 29u8))
+    assert st.displayed_year == 2024i32 && st.displayed_month == 2u8
+    assert !st.apply_input_text("2025-02-29")
+}
+
+test "Docked DatePicker matches Compose 1.4.0 tokens, two-layer Level3 shadows, SELECTABLE/SELECTED, and 0 lint/contrast findings (Dark & Light)" {
+    let modes: [bool; 2] = [true, false]
+    for dark in modes {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(1024, 600.0, 720.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 600.0, 720.0)
+            theme: if dark { .Dark } else { .Light }
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert findings.len() == 0u64
+
+        let contrast_findings: Vec<ui.LayoutFinding> = []
+        ui.lint_contrast(w, ui.ContrastConfig { theme: if dark { .Dark } else { .Light } }, mut contrast_findings)
+        assert contrast_findings.len() == 0u64
+
+        let sc = if dark {
+            material.color.ColorScheme.baseline_dark()
+        } else {
+            material.color.ColorScheme.baseline_light()
+        }
+        let dp_id = ui.key("root").child("content").child("dp")
+        let face_id = dp_id.child("face")
+        let .Some(dp_r) = rect_of(w.slab.shown, dp_id) else { assert false; return }
+        assert std.f32.abs(dp_r.w - 360.0) < 0.2
+
+        let .Some(face_ix) = w.slab.shown.find(face_id) else { assert false; return }
+        assert w.slab.shown.style[face_ix].bg == .Some(sc.surface_container_high)
+        assert w.slab.shown.style[face_ix].radius == 28.0
+        assert w.slab.shown.style[face_ix].transition is .Inherit
+
+        // Two-layer Level3 shadows encoded into GPU quads
+        let fb = ui.engine.FrameBuffers.empty()
+        fb.ensure_for(w.slab.v.decl, w.slab.shown)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+        let (n_sh, amb_blur, amb_alpha, key_blur, key_alpha) = count_shadow_quads(fb.quads.view_of())
+        let p3 = material.surface.Shadow.pair_for_level(.Level3, dark)
+        assert n_sh == 2u64
+        assert std.f32.abs(amb_blur - p3.ambient.blur) < 0.1
+        assert std.f32.abs(amb_alpha - p3.ambient.alpha) < 0.02
+        assert std.f32.abs(key_blur - p3.key.blur) < 0.1
+        assert std.f32.abs(key_alpha - p3.key.alpha) < 0.02
+
+        // Dec 1, 2026 is Tuesday (col 2), so Dec 15 is week 2, col 2 (slot 16)
+        let day15_id = face_id.child("body_wrap").child("calendar").child("week").index(2u64).index(2u64)
+        let day15_pill = day15_id.child("center").child("pill")
+        let .Some(p15_r) = rect_of(w.slab.shown, day15_pill) else { assert false; return }
+        assert std.f32.abs(p15_r.w - 40.0) < 0.1 && std.f32.abs(p15_r.h - 40.0) < 0.1
+        let .Some(p15_ix) = w.slab.shown.find(day15_pill) else { assert false; return }
+        assert w.slab.shown.style[p15_ix].bg == .Some(sc.primary)
+
+        // Dec 30 (today) is week 4, col 3 (slot 31) -> 1 pt primary outline
+        let day30_pill = face_id.child("body_wrap").child("calendar").child("week").index(4u64).index(3u64).child("center").child("pill")
+        let .Some(p30_ix) = w.slab.shown.find(day30_pill) else { assert false; return }
+        assert w.slab.shown.style[p30_ix].border == .Some(sc.primary)
+        assert std.f32.abs(w.slab.shown.style[p30_ix].border_w - 1.0) < 0.05
+
+        // SELECTABLE | SELECTED on selected day 15, SELECTABLE (unselected) on day 30
+        let day30_id = face_id.child("body_wrap").child("calendar").child("week").index(4u64).index(3u64)
+        let .Some(sem15) = w.a11y.node(day15_id) else { assert false; return }
+        assert (sem15.flags & ui.SELECTABLE) != 0u8 && (sem15.flags & ui.SELECTED) != 0u8
+        let .Some(sem30) = w.a11y.node(day30_id) else { assert false; return }
+        assert (sem30.flags & ui.SELECTABLE) != 0u8 && (sem30.flags & ui.SELECTED) == 0u8
+    }
+}
+
+test "Interactive Calendar day click, month switcher, year grid, range highlight, and Input mode live validation" {
+    let s = Harness { dark: true }
+    let w = ui.Scene.open<Msg>(1024, 600.0, 720.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let dp_id = ui.key("root").child("content").child("dp")
+    let body_id = dp_id.child("face").child("body_wrap")
+
+    // 1. Click Dec 18, 2026 (week 2, col 5)
+    let day18_id = body_id.child("calendar").child("week").index(2u64).index(5u64)
+    let .Some(d18_r) = rect_of(w.slab.shown, day18_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: d18_r.x + d18_r.w * 0.5, y: d18_r.y + d18_r.h * 0.5 }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: d18_r.x + d18_r.w * 0.5, y: d18_r.y + d18_r.h * 0.5 }, draw_harness, apply_msg)
+    assert s.state.selected == .Some(material.date_picker.Date.new(2026i32, 12u8, 18u8))
+
+    // 2. Click Next Month (>= 48x48 target) -> Jan 2027
+    let next_id = body_id.child("month_bar").child("nav").child("next_month")
+    let .Some(nr) = rect_of(w.slab.shown, next_id) else { assert false; return }
+    assert nr.w >= 48.0 - 0.1 && nr.h >= 48.0 - 0.1
+    w.input_with(mut s, .Down { x: nr.x + nr.w * 0.5, y: nr.y + nr.h * 0.5 }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: nr.x + nr.w * 0.5, y: nr.y + nr.h * 0.5 }, draw_harness, apply_msg)
+    assert s.state.displayed_year == 2027i32 && s.state.displayed_month == 1u8
+
+    // 3. Toggle Year Grid and verify 72x36 year pills + select year 2024
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let ytoggle_id = body_id.child("month_bar").child("year_toggle")
+    let .Some(ytr) = rect_of(w.slab.shown, ytoggle_id) else { assert false; return }
+    assert ytr.h >= 48.0 - 0.1
+    w.input_with(mut s, .Down { x: ytr.x + ytr.w * 0.5, y: ytr.y + ytr.h * 0.5 }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: ytr.x + ytr.w * 0.5, y: ytr.y + ytr.h * 0.5 }, draw_harness, apply_msg)
+    assert s.state.selecting_year
+
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let yg_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 600.0, 720.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert yg_findings.len() == 0u64
+
+    // Window starts at 2027 - 4 = 2023; year 2024 is idx 1 -> row 0, col 1
+    let y2024_id = body_id.child("year_grid").child("yrow").index(0u64).index(1u64)
+    let y2024_pill = y2024_id.child("pill")
+    let .Some(yp_r) = rect_of(w.slab.shown, y2024_pill) else { assert false; return }
+    assert std.f32.abs(yp_r.w - 72.0) < 0.1 && std.f32.abs(yp_r.h - 36.0) < 0.1
+    w.input_with(mut s, .Down { x: yp_r.x + yp_r.w * 0.5, y: yp_r.y + yp_r.h * 0.5 }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: yp_r.x + yp_r.w * 0.5, y: yp_r.y + yp_r.h * 0.5 }, draw_harness, apply_msg)
+    assert !s.state.selecting_year && s.state.displayed_year == 2024i32
+
+    // 4. Range selection highlights secondary_container on in-range days
+    s.state.set_range_mode(true)
+    s.state.displayed_year = 2026i32
+    s.state.displayed_month = 12u8
+    s.state.selected = .Some(material.date_picker.Date.new(2026i32, 12u8, 10u8))
+    s.state.range_end = .Some(material.date_picker.Date.new(2026i32, 12u8, 15u8))
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let sc = material.color.ColorScheme.baseline_dark()
+    // Dec 12 is strictly inside [10, 15]: week 1, col 6
+    let day12_pill = body_id.child("calendar").child("week").index(1u64).index(6u64).child("center").child("pill")
+    let .Some(p12_ix) = w.slab.shown.find(day12_pill) else { assert false; return }
+    assert w.slab.shown.style[p12_ix].bg == .Some(sc.secondary_container)
+
+    // 5. Switch to Input mode via header mode_toggle button, type invalid then valid ISO date
+    let toggle_id = body_id.child("header").child("headline_row").child("mode_toggle")
+    let .Some(tr) = rect_of(w.slab.shown, toggle_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: tr.x + tr.w * 0.5, y: tr.y + tr.h * 0.5 }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: tr.x + tr.w * 0.5, y: tr.y + tr.h * 0.5 }, draw_harness, apply_msg)
+    assert s.state.mode is .Input
+
+    s.input_field.set("")
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    // Zero duplicate placeholder text node over View.text_field!
+    let (plain_n, field_n) = count_text_nodes_matching(w.slab.v.decl, "YYYY-MM-DD")
+    assert plain_n == 0u64 && field_n == 1u64
+
+    let inp_id = material.date_picker.date_input_id(dp_id, false)
+    w.input_with(mut s, .Focus { id: inp_id }, draw_harness, apply_msg)
+    w.input_with(mut s, .Commit { text: "2025-02-29" }, draw_harness, apply_msg)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let frame_id = body_id.child("input_pane").child("field_frame")
+    let .Some(fix) = w.slab.shown.find(frame_id) else { assert false; return }
+    assert w.slab.shown.style[fix].border == .Some(sc.error)
+
+    // Now set valid leap date
+    s.input_field.set("2024-02-29")
+    assert s.state.apply_input_text(s.input_field.value)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(fix2) = w.slab.shown.find(frame_id) else { assert false; return }
+    assert w.slab.shown.style[fix2].border == .Some(sc.outline)
+    let inp_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 600.0, 720.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert inp_findings.len() == 0u64
+}
+
+test "Modal DatePicker exposes overlay, Scrim @ 0.32, Role.Dialog, pane title, Escape & scrim dismiss, Cancel/OK targets, and 680x250 scroll clamp" {
+    let s = Harness { modal: true, modal_open: true, dark: true }
+    let w = ui.Scene.open<Msg>(1024, 900.0, 720.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 900.0, 720.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert findings.len() == 0u64
+
+    let mdp_id = ui.key("root").child("mdp")
+    let face_id = mdp_id.child("center").child("surface").child("face")
+    let .Some(mdp_ix) = w.slab.shown.find(mdp_id) else { assert false; return }
+    let .Some(face_ix) = w.slab.shown.find(face_id) else { assert false; return }
+    assert w.slab.shown.style[mdp_ix].overlay && w.slab.shown.style[mdp_ix].blocks_input
+    assert w.slab.shown.style[face_ix].overlay && w.slab.shown.style[face_ix].blocks_input
+    let sc = material.color.ColorScheme.baseline_dark()
+    assert w.slab.shown.style[mdp_ix].bg == .Some(sc.scrim.with_alpha(0.32))
+    assert has_pane_title_mark(w.slab.v.decl, face_id, "Pick launch date")
+
+    // Role.Dialog present
+    let .Some(sem_dlg) = w.a11y.node(face_id) else { assert false; return }
+    assert sem_dlg.role is .Dialog
+
+    // Blocks clicks on background button
+    let bg_id = ui.key("root").child("content").child("bg_btn")
+    if rect_of(w.slab.shown, bg_id) is .Some(bg_r) {
+        w.input_with(mut s, .Down { x: bg_r.x + 10.0, y: bg_r.y + 10.0 }, draw_harness, apply_msg)
+        w.input_with(mut s, .Up { x: bg_r.x + 10.0, y: bg_r.y + 10.0 }, draw_harness, apply_msg)
+        assert s.bg_taps == 0u64
+        // Clicking outside dialog on scrim dismisses modal!
+        assert s.dismisses == 1u64 && !s.modal_open
+    }
+
+    // Closed modal emits 0 nodes
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.find(mdp_id) is .None
+
+    // Reopen -> Escape dismisses
+    s.modal_open = true
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw_harness, apply_msg)
+    assert s.dismisses == 2u64 && !s.modal_open
+
+    // Short viewport 680x250 scroll-clamps cleanly with >= 48 pt Cancel/OK buttons visible!
+    s.modal_open = true
+    let ws = ui.Scene.open<Msg>(1024, 680.0, 250.0)
+    ws.prefer(.Instant)
+    let shs = ui.Window.headless(.Dark)
+    let _ = ws.step_with(s, mut shs, ui.OutlineText {}, draw_harness)
+    let short_findings = ui.lint_layout(ws, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 680.0, 250.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert short_findings.len() == 0u64
+
+    let ok_id = face_id.child("actions").child("confirm")
+    let cancel_id = face_id.child("actions").child("dismiss")
+    let .Some(ok_r) = rect_of(ws.slab.shown, ok_id) else { assert false; return }
+    let .Some(cn_r) = rect_of(ws.slab.shown, cancel_id) else { assert false; return }
+    assert ok_r.h >= 48.0 - 0.1 && cn_r.h >= 48.0 - 0.1
+    assert ok_r.y + ok_r.h <= 250.5
+    ws.input_with(mut s, .Down { x: ok_r.x + ok_r.w * 0.5, y: ok_r.y + ok_r.h * 0.5 }, draw_harness, apply_msg)
+    ws.input_with(mut s, .Up { x: ok_r.x + ok_r.w * 0.5, y: ok_r.y + ok_r.h * 0.5 }, draw_harness, apply_msg)
+    assert s.confirms == 1u64 && !s.modal_open
+}
+
+test "DatePicker Input mode blocks OK and Enter confirmation for invalid dates (2025-02-29) and enables both for valid dates (2024-02-29)" {
+    let s = Harness { modal: true, modal_open: true, dark: true }
+    s.state.mode = .Input
+    s.input_field.set("2025-02-29")
+    assert !material.date_picker.can_confirm_date(s.state, s.input_field.value)
+
+    let w = ui.Scene.open<Msg>(1024, 900.0, 720.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let mdp_id = ui.key("root").child("mdp")
+    let face_id = mdp_id.child("center").child("surface").child("face")
+    let ok_id = face_id.child("actions").child("confirm")
+    let inp_id = material.date_picker.date_input_id(mdp_id, true)
+
+    // Invalid date -> OK button is disabled and clicking it does NOT emit Confirm
+    let .Some(ok_sem) = w.a11y.node(ok_id) else { assert false; return }
+    assert (ok_sem.flags & ui.DISABLED) != 0u8
+    let .Some(ok_r) = rect_of(w.slab.shown, ok_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: ok_r.x + ok_r.w * 0.5, y: ok_r.y + ok_r.h * 0.5 }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: ok_r.x + ok_r.w * 0.5, y: ok_r.y + ok_r.h * 0.5 }, draw_harness, apply_msg)
+    assert s.confirms == 0u64 && s.modal_open
+
+    // Pressing Enter in the input field with invalid date does NOT emit Confirm
+    w.input_with(mut s, .Focus { id: inp_id }, draw_harness, apply_msg)
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_harness, apply_msg)
+    assert s.confirms == 0u64 && s.modal_open
+
+    // Empty input also blocks Confirm
+    s.input_field.set("")
+    assert !material.date_picker.can_confirm_date(s.state, s.input_field.value)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Focus { id: inp_id }, draw_harness, apply_msg)
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_harness, apply_msg)
+    assert s.confirms == 0u64 && s.modal_open
+
+    // Valid leap date 2024-02-29 enables OK and Enter confirmation!
+    s.input_field.set("2024-02-29")
+    assert material.date_picker.can_confirm_date(s.state, s.input_field.value)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ok_sem2) = w.a11y.node(ok_id) else { assert false; return }
+    assert (ok_sem2.flags & ui.DISABLED) == 0u8
+    w.input_with(mut s, .Focus { id: inp_id }, draw_harness, apply_msg)
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw_harness, apply_msg)
+    assert s.confirms == 1u64 && !s.modal_open
+
+    // Reopen with valid date -> clicking OK emits Confirm
+    s.modal_open = true
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(ok_r2) = rect_of(w.slab.shown, ok_id) else { assert false; return }
+    w.input_with(mut s, .Down { x: ok_r2.x + ok_r2.w * 0.5, y: ok_r2.y + ok_r2.h * 0.5 }, draw_harness, apply_msg)
+    w.input_with(mut s, .Up { x: ok_r2.x + ok_r2.w * 0.5, y: ok_r2.y + ok_r2.h * 0.5 }, draw_harness, apply_msg)
+    assert s.confirms == 2u64 && !s.modal_open
+}
+
+test "Modal DatePicker renders exact Compose 360x568 pt when unconstrained and scroll-clamps cleanly at 680x320" {
+    let s = Harness { modal: true, modal_open: true, dark: true }
+    let w = ui.Scene.open<Msg>(1024, 900.0, 720.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let face_id = ui.key("root").child("mdp").child("center").child("surface").child("face")
+    let .Some(face_r) = rect_of(w.slab.shown, face_id) else { assert false; return }
+    assert std.f32.abs(face_r.w - 360.0) < 0.2
+    assert std.f32.abs(face_r.h - 568.0) < 0.2
+    let f_full = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 900.0, 720.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert f_full.len() == 0u64
+
+    // Short 680x320 viewport clamps height cleanly to 320 - 24 = 296 pt with scrollable body
+    let ws = ui.Scene.open<Msg>(1024, 680.0, 320.0)
+    ws.prefer(.Instant)
+    let shs = ui.Window.headless(.Dark)
+    let _ = ws.step_with(s, mut shs, ui.OutlineText {}, draw_harness)
+    let .Some(face_s) = rect_of(ws.slab.shown, face_id) else { assert false; return }
+    assert std.f32.abs(face_s.w - 360.0) < 0.2
+    assert std.f32.abs(face_s.h - 296.0) < 0.2
+    let f_short = ui.lint_layout(ws, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 680.0, 320.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert f_short.len() == 0u64
+}
+
+test "DatePicker clamps cleanly on narrow 320 px viewports and mirrors under RTL (Dark & Light)" {
+    // 1. Docked + RTL inside a 252 pt showcase card at 320x728 Light
+    let sd = Harness { modal: false, dark: false, rtl: true, outer_pad_x: 34.0 }
+    let wd = ui.Scene.open<Msg>(1024, 320.0, 728.0)
+    wd.prefer(.Instant)
+    let shd = ui.Window.headless(.Light)
+    let _ = wd.step_with(sd, mut shd, ui.OutlineText {}, draw_harness)
+    let df = ui.lint_layout(wd, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 320.0, 728.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert df.len() == 0u64
+    let .Some(dp_narrow) = rect_of(wd.slab.shown, ui.key("root").child("content").child("dp")) else { assert false; return }
+    assert dp_narrow.w <= 252.5
+
+    // Verify RTL mirrors weekday columns: col 0 (Sun) is to the right of col 6 (Sat)
+    let cal_id = ui.key("root").child("content").child("dp").child("face").child("body_wrap").child("calendar")
+    let .Some(sun_r) = rect_of(wd.slab.shown, cal_id.child("weekdays").index(0u64)) else { assert false; return }
+    let .Some(sat_r) = rect_of(wd.slab.shown, cal_id.child("weekdays").index(6u64)) else { assert false; return }
+    assert sun_r.x > sat_r.x
+
+    // 2. Modal at 320x728 Dark -> clamps to min(360, 320 - 24) = 296 pt
+    let sm = Harness { modal: true, modal_open: true, dark: true, rtl: false }
+    let wm = ui.Scene.open<Msg>(1024, 320.0, 728.0)
+    wm.prefer(.Instant)
+    let shm = ui.Window.headless(.Dark)
+    let _ = wm.step_with(sm, mut shm, ui.OutlineText {}, draw_harness)
+    let mf = ui.lint_layout(wm, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 320.0, 728.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert mf.len() == 0u64
+    let mface_id = ui.key("root").child("mdp").child("center").child("surface").child("face")
+    let .Some(mface_r) = rect_of(wm.slab.shown, mface_id) else { assert false; return }
+    assert std.f32.abs(mface_r.w - 296.0) < 0.2
+}
+
+test "DatePicker emits unclipped focus rings on day cells and year pills (Dark & Light)" {
+    let modes: [bool; 2] = [true, false]
+    for dark in modes {
+        let s = Harness { dark }
+        let w = ui.Scene.open<Msg>(1024, 600.0, 720.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let day15_id = ui.key("root").child("content").child("dp").child("face").child("body_wrap").child("calendar").child("week").index(2u64).index(2u64)
+        let day15_pill = day15_id.child("center").child("pill")
+        w.input_with(mut s, .Focus { id: day15_id }, draw_harness, apply_msg)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let fb = ui.engine.FrameBuffers.empty()
+        fb.ensure_for(w.slab.v.decl, w.slab.shown)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+        let .Some(pr) = rect_of(w.slab.shown, day15_pill) else { assert false; return }
+        assert_focus_ring_emitted(fb.quads.view_of(), pr, 600.0, 720.0)
+    }
+}
+
+test "DatePicker performs zero warm-frame heap allocations across Calendar, YearGrid, Input, and Modal" {
+    // Docked Calendar
+    let s = Harness { dark: true }
+    let w = ui.Scene.open<Msg>(1024, 600.0, 720.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    warm_step(mut w, s, mut sh)
+
+    // Year Grid
+    s.state.selecting_year = true
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    warm_step(mut w, s, mut sh)
+
+    // Input Mode
+    s.state.selecting_year = false
+    s.state.mode = .Input
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    warm_step(mut w, s, mut sh)
+
+    // Modal Calendar
+    let sm = Harness { modal: true, modal_open: true, dark: true }
+    let wm = ui.Scene.open<Msg>(1024, 900.0, 720.0)
+    wm.prefer(.Instant)
+    let shm = ui.Window.headless(.Dark)
+    let _ = wm.step_with(sm, mut shm, ui.OutlineText {}, draw_harness)
+    wm.invalidate()
+    let _ = wm.step_with(sm, mut shm, ui.OutlineText {}, draw_harness)
+    warm_step(mut wm, sm, mut shm)
+}

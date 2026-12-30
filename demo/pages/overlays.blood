@@ -478,6 +478,7 @@ pub fn draw_root_overlays(
         || s.demo_modal_rail_open
         || s.demo_modal_drawer_open
         || s.search_fullscreen_open
+        || s.date_modal_open
     let show_plain_tip = s.page is .Overlays && s.plain_tip_open && !has_modal
     let show_rich_tip = s.page is .Overlays && s.rich_tip_open && !has_modal
     let show_snackbar = !s.snackbar_host.is_empty() && !has_modal
@@ -690,6 +691,25 @@ pub fn draw_root_overlays(
             ) { mut v, move _bfg =>
                 draw_search_results(s, "full", mut v)
             }
+        }
+
+        // 10. Batch 7 Modal Date Picker dialog overlay (isolated draft state; commits only on OK)
+        if s.date_modal_open {
+            material.date_picker.modal_date_picker(
+                mut v, "modal_date_picker", true,
+                s.date_modal_draft,
+                s.date_modal_input,
+                material.date_picker.DatePickerSpec {
+                    style: material.date_picker.DatePickerStyle {
+                        presentation: .Modal
+                        elevation: .Level3
+                        dismiss_on_escape: true
+                        dismiss_on_scrim: true
+                    }
+                },
+                wrap_modal_date_ev,
+                wrap_modal_date_input,
+            )
         }
 
         // 10. Collision-aware root Tooltips (Plain & Rich, suppressed while any modal overlay is active).

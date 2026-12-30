@@ -1,0 +1,645 @@
+/// Batch 7 Showcase Page: Sliders, Text Fields, Date Pickers, Time Pickers & Carousel.
+namespace material.demo
+
+pub const DEMO_CAROUSEL_COUNT: u64 = 6u64
+
+@budget(max_heap_allocs: 0)
+pub fn demo_carousel_width(vp_w: f32, wc: material.layout.WidthClass) -> f32 {
+    if vp_w > 0.0 && vp_w < 360.0 {
+        252.0
+    } else if wc is .Compact {
+        320.0
+    } else if wc is .Medium {
+        540.0
+    } else {
+        760.0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn demo_carousel_strategy(idx: u64) -> material.carousel.CarouselStrategy {
+    match idx % 4u64 {
+        0u64 => material.carousel.CarouselStrategy.MultiBrowse {}
+        1u64 => material.carousel.CarouselStrategy.Uncontained {}
+        2u64 => material.carousel.CarouselStrategy.Hero { centered: false }
+        _ => material.carousel.CarouselStrategy.Hero { centered: true }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn demo_carousel_strategy_label(idx: u64) -> str {
+    match idx % 4u64 {
+        0u64 => "Multi-browse"
+        1u64 => "Uncontained"
+        2u64 => "Hero"
+        _ => "Centered Hero"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn demo_carousel_title(idx: u64) -> str {
+    match idx % DEMO_CAROUSEL_COUNT {
+        0u64 => "Expressive Motion"
+        1u64 => "Dynamic Color"
+        2u64 => "Morphing Shapes"
+        3u64 => "Tonal Elevation"
+        4u64 => "Editorial Type"
+        _ => "Adaptive Chrome"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn demo_carousel_short_title(idx: u64) -> str {
+    match idx % DEMO_CAROUSEL_COUNT {
+        0u64 => "Motion"
+        1u64 => "Color"
+        2u64 => "Shapes"
+        3u64 => "Surface"
+        4u64 => "Type"
+        _ => "Chrome"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn demo_carousel_sub(idx: u64) -> str {
+    match idx % DEMO_CAROUSEL_COUNT {
+        0u64 => "Spatial & effects"
+        1u64 => "HCT color & roles"
+        2u64 => "35 rounded shapes"
+        3u64 => "Levels 0-5 tonal"
+        4u64 => "30 M3E type roles"
+        _ => "Mobile to desktop"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn demo_carousel_icon(idx: u64) -> material.icon.Icon {
+    match idx % DEMO_CAROUSEL_COUNT {
+        0u64 => .Motion
+        1u64 => .Palette
+        2u64 => .Shapes
+        3u64 => .Layers
+        4u64 => .TextFields
+        _ => .Sparkles
+    }
+}
+
+priv fn wrap_slider_cont(ev: material.slider.SliderEvent) -> Msg {
+    .Direct(.SliderContEv { ev })
+}
+
+priv fn wrap_slider_centered(ev: material.slider.SliderEvent) -> Msg {
+    .Direct(.SliderCenteredEv { ev })
+}
+
+priv fn wrap_slider_discrete(ev: material.slider.SliderEvent) -> Msg {
+    .Direct(.SliderDiscreteEv { ev })
+}
+
+priv fn wrap_slider_range(ev: material.slider.RangeEvent) -> Msg {
+    .Direct(.SliderRangeEv { ev })
+}
+
+priv fn wrap_slider_noop(_ev: material.slider.SliderEvent) -> Msg {
+    .Direct(.InputsNoop)
+}
+
+priv fn wrap_filled_change(move ch: ui.FieldChange) -> Msg {
+    .FilledFieldChange(move ch)
+}
+
+priv fn wrap_filled_action(
+    move pa: material.surface.PressAction<material.text_field.TextFieldAction>,
+) -> Msg {
+    match move pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(act) => .Interact(.Activate(.FilledFieldAct { act }))
+    }
+}
+
+priv fn wrap_outlined_change(move ch: ui.FieldChange) -> Msg {
+    .OutlinedFieldChange(move ch)
+}
+
+priv fn wrap_outlined_action(
+    move pa: material.surface.PressAction<material.text_field.TextFieldAction>,
+) -> Msg {
+    match move pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(act) => .Interact(.Activate(.OutlinedFieldAct { act }))
+    }
+}
+
+priv fn wrap_noop_field_change(move _ch: ui.FieldChange) -> Msg {
+    .Direct(.InputsNoop)
+}
+
+priv fn wrap_noop_field_action(
+    move _pa: material.surface.PressAction<material.text_field.TextFieldAction>,
+) -> Msg {
+    .Direct(.InputsNoop)
+}
+
+pub fn wrap_date_ev(ev: material.date_picker.DatePickerEvent) -> Msg {
+    .Direct(.DatePickerEv { ev })
+}
+
+pub fn wrap_date_input(move ch: ui.FieldChange) -> Msg {
+    .DateInputChange(move ch)
+}
+
+pub fn wrap_modal_date_ev(ev: material.date_picker.DatePickerEvent) -> Msg {
+    .Direct(.ModalDatePickerEv { ev })
+}
+
+pub fn wrap_modal_date_input(move ch: ui.FieldChange) -> Msg {
+    .ModalDateInputChange(move ch)
+}
+
+priv fn wrap_time_ev(ev: material.time_picker.TimePickerEvent) -> Msg {
+    .Direct(.TimePickerEv { ev })
+}
+
+priv fn wrap_time_hour(move ch: ui.FieldChange) -> Msg {
+    .TimeHourChange(move ch)
+}
+
+priv fn wrap_time_min(move ch: ui.FieldChange) -> Msg {
+    .TimeMinChange(move ch)
+}
+
+priv fn wrap_carousel_interact(
+    move pa: material.surface.PressAction<material.carousel.CarouselEvent>,
+) -> Msg {
+    match move pa {
+        .Press(pe) => .Interact(.Press(pe))
+        .Activate(ev) => .Interact(.Activate(.CarouselEv { ev }))
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn round_i64(v: f32) -> i64 {
+    std.f32.round(v).to_i64()
+}
+
+pub fn draw_page_inputs(
+    s: Model,
+    wc: material.layout.WidthClass,
+    mut v: ui.View<Msg>,
+) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let sh = material.Theme.shapes()
+    let ty = material.Theme.typography()
+    let is_compact = wc is .Compact
+    let is_narrow = v.vp().w > 0.0 && v.vp().w < 360.0
+    let card_pad = ui.Insets.all(18.0)
+
+    let card_spec = material.surface.SurfaceSpec {
+        tonal: .Level1
+        shape: sh.extra_large
+        border_w: 1.0
+        border: .Some(c.outline_variant)
+    }
+    let card_title_st = v.style(ty.emphasized(.TitleMedium).apply(ui.Style { color: .Some(c.on_surface) }))
+    let card_sub_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(c.on_surface_variant) }))
+    let lbl_st = v.style(ty.emphasized(.LabelMedium).apply(ui.Style { color: .Some(c.primary) }))
+
+    draw_section_heading(
+        mut v, "inputs_hdr",
+        "Inputs, Pickers & Carousel",
+        if is_narrow {
+            "Sliders, Text Fields, Pickers & Carousel."
+        } else {
+            "Sliders, Text Fields, Date & Time Pickers, and Keyline Carousel."
+        },
+    )
+
+    // -----------------------------------------------------------------------
+    // 1. Sliders (Continuous, Centered, Discrete, Range & Disabled)
+    // -----------------------------------------------------------------------
+    let slider_w: f32 = if is_narrow { 236.0 } else if is_compact { 280.0 } else { 320.0 }
+    let slider_cols: u64 = if wc is .Compact || wc is .Medium { 1u64 } else { 2u64 }
+    let cont_pct = round_i64(s.slider_cont)
+    let cent_val = round_i64(s.slider_centered)
+    let disc_val = round_i64(s.slider_discrete)
+    let rng_s = round_i64(s.slider_range_start)
+    let rng_e = round_i64(s.slider_range_end)
+
+    material.surface.surface(mut v, "slider_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("slc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_narrow { "Sliders (M3E)" } else { "Sliders (Continuous, Centered, Discrete & Range)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "16 pt track, 4->2 pt handle & stops."
+                } else {
+                    "16 pt rounded track, 4->2 pt spring handle, 4 pt stop indicators & LabelLarge value pills."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            v.grid("sl_grid", ui.Box { w: .Fill, gap: 16.0 }, FR_TRACKS[0u64..slider_cols]) { mut v =>
+                v.col("sl_cont_box", ui.Box { w: .Fill, gap: 4.0, align: .Start }) { mut v =>
+                    v.text_box("l", "Continuous: ${cont_pct}%", .Fill, .Hug, lbl_st)
+                    material.slider.slider(
+                        mut v, "slider_cont", "Volume",
+                        s.slider_cont,
+                        material.slider.SliderSpec {
+                            min: 0.0
+                            max: 100.0
+                            steps: 0u32
+                            width: slider_w
+                            show_stop_indicators: true
+                            show_value_indicator: .OnActive
+                        },
+                        s.slider_tracker,
+                        wrap_slider_cont,
+                    )
+                }
+
+                v.col("sl_cent_box", ui.Box { w: .Fill, gap: 4.0, align: .Start }) { mut v =>
+                    v.text_box("l", "Centered: ${cent_val}", .Fill, .Hug, lbl_st)
+                    material.slider.slider(
+                        mut v, "slider_centered", "Balance",
+                        s.slider_centered,
+                        material.slider.SliderSpec {
+                            min: -100.0
+                            max: 100.0
+                            steps: 0u32
+                            width: slider_w
+                            centered: true
+                            show_stop_indicators: true
+                            show_value_indicator: .OnActive
+                        },
+                        s.slider_tracker,
+                        wrap_slider_centered,
+                    )
+                }
+
+                v.col("sl_disc_box", ui.Box { w: .Fill, gap: 4.0, align: .Start }) { mut v =>
+                    v.text_box("l", "Discrete (5 steps): ${disc_val}", .Fill, .Hug, lbl_st)
+                    material.slider.slider(
+                        mut v, "slider_discrete", "Intensity",
+                        s.slider_discrete,
+                        material.slider.SliderSpec {
+                            min: 0.0
+                            max: 100.0
+                            steps: 4u32
+                            width: slider_w
+                            show_stop_indicators: true
+                            show_value_indicator: .Always
+                        },
+                        s.slider_tracker,
+                        wrap_slider_discrete,
+                    )
+                }
+
+                v.col("sl_rng_box", ui.Box { w: .Fill, gap: 4.0, align: .Start }) { mut v =>
+                    v.text_box("l", "Range: ${rng_s} - ${rng_e}", .Fill, .Hug, lbl_st)
+                    material.slider.range_slider(
+                        mut v, "slider_range", "Price band",
+                        s.slider_range_start,
+                        s.slider_range_end,
+                        material.slider.RangeSliderSpec {
+                            min: 0.0
+                            max: 100.0
+                            steps: 0u32
+                            width: slider_w
+                            show_stop_indicators: true
+                            show_value_indicator: .OnActive
+                        },
+                        s.slider_tracker,
+                        wrap_slider_range,
+                    )
+                }
+            }
+
+            v.col("sl_dis_box", ui.Box { w: .Fill, gap: 4.0, align: .Start }) { mut v =>
+                v.text_box("l", "Disabled (0.38 / 0.12 opacity)", .Fill, .Hug, card_sub_st)
+                material.slider.slider(
+                    mut v, "slider_disabled", "Disabled slider",
+                    42.0,
+                    material.slider.SliderSpec {
+                        min: 0.0
+                        max: 100.0
+                        width: slider_w
+                        disabled: true
+                        show_value_indicator: .Never
+                    },
+                    s.slider_tracker,
+                    wrap_slider_noop,
+                )
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Text Fields (Filled & Outlined)
+    // -----------------------------------------------------------------------
+    let tf_cols: u64 = if is_compact { 1u64 } else { 2u64 }
+    let disabled_field = ui.TextField { value: "Read-only token", read_only: true }
+
+    material.surface.surface(mut v, "tf_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("tfc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_narrow { "Text Fields" } else { "Text Fields (Filled & Outlined)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "56 pt inputs, clear button & counter."
+                } else {
+                    "56 pt Filled & Outlined inputs with leading icons, prefix/suffix, clear button, error & counter."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            v.row("tf_ctrl_row", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                material.press_toggle_button(
+                    mut v, "btn_tf_error",
+                    if s.tf_error { "Error: On" } else { "Toggle Error" },
+                    s.tf_error,
+                    material.ToggleButtonStyle { variant: .Outlined, size: .ExtraSmall, icon: .Some(.Info) },
+                    s.press, wrap_interact, .ToggleTextFieldError,
+                )
+                v.text_box("tf_status", if is_narrow { "Sub: ${s.tf_submits}" } else { "Submits: ${s.tf_submits}" }, .Fill, .Hug, lbl_st)
+            }
+
+            v.grid("tf_grid", ui.Box { w: .Fill, gap: 14.0 }, FR_TRACKS[0u64..tf_cols]) { mut v =>
+                material.text_field.press_text_field(
+                    mut v, "tf_filled", "Project name",
+                    s.tf_filled,
+                    material.text_field.TextFieldStyle {
+                        variant: .Filled
+                        focused: s.tf_filled_focused
+                        is_error: s.tf_error
+                        leading_icon: .Some(.Palette)
+                        show_clear: true
+                        max_chars: 32u32
+                    },
+                    s.press, wrap_filled_change, wrap_filled_action,
+                    material.text_field.TextFieldDecor {
+                        placeholder: "Enter title"
+                        supporting_text: if s.tf_error { "Check project name" } else { "Filled + live counter" }
+                    },
+                )
+
+                material.text_field.press_text_field(
+                    mut v, "tf_outlined", "Budget",
+                    s.tf_outlined,
+                    material.text_field.TextFieldStyle {
+                        variant: .Outlined
+                        focused: s.tf_outlined_focused
+                        is_error: s.tf_error
+                        leading_icon: .Some(.Tune)
+                        show_clear: true
+                    },
+                    s.press, wrap_outlined_change, wrap_outlined_action,
+                    material.text_field.TextFieldDecor {
+                        placeholder: "128"
+                        prefix: "$"
+                        suffix: "USD"
+                        supporting_text: if s.tf_error { "Enter a valid budget" } else { "Outlined prefix & suffix" }
+                    },
+                )
+            }
+
+            material.text_field.press_text_field(
+                mut v, "tf_disabled", "Disabled field",
+                disabled_field,
+                material.text_field.TextFieldStyle {
+                    variant: .Filled
+                    disabled: true
+                    leading_icon: .Some(.Info)
+                    max_width: if is_compact { 0.0 } else { 360.0 }
+                },
+                s.press, wrap_noop_field_change, wrap_noop_field_action,
+                material.text_field.TextFieldDecor {
+                    supporting_text: "Disabled (0.04 container / 0.38 ink)"
+                },
+            )
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. Date Pickers (Docked, Modal, Range & ISO Input)
+    // -----------------------------------------------------------------------
+    let date_summary = match s.date_picker.selected {
+        .Some(start) => match s.date_picker.range_end {
+            .Some(end_d) => "${start.format_iso()} to ${end_d.format_iso()}"
+            .None => start.format_iso()
+        }
+        .None => "None"
+    }
+    let dp_ctrl_cols: u64 = if is_compact { 1u64 } else { 2u64 }
+
+    material.surface.surface(mut v, "dp_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("dpc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_narrow { "Date Pickers" } else { "Date Pickers (Docked, Modal, Range & Input)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "Calendar, year grid, ISO input & modal."
+                } else {
+                    "O(1) Gregorian calendar, year grid, range selection, YYYY-MM-DD Input mode & Modal dialog."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            v.grid("dp_ctrls", ui.Box { w: .Fill, gap: 10.0 }, FR_TRACKS[0u64..dp_ctrl_cols]) { mut v =>
+                material.press_toggle_button(
+                    mut v, "btn_date_range",
+                    if s.date_picker.range_mode { "Range Mode: On" } else { "Range Mode" },
+                    s.date_picker.range_mode,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .Small, icon: .Some(.Shapes), fill: true },
+                    s.press, wrap_interact, .ToggleDateRangeMode,
+                )
+                material.press_button(
+                    mut v, "btn_open_modal_date",
+                    if is_narrow { "Modal Date Picker" } else { "Open Modal Date Picker" },
+                    material.ButtonStyle { variant: .Filled, size: .Small, icon: .Some(.Layers), fill: true },
+                    s.press, wrap_interact, .OpenModalDatePicker,
+                )
+            }
+
+            v.text_box("dp_readout", "Selected: ${date_summary} · ${s.date_last}", .Fill, .Hug, lbl_st)
+
+            material.date_picker.date_picker(
+                mut v, "docked_date_picker",
+                s.date_picker,
+                s.date_input_field,
+                material.date_picker.DatePickerSpec {
+                    style: material.date_picker.DatePickerStyle {
+                        presentation: .Docked
+                        elevation: .Level3
+                    }
+                },
+                wrap_date_ev,
+                wrap_date_input,
+            )
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. Time Pickers (Dial & Input, 12h & 24h)
+    // -----------------------------------------------------------------------
+    material.surface.surface(mut v, "tp_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("tpc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_narrow { "Time Pickers" } else { "Time Pickers (Clock Dial & Input)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "Circular dial, AM/PM, 24h & Input."
+                } else {
+                    "256 pt portable clock dial (Canvas 2D & WebGPU identical), 12h/24h rings & Input mode."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            v.row("tp_ctrls", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                material.press_toggle_button(
+                    mut v, "btn_time_24h",
+                    if s.time_picker.is_24_hour { "24-Hour" } else { "12-Hour" },
+                    s.time_picker.is_24_hour,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .Small, icon: .Some(.Refresh) },
+                    s.press, wrap_interact, .ToggleTime24Hour,
+                )
+                v.text_box("tp_readout", "Time: ${s.time_picker.format_display()}", .Fill, .Hug, lbl_st)
+            }
+
+            material.time_picker.time_picker(
+                mut v, "demo_time_picker",
+                s.time_picker,
+                s.time_hour_field,
+                s.time_min_field,
+                material.time_picker.TimePickerSpec {},
+                wrap_time_ev,
+                wrap_time_hour,
+                wrap_time_min,
+            )
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. Carousel (Multi-browse, Uncontained, Hero & Centered Hero)
+    // -----------------------------------------------------------------------
+    let strat_cols: u64 = if is_compact { 2u64 } else { 4u64 }
+    let car_max_w: f32 = demo_carousel_width(v.vp().w, wc)
+
+    material.surface.surface(mut v, "car_sec", ui.Box { w: .Fill, h: .Hug, pad: card_pad }, card_spec) { mut v, move _fg =>
+        v.col("carc", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+            v.text_box("t", if is_narrow { "Carousel (M3E)" } else { "Carousel (Multi-browse, Uncontained & Hero)" }, .Fill, .Hug, card_title_st)
+            v.text_box(
+                "s",
+                if is_narrow {
+                    "Keylines, 28 pt masks & scrubbing."
+                } else {
+                    "Compose 1.4.0 Arrangement & Keylines solver, 28 pt CornerExtraLarge masks, drag scrubbing & Prev/Next."
+                },
+                .Fill, .Hug, card_sub_st,
+            )
+
+            v.grid("car_strats", ui.Box { w: .Fill, gap: 8.0 }, FR_TRACKS[0u64..strat_cols]) { mut v =>
+                material.press_toggle_button(
+                    mut v, "car_s0", if is_narrow { "Browse" } else { "Multi-browse" },
+                    s.carousel_strategy == 0u64,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetCarouselStrategy { index: 0u64 },
+                )
+                material.press_toggle_button(
+                    mut v, "car_s1", "Uncontained",
+                    s.carousel_strategy == 1u64,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetCarouselStrategy { index: 1u64 },
+                )
+                material.press_toggle_button(
+                    mut v, "car_s2", "Hero",
+                    s.carousel_strategy == 2u64,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetCarouselStrategy { index: 2u64 },
+                )
+                material.press_toggle_button(
+                    mut v, "car_s3", if is_narrow { "Centered" } else { "Centered Hero" },
+                    s.carousel_strategy == 3u64,
+                    material.ToggleButtonStyle { variant: .Tonal, size: .ExtraSmall, fill: true },
+                    s.press, wrap_interact, .SetCarouselStrategy { index: 3u64 },
+                )
+            }
+
+            let slide_num = s.carousel_state.active_index.to_u64() + 1u64
+            let car_readout_txt = if is_narrow {
+                "${demo_carousel_strategy_label(s.carousel_strategy)} · ${slide_num}/${DEMO_CAROUSEL_COUNT}"
+            } else {
+                "${demo_carousel_strategy_label(s.carousel_strategy)} · ${slide_num}/${DEMO_CAROUSEL_COUNT} (${demo_carousel_title(s.carousel_state.active_index.to_u64())})"
+            }
+            v.text_box("car_readout", car_readout_txt, .Fill, .Hug, lbl_st)
+
+            material.carousel.press_carousel(
+                mut v, "demo_carousel",
+                DEMO_CAROUSEL_COUNT,
+                s.carousel_state,
+                material.carousel.CarouselStyle {
+                    strategy: demo_carousel_strategy(s.carousel_strategy)
+                    height: if is_narrow { 172.0 } else { 200.0 }
+                    item_spacing: material.carousel.DEFAULT_ITEM_SPACING
+                    corner_radius: material.carousel.ITEM_CORNER_RADIUS
+                    show_nav_buttons: true
+                    max_width: car_max_w
+                },
+                s.press,
+                wrap_carousel_interact,
+            ) { mut v, idx, item_w, _is_hero =>
+                let (bg, fg, pill_bg) = match idx % DEMO_CAROUSEL_COUNT {
+                    0u64 => (c.primary_container, c.on_primary_container, c.primary.with_alpha(0.16))
+                    1u64 => (c.secondary_container, c.on_secondary_container, c.secondary.with_alpha(0.16))
+                    2u64 => (c.tertiary_container, c.on_tertiary_container, c.tertiary.with_alpha(0.16))
+                    3u64 => (c.surface_container_highest, c.on_surface, c.primary.with_alpha(0.14))
+                    4u64 => (c.primary, c.on_primary, c.on_primary.with_alpha(0.18))
+                    _ => (c.secondary, c.on_secondary, c.on_secondary.with_alpha(0.18))
+                }
+                let card_bg_st = v.style(ui.Style { bg: .Some(bg), transition: .Inherit })
+                let badge_bg_st = v.style(ui.Style { bg: .Some(pill_bg), corners: .Capsule, transition: .Inherit })
+                let show_full = item_w >= 184.0
+                let show_short = !show_full && item_w >= 110.0
+                let show_text = show_full || show_short
+                let pad_all: f32 = if !show_text {
+                    6.0
+                } else if is_narrow || !show_full {
+                    12.0
+                } else {
+                    16.0
+                }
+
+                v.col("slide_inner", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    pad: ui.Insets.all(pad_all)
+                    justify: if show_text { .SpaceBetween } else { .Center }
+                    align: if show_text { .Start } else { .Center }
+                    style: card_bg_st
+                }) { mut v =>
+                    v.row("ic_pill", ui.Box {
+                        w: .Fixed { pt: if show_full { 44.0 } else if show_short { 36.0 } else { 32.0 } }
+                        h: .Fixed { pt: if show_full { 44.0 } else if show_short { 36.0 } else { 32.0 } }
+                        align: .Center
+                        justify: .Center
+                        style: badge_bg_st
+                    }) { mut v =>
+                        v.decorative()
+                        material.icon.draw(mut v, "ic", demo_carousel_icon(idx), if show_full { 24.0 } else { 18.0 }, fg)
+                    }
+                    if show_full {
+                        let title_role: material.typography.TypeRole = if is_narrow || item_w < 200.0 { .TitleSmall } else { .TitleMedium }
+                        let t_st = v.style(ty.emphasized(title_role).apply(ui.Style { color: .Some(fg) }))
+                        let s_st = v.style(ty.get(.BodySmall).apply(ui.Style { color: .Some(fg.with_alpha(0.84)) }))
+                        v.col("slide_txt", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                            v.text_box("t", demo_carousel_title(idx), .Fill, .Hug, t_st)
+                            v.text_box("s", demo_carousel_sub(idx), .Fill, .Hug, s_st)
+                        }
+                    } else if show_short {
+                        let t_st = v.style(ty.emphasized(.LabelLarge).apply(ui.Style { color: .Some(fg) }))
+                        v.text_box("t", demo_carousel_short_title(idx), .Fill, .Hug, t_st)
+                    }
+                }
+            }
+        }
+    }
+}

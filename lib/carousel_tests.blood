@@ -1,0 +1,999 @@
+namespace material.carousel_tests
+
+@derive(Copy, Eq)
+enum Msg {
+    Stateless(material.carousel.CarouselEvent)
+    Pressable(material.surface.PressAction<material.carousel.CarouselEvent>)
+}
+
+fn wrap_stateless(move ev: material.carousel.CarouselEvent) -> Msg {
+    .Stateless(ev)
+}
+
+fn wrap_pressable(move act: material.surface.PressAction<material.carousel.CarouselEvent>) -> Msg {
+    .Pressable(move act)
+}
+
+struct Harness {
+    dark: bool = true
+    rtl: bool = false
+    use_press: bool = false
+    strategy: material.carousel.CarouselStrategy = material.carousel.CarouselStrategy.MultiBrowse {}
+    height: f32 = 200.0
+    item_spacing: f32 = 8.0
+    corner_radius: f32 = 28.0
+    show_nav_buttons: bool = true
+    item_count: u64 = 6u64
+    pad: f32 = 16.0
+    max_width: f32 = 0.0
+    vw: f32 = 640.0
+    carousel: material.carousel.CarouselState = material.carousel.CarouselState {}
+    press: material.surface.Press = material.surface.Press {}
+    last_event: Option<material.carousel.CarouselEvent> = .None
+    event_count: u64 = 0u64
+}
+
+fn rect_of(shown: ui.engine.Shown, id: ui.Id) -> Option<ui.Rect> {
+    match shown.find(id) {
+        .Some(ix) => .Some(shown.presented[ix])
+        .None => .None
+    }
+}
+
+priv fn card_title(index: u64) -> str {
+    match index {
+        0u64 => "Alpine"
+        1u64 => "Canyon"
+        2u64 => "Fjord"
+        3u64 => "Dune"
+        4u64 => "Lagoon"
+        5u64 => "Tundra"
+        _ => "Vista"
+    }
+}
+
+priv fn card_tone(c: material.color.ColorScheme, index: u64) -> (ui.Color, ui.Color) {
+    match index % 4u64 {
+        0u64 => (c.primary_container, c.on_primary_container)
+        1u64 => (c.secondary_container, c.on_secondary_container)
+        2u64 => (c.tertiary_container, c.on_tertiary_container)
+        _ => (c.surface_container_highest, c.on_surface)
+    }
+}
+
+priv fn draw_carousel_item(
+    mut v: ui.View<Msg>,
+    index: u64,
+    _w: f32,
+    is_hero: bool,
+    c: material.color.ColorScheme,
+    ty: material.typography.Typography,
+) {
+    let (bg, fg) = card_tone(c, index)
+    let fill_st = v.style(ui.Style {
+        bg: .Some(bg)
+        pad: if is_hero { ui.Insets.all(14.0) } else { ui.Insets.zero() }
+        transition: .Inherit
+    })
+    v.col("card", ui.Box {
+        w: .Fill
+        h: .Fill
+        justify: .End
+        style: fill_st
+    }) { mut v =>
+        v.decorative()
+        if is_hero {
+            let title_st = v.style(ui.Style {
+                font: ty.title_medium.font()
+                color: .Some(fg)
+                transition: .Inherit
+            })
+            v.text_box("title", card_title(index), .Fill, .Hug, title_st)
+            v.decorative()
+        }
+    }
+}
+
+priv fn draw_harness_themed(s: Harness, mut v: ui.View<Msg>) needs { material.Theme } {
+    let c = material.Theme.colors()
+    let ty = material.Theme.typography()
+    let dir: ui.Direction = if s.rtl { .RightToLeft } else { .LeftToRight }
+    let root_st = v.style(ui.Style {
+        bg: .Some(c.surface)
+        direction: dir
+        pad: if s.pad > 0.0 { ui.Insets.xy(s.pad, 16.0) } else { ui.Insets.zero() }
+        transition: .Inherit
+    })
+    let style = material.carousel.CarouselStyle {
+        strategy: s.strategy
+        height: s.height
+        item_spacing: s.item_spacing
+        corner_radius: s.corner_radius
+        show_nav_buttons: s.show_nav_buttons
+        max_width: s.max_width
+    }
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        if s.use_press {
+            material.carousel.press_carousel(
+                mut v,
+                "car",
+                s.item_count,
+                s.carousel,
+                style,
+                s.press,
+                wrap_pressable,
+            ) { mut sv, idx, w, is_hero =>
+                draw_carousel_item(mut sv, idx, w, is_hero, c, ty)
+            }
+        } else {
+            material.carousel.carousel(
+                mut v,
+                "car",
+                s.item_count,
+                s.carousel,
+                style,
+                wrap_stateless,
+            ) { mut sv, idx, w, is_hero =>
+                draw_carousel_item(mut sv, idx, w, is_hero, c, ty)
+            }
+        }
+    }
+}
+
+priv fn draw_harness(s: Harness, mut v: ui.View<Msg>) {
+    if s.dark {
+        provide { material.Theme.BaselineDark } { draw_harness_themed(s, mut v) }
+    } else {
+        provide { material.Theme.BaselineLight } { draw_harness_themed(s, mut v) }
+    }
+}
+
+priv fn on_harness(mut s: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let ev_opt: Option<material.carousel.CarouselEvent> = match move msg {
+        .Stateless(ev) => .Some(ev)
+        .Pressable(act) => s.press.route(move act)
+    }
+    if ev_opt is .Some(ev) {
+        s.last_event = .Some(ev)
+        s.event_count += 1u64
+        s.carousel.apply(ev, s.strategy, s.vw, s.item_spacing, s.item_count, s.rtl)
+    }
+    move cmds
+}
+
+// ---------------------------------------------------------------------------
+// 1. Copy Struct Size Budgets (`std.mem.size_of`)
+// ---------------------------------------------------------------------------
+
+test "all @derive(Copy) carousel structs stay within strict size budgets" {
+    assert std.mem.size_of<material.carousel.Arrangement>() <= 40u64
+    assert std.mem.size_of<material.carousel.CarouselState>() <= 32u64
+    assert std.mem.size_of<material.carousel.CarouselEvent>() <= 16u64
+    assert std.mem.size_of<material.carousel.CarouselStyle>() <= 64u64
+    assert std.mem.size_of<material.carousel.CarouselStrategy>() <= 64u64
+    assert std.mem.size_of<material.carousel.Keyline>() <= 64u64
+    assert std.mem.size_of<material.carousel.CarouselSlot>() <= 64u64
+    assert std.mem.size_of<material.carousel.CarouselAlignment>() <= 64u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. Exact Compose 1.4.0 Arrangement.kt & Keylines.kt Math Parity (0 Allocs)
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn verify_compose_math_zero_alloc() {
+    // Constants match Compose 1.4.0 tokens
+    assert material.carousel.MIN_SMALL_ITEM_SIZE == 40.0
+    assert material.carousel.MAX_SMALL_ITEM_SIZE == 56.0
+    assert material.carousel.ANCHOR_SIZE == 10.0
+    assert material.carousel.DEFAULT_ITEM_SPACING == 8.0
+    assert material.carousel.ITEM_CORNER_RADIUS == 28.0
+    assert material.carousel.MEDIUM_ITEM_FLEX_PCT == 0.1
+    assert material.carousel.resolve_item_focus_radius(28.0) == 24.0
+    assert material.carousel.resolve_item_focus_radius(2.0) == 0.0
+
+    // 1. Arrangement.find_lowest_cost_arrangement: exact zero-cost Hero at 800 pt
+    // 3 * 240 + 1 * 56 + 3 * 8 = 800.0 -> cost == 0.0!
+    let sc1: [u32; 1] = [1u32]
+    let mc0: [u32; 1] = [0u32]
+    let lc_hero: [u32; 2] = [4u32, 3u32]
+    let .Some(hero_arr) = material.carousel.find_lowest_cost_arrangement(
+        800.0, 8.0, 56.0, 40.0, 56.0, sc1, 0.0, mc0, 240.0, lc_hero,
+    ) else { assert false; return }
+    assert hero_arr.large_count == 3u32
+    assert hero_arr.small_count == 1u32
+    assert hero_arr.medium_count == 0u32
+    assert std.f32.abs(hero_arr.large_size - 240.0) < 0.01
+    assert std.f32.abs(hero_arr.small_size - 56.0) < 0.01
+    assert std.f32.abs(hero_arr.cost(240.0)) < 0.01
+    assert hero_arr.is_valid()
+    assert hero_arr.item_count() == 4u32
+
+    // 2. MultiBrowse at 320 pt narrow mobile:
+    // Exact Compose result: 1 Large (172.8) + 1 Medium (91.2) + 1 Small (40.0) + 2*8 = 320.0!
+    let mb320 = material.carousel.multi_browse_keylines(320.0, 186.0, 8.0, 6u64)
+    assert mb320.len == 5u64
+    assert mb320.non_anchor_count() == 3u64
+    assert mb320.focal_count() == 1u64
+    assert std.f32.abs(mb320.items[1u64].size - 172.8) < 0.05
+    assert std.f32.abs(mb320.items[2u64].size - 91.2) < 0.05
+    assert std.f32.abs(mb320.items[3u64].size - 40.0) < 0.05
+    let mb320_sum = mb320.items[1u64].size + mb320.items[2u64].size + mb320.items[3u64].size + 16.0
+    assert std.f32.abs(mb320_sum - 320.0) < 0.05
+    assert mb320.items[0u64].is_anchor && mb320.items[4u64].is_anchor
+    assert mb320.items[1u64].is_focal && mb320.items[1u64].is_pivot
+
+    // 3. MultiBrowse surplus reduction when item_count == 2
+    let mb_two = material.carousel.multi_browse_keylines(320.0, 186.0, 8.0, 2u64)
+    assert mb_two.non_anchor_count() == 2u64
+    assert mb_two.items[1u64].size > mb_two.items[2u64].size
+
+    // 4. MultiBrowse ultra-narrow (< 2 * min_small_w = 80 pt) drops small items cleanly
+    let mb_tiny = material.carousel.multi_browse_keylines(70.0, 186.0, 8.0, 4u64)
+    assert !mb_tiny.is_empty()
+    assert mb_tiny.focal_size > 0.0 && mb_tiny.focal_size <= 70.01
+
+    // 5. Uncontained at 500 pt (item_w = 186, spacing = 8):
+    // large_item_size = min(194, 500) = 194, large_count = 2, remaining = 112, medium = 164.9
+    let unc500 = material.carousel.uncontained_keylines(500.0, 186.0, 8.0)
+    assert unc500.len == 5u64
+    assert unc500.focal_count() == 2u64
+    assert std.f32.abs(unc500.items[1u64].size - 194.0) < 0.05
+    assert std.f32.abs(unc500.items[2u64].size - 194.0) < 0.05
+    assert std.f32.abs(unc500.items[3u64].size - 164.9) < 0.1
+    assert unc500.items[3u64].cutoff > 0.0
+
+    // Uncontained narrow (< item_w) clamps cleanly to available_w
+    let unc150 = material.carousel.uncontained_keylines(150.0, 186.0, 8.0)
+    assert unc150.len == 3u64
+    assert std.f32.abs(unc150.items[1u64].size - 150.0) < 0.05
+
+    // 6. Hero start-aligned at 800 pt (max_item_w = 240, spacing = 8): 3 Large (240) + 1 Small (56)
+    let hero800 = material.carousel.hero_keylines(800.0, 240.0, 8.0, 6u64, false)
+    assert hero800.len == 6u64
+    assert hero800.focal_count() == 3u64
+    assert std.f32.abs(hero800.items[1u64].size - 240.0) < 0.05
+    assert std.f32.abs(hero800.items[4u64].size - 56.0) < 0.05
+
+    // 7. Hero centered at 320 pt (max_item_w = 240, spacing = 8, count = 6):
+    // [Anchor, Small(40), Large(224), Small(40), Anchor], centered at x = 160.0!
+    let ch320 = material.carousel.hero_keylines(320.0, 240.0, 8.0, 6u64, true)
+    assert ch320.len == 5u64
+    assert ch320.focal_start == 2u64 && ch320.focal_end == 2u64
+    assert std.f32.abs(ch320.items[1u64].size - 40.0) < 0.05
+    assert std.f32.abs(ch320.items[2u64].size - 224.0) < 0.05
+    assert std.f32.abs(ch320.items[3u64].size - 40.0) < 0.05
+    assert std.f32.abs(ch320.items[2u64].offset - 160.0) < 0.05
+
+    // Centered Hero with < 3 items falls back to start-aligned per Compose Keylines.kt
+    let ch_two = material.carousel.hero_keylines(320.0, 240.0, 8.0, 2u64, true)
+    assert ch_two.focal_start == 1u64
+
+    // Unbounded Hero (max_item_w == 0.0) fills viewport minus small items
+    let hero_unbounded = material.carousel.hero_keylines(600.0, 0.0, 8.0, 6u64, true)
+    assert hero_unbounded.focal_count() == 1u64
+    assert hero_unbounded.focal_size > 400.0
+
+    // 8. Smooth scroll interpolation across all 4 strategies at 21 sample points
+    let strategies: [material.carousel.CarouselStrategy; 4] = [
+        material.carousel.CarouselStrategy.MultiBrowse {},
+        material.carousel.CarouselStrategy.Uncontained {},
+        material.carousel.CarouselStrategy.Hero { centered: false },
+        material.carousel.CarouselStrategy.Hero { centered: true },
+    ]
+    for si in 0u64..4u64 {
+        let strat = strategies[si]
+        let max_s = material.carousel.carousel_max_scroll(strat, 320.0, 8.0, 6u64)
+        assert max_s > 0.0
+        for step in 0u64..21u64 {
+            let s = max_s * (step.to_f32() / 20.0)
+            let slots = material.carousel.resolve_carousel_slots(strat, 320.0, 8.0, 6u64, s)
+            assert slots.len >= 1u64
+            for k in 0u64..slots.len {
+                let sl = slots.items[k]
+                assert sl.x >= -0.05
+                assert sl.width > 0.0
+                assert sl.x + sl.width <= 320.05
+                if k > 0u64 {
+                    let prev = slots.items[k - 1u64]
+                    let gap = sl.x - (prev.x + prev.width)
+                    // Adjacent visible items maintain exact spacing (no overlap!)
+                    assert gap >= 7.5 && gap <= 8.5
+                }
+            }
+        }
+    }
+
+    // 9. Centered Hero exact scroll milestones at 320 pt (6 items):
+    // scroll = 0 -> item 0 start-aligned Hero [0, 224];
+    // scroll = offset(1) -> item 1 centered Hero [48, 272];
+    // scroll = max_scroll -> item 5 end-aligned Hero [96, 320]!
+    let ch_strat = material.carousel.CarouselStrategy.Hero { max_item_w: 240.0, centered: true }
+    let s0 = material.carousel.resolve_carousel_slots(ch_strat, 320.0, 8.0, 6u64, 0.0)
+    assert s0.items[0u64].index == 0u32 && s0.items[0u64].is_hero
+    assert std.f32.abs(s0.items[0u64].x) < 0.05
+    assert std.f32.abs(s0.items[0u64].width - 224.0) < 0.1
+    assert !s0.items[1u64].is_hero
+
+    let off1 = material.carousel.scroll_offset_for_index(ch_strat, 320.0, 8.0, 6u64, 1u32)
+    let s1 = material.carousel.resolve_carousel_slots(ch_strat, 320.0, 8.0, 6u64, off1)
+    assert s1.len == 3u64
+    assert s1.items[0u64].index == 0u32 && !s1.items[0u64].is_hero
+    assert s1.items[1u64].index == 1u32 && s1.items[1u64].is_hero
+    assert std.f32.abs((s1.items[1u64].x + s1.items[1u64].width * 0.5) - 160.0) < 0.1
+    assert s1.items[2u64].index == 2u32 && !s1.items[2u64].is_hero
+    assert material.carousel.nearest_index_for_scroll(ch_strat, 320.0, 8.0, 6u64, off1) == 1u32
+
+    let max_ch = material.carousel.carousel_max_scroll(ch_strat, 320.0, 8.0, 6u64)
+    let s_end = material.carousel.resolve_carousel_slots(ch_strat, 320.0, 8.0, 6u64, max_ch)
+    let last_slot = s_end.items[s_end.len - 1u64]
+    assert last_slot.index == 5u32 && last_slot.is_hero
+    assert std.f32.abs(last_slot.x + last_slot.width - 320.0) < 0.1
+
+    // 10. CarouselState pure zero-alloc methods
+    let st = material.carousel.CarouselState {}
+    st.step_prev(6u64)
+    assert st.active_index == 0u32
+    st.step_next(6u64)
+    assert st.active_index == 1u32
+    st.select(99u32, 6u64)
+    assert st.active_index == 5u32
+    st.step_next(6u64)
+    assert st.active_index == 5u32
+    st.select(0u32, 6u64)
+    assert st.active_index == 0u32
+
+    // LTR scrub: negative dx advances forward, positive dx rewinds
+    st.scrub_by(-100.0, false, 400.0)
+    assert std.f32.abs(st.scroll_offset - 100.0) < 0.01
+    st.scrub_by(-500.0, false, 400.0)
+    assert std.f32.abs(st.scroll_offset - 400.0) < 0.01
+    st.scrub_by(150.0, false, 400.0)
+    assert std.f32.abs(st.scroll_offset - 250.0) < 0.01
+
+    // RTL scrub: positive dx advances forward, negative dx rewinds
+    st.scrub_by(100.0, true, 400.0)
+    assert std.f32.abs(st.scroll_offset - 350.0) < 0.01
+    st.scrub_by(-400.0, true, 400.0)
+    assert std.f32.abs(st.scroll_offset) < 0.01
+}
+
+test "Compose 1.4.0 Arrangement, Keylines, slot interpolation, and CarouselState are exact and zero-alloc" {
+    let before = std.perf.heap_allocs()
+    verify_compose_math_zero_alloc()
+    assert std.perf.heap_allocs() == before
+}
+
+// ---------------------------------------------------------------------------
+// 3. Strict Layout Lint Across All Strategies, Viewports, Themes & Directions
+// ---------------------------------------------------------------------------
+
+test "MultiBrowse, Uncontained, Hero, and Centered Hero pass strict ui.lint_layout across 320px..1280px in Dark/Light and LTR/RTL" {
+    let strategies: [material.carousel.CarouselStrategy; 4] = [
+        material.carousel.CarouselStrategy.MultiBrowse {},
+        material.carousel.CarouselStrategy.Uncontained {},
+        material.carousel.CarouselStrategy.Hero { centered: false },
+        material.carousel.CarouselStrategy.Hero { centered: true },
+    ]
+    let widths: [f32; 3] = [320.0, 717.0, 1280.0]
+
+    for si in 0u64..4u64 {
+        for wi in 0u64..3u64 {
+            let vw = widths[wi]
+            for dark in [true, false] {
+                for rtl in [false, true] {
+                    for use_press in [false, true] {
+                        let s = Harness {
+                            dark
+                            rtl
+                            use_press
+                            strategy: strategies[si]
+                            vw
+                        }
+                        let w = ui.Scene.open<Msg>(512, vw, 400.0)
+                        w.prefer(.Instant)
+                        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+                        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+                        let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                            viewport: ui.Rect.new(0.0, 0.0, vw, 400.0)
+                            theme: if dark { .Dark } else { .Light }
+                            ..ui.LayoutLintConfig.strict()
+                        })
+                        assert findings.len() == 0u64
+
+                        // Track strictly contained within padded viewport with zero overflow.
+                        let car_id = ui.key("root").child("car")
+                        let .Some(tr) = rect_of(w.slab.shown, material.carousel.carousel_track_id(car_id)) else {
+                            assert false
+                            return
+                        }
+                        assert tr.x >= 15.5 && tr.x + tr.w <= vw - 15.5
+                        assert std.f32.abs(tr.h - 200.0) < 0.5
+
+                        // Item 0 sits left of Item 1 in LTR, and RIGHT of Item 1 in RTL!
+                        let .Some(ir0) = rect_of(w.slab.shown, material.carousel.carousel_item_id(car_id, 0u64)) else {
+                            assert false
+                            return
+                        }
+                        let .Some(ir1) = rect_of(w.slab.shown, material.carousel.carousel_item_id(car_id, 1u64)) else {
+                            assert false
+                            return
+                        }
+                        if !rtl {
+                            assert ir0.x < ir1.x
+                        } else {
+                            assert ir0.x > ir1.x
+                        }
+
+                        // Prev/Next 48x48 touch targets verified & RTL mirrored.
+                        let .Some(prev_r) = rect_of(w.slab.shown, material.carousel.carousel_prev_id(car_id)) else {
+                            assert false
+                            return
+                        }
+                        let .Some(next_r) = rect_of(w.slab.shown, material.carousel.carousel_next_id(car_id)) else {
+                            assert false
+                            return
+                        }
+                        assert prev_r.w >= 47.9 && prev_r.h >= 47.9
+                        assert next_r.w >= 47.9 && next_r.h >= 47.9
+                        if !rtl {
+                            assert prev_r.x < next_r.x
+                        } else {
+                            assert prev_r.x > next_r.x
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Interactive Tests: Click-to-Focus, Drag Scrubbing, Prev/Next & Keyboard
+// ---------------------------------------------------------------------------
+
+test "click-to-focus on small/medium item, Prev/Next buttons, and keyboard arrows work in carousel and press_carousel" {
+    for use_press in [false, true] {
+        let s = Harness {
+            dark: true
+            rtl: false
+            use_press
+            strategy: material.carousel.CarouselStrategy.MultiBrowse {}
+            vw: 360.0
+            pad: 0.0
+        }
+        let w = ui.Scene.open<Msg>(512, 360.0, 320.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let car_id = ui.key("root").child("car")
+        let item0_id = material.carousel.carousel_item_id(car_id, 0u64)
+        let item1_id = material.carousel.carousel_item_id(car_id, 1u64)
+        let item2_id = material.carousel.carousel_item_id(car_id, 2u64)
+        let prev_id = material.carousel.carousel_prev_id(car_id)
+        let next_id = material.carousel.carousel_next_id(car_id)
+
+        // Initially item 0 is Hero (widest), item 1 is Medium, item 2 is Small.
+        let .Some(r0) = rect_of(w.slab.shown, item0_id) else { assert false; return }
+        let .Some(r1) = rect_of(w.slab.shown, item1_id) else { assert false; return }
+        let .Some(r2) = rect_of(w.slab.shown, item2_id) else { assert false; return }
+        assert r0.w > r1.w && r1.w > r2.w
+        assert r2.w >= 39.5
+
+        // Verify Prev is disabled at index 0 -> clicking Prev does not change active_index.
+        let .Some(pr) = rect_of(w.slab.shown, prev_id) else { assert false; return }
+        w.input_with(mut s, .Down { x: pr.x + pr.w * 0.5, y: pr.y + pr.h * 0.5 }, draw_harness, on_harness)
+        w.input_with(mut s, .Up { x: pr.x + pr.w * 0.5, y: pr.y + pr.h * 0.5 }, draw_harness, on_harness)
+        assert s.carousel.active_index == 0u32
+
+        // Click small item 2 -> selects item 2 and scrolls it to Hero width!
+        let cx2 = r2.x + r2.w * 0.5
+        let cy2 = r2.y + r2.h * 0.5
+        w.input_with(mut s, .Down { x: cx2, y: cy2 }, draw_harness, on_harness)
+        if use_press {
+            assert s.press.is_pressed(item2_id)
+        }
+        w.input_with(mut s, .Up { x: cx2, y: cy2 }, draw_harness, on_harness)
+        assert s.carousel.active_index == 2u32
+        assert s.carousel.scroll_offset > 0.0
+        if use_press {
+            assert !s.press.is_pressed(item2_id)
+        }
+
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let .Some(r2_after) = rect_of(w.slab.shown, item2_id) else { assert false; return }
+        assert r2_after.w > r2.w + 80.0
+
+        // Click Next 48x48 button -> advances active_index 2 -> 3.
+        let .Some(nr) = rect_of(w.slab.shown, next_id) else { assert false; return }
+        w.input_with(mut s, .Down { x: nr.x + nr.w * 0.5, y: nr.y + nr.h * 0.5 }, draw_harness, on_harness)
+        w.input_with(mut s, .Up { x: nr.x + nr.w * 0.5, y: nr.y + nr.h * 0.5 }, draw_harness, on_harness)
+        assert s.carousel.active_index == 3u32
+
+        // Click Prev 48x48 button -> steps back 3 -> 2.
+        w.input_with(mut s, .Down { x: pr.x + pr.w * 0.5, y: pr.y + pr.h * 0.5 }, draw_harness, on_harness)
+        w.input_with(mut s, .Up { x: pr.x + pr.w * 0.5, y: pr.y + pr.h * 0.5 }, draw_harness, on_harness)
+        assert s.carousel.active_index == 2u32
+
+        // Focus item 2 and press Right / Left arrows -> advances 2 -> 3 -> 2.
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        w.eph.focus = item2_id
+        w.eph.pointer_focus = false
+        w.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, draw_harness, on_harness)
+        assert s.carousel.active_index == 3u32
+
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        w.eph.focus = material.carousel.carousel_item_id(car_id, 3u64)
+        w.input_with(mut s, .Key { key: .Left, mods: ui.Mods {} }, draw_harness, on_harness)
+        assert s.carousel.active_index == 2u32
+    }
+}
+
+test "horizontal drag scrubbing is RTL-aware and does not double-count cumulative Move deltas" {
+    for rtl in [false, true] {
+        for use_press in [false, true] {
+            let s = Harness {
+                dark: true
+                rtl
+                use_press
+                strategy: material.carousel.CarouselStrategy.Hero { max_item_w: 240.0, centered: true }
+                vw: 360.0
+                pad: 0.0
+            }
+            let w = ui.Scene.open<Msg>(512, 360.0, 320.0)
+            w.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+            let car_id = ui.key("root").child("car")
+            let item0_id = material.carousel.carousel_item_id(car_id, 0u64)
+            let .Some(r0) = rect_of(w.slab.shown, item0_id) else { assert false; return }
+            let start_x = r0.x + r0.w * 0.5
+            let start_y = r0.y + r0.h * 0.5
+
+            // Drag forward by 120 pt in two intermediate Move steps:
+            // LTR pulls left (-120), RTL pulls right (+120).
+            let dir_sign: f32 = if rtl { 1.0 } else { -1.0 }
+            w.input_with(mut s, .Down { x: start_x, y: start_y }, draw_harness, on_harness)
+            w.input_with(mut s, .Move { x: start_x + dir_sign * 40.0, y: start_y }, draw_harness, on_harness)
+            w.input_with(mut s, .Move { x: start_x + dir_sign * 80.0, y: start_y }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: start_x + dir_sign * 120.0, y: start_y }, draw_harness, on_harness)
+
+            // Exact single scrub of 120 pt (never 40 + 80 + 120 = 240!).
+            assert std.f32.abs(s.carousel.scroll_offset - 120.0) < 0.5
+            assert s.event_count == 1u64
+            assert s.last_event is .Some(.Scrub { .. })
+
+            // Step layout and verify zero lint findings mid-scrub!
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 360.0, 320.0)
+                theme: .Dark
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            // RTL arrow keys reverse naturally (Left advances forward in RTL).
+            if rtl {
+                let before_idx = s.carousel.active_index
+                let vis_id = material.carousel.carousel_item_id(car_id, before_idx.to_u64())
+                w.eph.focus = vis_id
+                w.eph.pointer_focus = false
+                w.input_with(mut s, .Key { key: .Left, mods: ui.Mods {} }, draw_harness, on_harness)
+                assert s.carousel.active_index == before_idx + 1u32
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Concentric Inset Focus Rings (Never Clip 28 pt Corners!) & A11y Checks
+// ---------------------------------------------------------------------------
+
+priv fn assert_focus_ring_inside(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.Window,
+    dark: bool,
+    id: ui.Id,
+    bounds: ui.Rect,
+    expect_concentric_27_5: bool,
+) {
+    w.eph.focus = id
+    w.eph.pointer_focus = false
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert w.slab.shown.focus_anchor != ui.NO_NODE
+
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if dark { .Dark } else { .Light }, mut fb)
+
+    let found = false
+    for q in fb.quads.view_of() {
+        let b = std.simd.f16x4.to_array(q.border)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let ink = std.simd.f16x4.to_array(q.second_ink)
+        if std.f32.abs(b[0u64].to_f32() - 1.5) < 0.05 && f[3u64].to_f32() < 0.01 && ink[3u64].to_f32() > 0.5 {
+            let r = std.simd.f32x4.to_array(q.rect)
+            let rad = std.simd.f16x4.to_array(q.radii)
+            // Focus ring lies strictly inside bounds (0.5 pt safety margin inside 28 pt mask).
+            assert r[0u64] >= bounds.x - 0.05
+            assert r[1u64] >= bounds.y - 0.05
+            assert r[0u64] + r[2u64] <= bounds.x + bounds.w + 0.05
+            assert r[1u64] + r[3u64] <= bounds.y + bounds.h + 0.05
+            if expect_concentric_27_5 {
+                // Anchor radius 24.0 + 3.5 pt focus outset = 27.5 pt concentric with 28.0 pt mask!
+                assert std.f32.abs(rad[0u64].to_f32() - 27.5) < 0.15
+                assert std.f32.abs(rad[1u64].to_f32() - 27.5) < 0.15
+                assert std.f32.abs(rad[2u64].to_f32() - 27.5) < 0.15
+                assert std.f32.abs(rad[3u64].to_f32() - 27.5) < 0.15
+            }
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+test "carousel item focus rings are concentric (27.5 pt inside 28 pt corners) and Prev/Next focus rings stay unclipped in Dark, Light, LTR, and RTL" {
+    for dark in [true, false] {
+        for rtl in [false, true] {
+            let s = Harness {
+                dark
+                rtl
+                use_press: true
+                strategy: material.carousel.CarouselStrategy.MultiBrowse {}
+                vw: 360.0
+                pad: 0.0
+            }
+            let w = ui.Scene.open<Msg>(512, 360.0, 320.0)
+            w.prefer(.Instant)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+            let car_id = ui.key("root").child("car")
+            let hero_id = material.carousel.carousel_item_id(car_id, 0u64)
+            let small_id = material.carousel.carousel_item_id(car_id, 2u64)
+            let next_id = material.carousel.carousel_next_id(car_id)
+
+            let .Some(hero_r) = rect_of(w.slab.shown, hero_id) else { assert false; return }
+            let .Some(small_r) = rect_of(w.slab.shown, small_id) else { assert false; return }
+            let .Some(next_r) = rect_of(w.slab.shown, next_id) else { assert false; return }
+
+            // Hero item: exact concentric 27.5 pt focus ring strictly inside 28 pt mask!
+            assert_focus_ring_inside(mut w, s, mut sh, dark, hero_id, hero_r, true)
+            // Small 40 pt item: focus ring stays strictly inside small item's bounds!
+            assert_focus_ring_inside(mut w, s, mut sh, dark, small_id, small_r, false)
+            // Next 48x48 button: focus ring wraps 40x40 pill strictly inside 48x48 hit target!
+            assert_focus_ring_inside(mut w, s, mut sh, dark, next_id, next_r, false)
+        }
+    }
+}
+
+test "track container is not a phantom Tab stop and first Tab lands directly on item 0" {
+    for use_press in [false, true] {
+        let s = Harness {
+            dark: true
+            rtl: false
+            use_press
+            strategy: material.carousel.CarouselStrategy.MultiBrowse {}
+            vw: 360.0
+            pad: 0.0
+        }
+        let w = ui.Scene.open<Msg>(512, 360.0, 320.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let car_id = ui.key("root").child("car")
+        let track_id = material.carousel.carousel_track_id(car_id)
+        let item0_id = material.carousel.carousel_item_id(car_id, 0u64)
+
+        // Track must NOT be registered as an interactive hit target / Role.Button wrapper!
+        for hit in w.slab.out.hits.view_of() {
+            assert hit.id != track_id
+        }
+
+        // First Tab from unfocused must land directly on item 0 (never on track).
+        assert w.eph.focus == ui.NO_KEY
+        w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods {} }, draw_harness, on_harness)
+        assert w.eph.focus == item0_id
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Warm-Frame Zero Heap Allocation Verification
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn assert_carousel_warm_zero_alloc(
+    mut w: ui.Scene<Msg>,
+    s: Harness,
+    mut sh: ui.Window,
+) {
+    let before = std.perf.heap_allocs()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    assert std.perf.heap_allocs() == before
+    assert w.slab.shown.id.len() > 0u64
+}
+
+test "warm-frame draw of carousel and press_carousel allocates zero heap memory" {
+    for use_press in [false, true] {
+        let s = Harness {
+            dark: true
+            use_press
+            strategy: material.carousel.CarouselStrategy.MultiBrowse {}
+            vw: 640.0
+        }
+        let w = ui.Scene.open<Msg>(512, 640.0, 360.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        // Warm up caches across two initial frames.
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        assert_carousel_warm_zero_alloc(mut w, s, mut sh)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Edge Cases, MotionPref.Full Spring Progression & Narrow Sub-Container
+// ---------------------------------------------------------------------------
+
+test "show_nav_buttons: false, 0/1/2 item counts, narrow sub-container, and MotionPref.Full spring progression pass strict lint" {
+    // 1. Edge item counts (0, 1, 2) and show_nav_buttons: false
+    for count in [0u64, 1u64, 2u64] {
+        for show_nav in [true, false] {
+            let s = Harness {
+                dark: true
+                item_count: count
+                show_nav_buttons: show_nav
+                vw: 320.0
+            }
+            let w = ui.Scene.open<Msg>(512, 320.0, 360.0)
+            w.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+            let findings = ui.lint_layout(w, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, 320.0, 360.0)
+                theme: .Dark
+                ..ui.LayoutLintConfig.strict()
+            })
+            assert findings.len() == 0u64
+
+            let car_id = ui.key("root").child("car")
+            if count == 0u64 {
+                assert rect_of(w.slab.shown, material.carousel.carousel_track_id(car_id)) is .None
+            } else if !show_nav {
+                assert rect_of(w.slab.shown, material.carousel.carousel_prev_id(car_id)) is .None
+                assert rect_of(w.slab.shown, material.carousel.carousel_next_id(car_id)) is .None
+            } else {
+                assert rect_of(w.slab.shown, material.carousel.carousel_prev_id(car_id)) is .Some(_)
+                assert rect_of(w.slab.shown, material.carousel.carousel_next_id(car_id)) is .Some(_)
+            }
+        }
+    }
+
+    // 2. MotionPref.Full smooth DefaultSpatial spring progression when focusing item 2
+    let s = Harness {
+        dark: true
+        use_press: true
+        strategy: material.carousel.CarouselStrategy.MultiBrowse {}
+        vw: 360.0
+        pad: 0.0
+    }
+    let w = ui.Scene.open<Msg>(512, 360.0, 320.0)
+    w.prefer(.Full)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+    let car_id = ui.key("root").child("car")
+    let item2_id = material.carousel.carousel_item_id(car_id, 2u64)
+    let .Some(r2_start) = rect_of(w.slab.shown, item2_id) else { assert false; return }
+
+    // Select item 2 and advance 64 ms -> item 2 is visibly expanding mid-flight!
+    s.carousel.apply(.Select(2u32), s.strategy, s.vw, s.item_spacing, s.item_count, false)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    w.input_with(mut s, .Tick { now_ns: 64_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(r2_mid) = rect_of(w.slab.shown, item2_id) else { assert false; return }
+    assert r2_mid.w > r2_start.w + 10.0
+
+    let mid_findings = ui.lint_layout(w, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 360.0, 320.0)
+        theme: .Dark
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert mid_findings.len() == 0u64
+
+    // Settle after 900 ms -> item 2 has reached full Hero width!
+    w.input_with(mut s, .Tick { now_ns: 900_000_000u64 }, draw_harness, on_harness)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+    let .Some(r2_end) = rect_of(w.slab.shown, item2_id) else { assert false; return }
+    assert r2_end.w > r2_mid.w
+
+    // 3. Narrow 252 pt showcase card inside 320 px mobile viewport (auto-fit max_width: 0.0!)
+    for si in 0u64..4u64 {
+        let strat = match si {
+            0u64 => material.carousel.CarouselStrategy.MultiBrowse {}
+            1u64 => material.carousel.CarouselStrategy.Uncontained {}
+            2u64 => material.carousel.CarouselStrategy.Hero { centered: false }
+            _ => material.carousel.CarouselStrategy.Hero { centered: true }
+        }
+        let s_card = Harness {
+            dark: false
+            strategy: strat
+            vw: 320.0
+            pad: 34.0
+        }
+        let w_card = ui.Scene.open<Msg>(512, 320.0, 400.0)
+        w_card.prefer(.Instant)
+        let sh_card = ui.Window.headless(.Light)
+        let _ = w_card.step_with(s_card, mut sh_card, ui.OutlineText {}, draw_harness)
+        let card_findings = ui.lint_layout(w_card, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 320.0, 400.0)
+            theme: .Light
+            ..ui.LayoutLintConfig.strict()
+        })
+        assert card_findings.len() == 0u64
+    }
+
+    // 4. Narrow 320 pt sub-container inside wide 1280 px desktop viewport via CarouselStyle.max_width
+    let s_narrow = Harness {
+        dark: false
+        strategy: material.carousel.CarouselStrategy.MultiBrowse {}
+        vw: 1280.0
+        pad: 480.0
+        max_width: 320.0
+    }
+    let w_narrow = ui.Scene.open<Msg>(512, 1280.0, 400.0)
+    w_narrow.prefer(.Instant)
+    let sh_l = ui.Window.headless(.Light)
+    let _ = w_narrow.step_with(s_narrow, mut sh_l, ui.OutlineText {}, draw_harness)
+    let narrow_findings = ui.lint_layout(w_narrow, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 1280.0, 400.0)
+        theme: .Light
+        ..ui.LayoutLintConfig.strict()
+    })
+    assert narrow_findings.len() == 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 8. Astra Regression Tests: MultiBrowse 760pt Prev/Next & Scrub Width Sync
+// ---------------------------------------------------------------------------
+
+test "6-item MultiBrowse at 760 pt steps cleanly 0->1->2->3->4->5 and 5->4->3->2->1->0 via Next/Prev without skips or traps" {
+    let strat = material.carousel.CarouselStrategy.MultiBrowse {}
+
+    // Pure reducer check: exact monotonic stepping across shared max_scroll tail indices
+    let st = material.carousel.CarouselState {}
+    for want in 1u32..6u32 {
+        st.apply(.Next, strat, 760.0, 8.0, 6u64, false)
+        assert st.active_index == want
+    }
+    // Clamped at last item
+    st.apply(.Next, strat, 760.0, 8.0, 6u64, false)
+    assert st.active_index == 5u32
+
+    // Step all the way back 5->4->3->2->1->0 without trapping on index 4!
+    let back: u32 = 5u32
+    while back > 0u32 {
+        back -= 1u32
+        st.apply(.Prev, strat, 760.0, 8.0, 6u64, false)
+        assert st.active_index == back
+    }
+
+    // End-to-end UI check: clicking rendered Next/Prev 48x48 buttons traverses all 6 items
+    // and keeps the active dot indicator synchronized at indices 3, 4, and 5!
+    for use_press in [false, true] {
+        let s = Harness {
+            dark: true
+            use_press
+            strategy: strat
+            vw: 760.0
+            pad: 0.0
+            item_count: 6u64
+        }
+        let w = ui.Scene.open<Msg>(512, 760.0, 320.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let car_id = ui.key("root").child("car")
+        let prev_id = material.carousel.carousel_prev_id(car_id)
+        let next_id = material.carousel.carousel_next_id(car_id)
+
+        for want in 1u32..6u32 {
+            let .Some(nr) = rect_of(w.slab.shown, next_id) else { assert false; return }
+            let cx = nr.x + nr.w * 0.5
+            let cy = nr.y + nr.h * 0.5
+            w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: cx, y: cy }, draw_harness, on_harness)
+            assert s.carousel.active_index == want
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            // Verify active dot pill matches `want` (width 20.0 pt vs 6.0 pt inactive dots).
+            let dot_id = car_id.child("nav").child("dots").child("$want")
+            let .Some(dr) = rect_of(w.slab.shown, dot_id) else { assert false; return }
+            assert dr.w > 15.0
+        }
+
+        let b: u32 = 5u32
+        while b > 0u32 {
+            b -= 1u32
+            let .Some(pr) = rect_of(w.slab.shown, prev_id) else { assert false; return }
+            let cx = pr.x + pr.w * 0.5
+            let cy = pr.y + pr.h * 0.5
+            w.input_with(mut s, .Down { x: cx, y: cy }, draw_harness, on_harness)
+            w.input_with(mut s, .Up { x: cx, y: cy }, draw_harness, on_harness)
+            assert s.carousel.active_index == b
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+            let dot_id = car_id.child("nav").child("dots").child("$b")
+            let .Some(dr) = rect_of(w.slab.shown, dot_id) else { assert false; return }
+            assert dr.w > 15.0
+        }
+    }
+}
+
+test "95 pt leftward Hero drag at 252 pt emits avail_w and keeps active_index synchronized with active dot even when reducer receives stale fallback width" {
+    let strat = material.carousel.CarouselStrategy.Hero { max_item_w: 240.0, centered: true }
+    for use_press in [false, true] {
+        // Deliberately pass stale `vw: 520.0` to `on_harness` while carousel renders with `max_width: 252.0`
+        // inside a 320 px mobile viewport — `CarouselEvent.Scrub { dx, avail_w: 252.0 }` must override!
+        let s = Harness {
+            dark: true
+            use_press
+            strategy: strat
+            vw: 520.0
+            pad: 34.0
+            max_width: 252.0
+            item_count: 6u64
+        }
+        let w = ui.Scene.open<Msg>(512, 320.0, 360.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+
+        let car_id = ui.key("root").child("car")
+        let item0_id = material.carousel.carousel_item_id(car_id, 0u64)
+        let .Some(r0) = rect_of(w.slab.shown, item0_id) else { assert false; return }
+        let start_x = r0.x + r0.w * 0.5
+        let start_y = r0.y + r0.h * 0.5
+
+        // Drag 95 pt left on item 0.
+        w.input_with(mut s, .Down { x: start_x, y: start_y }, draw_harness, on_harness)
+        w.input_with(mut s, .Move { x: start_x - 45.0, y: start_y }, draw_harness, on_harness)
+        w.input_with(mut s, .Up { x: start_x - 95.0, y: start_y }, draw_harness, on_harness)
+
+        // Verify emitted Scrub carried exact rendered avail_w == 252.0!
+        let .Some(.Scrub { dx, avail_w }) = s.last_event else { assert false; return }
+        assert std.f32.abs(dx + 95.0) < 0.5
+        assert std.f32.abs(avail_w - 252.0) < 0.5
+
+        let want_idx = material.carousel.nearest_index_for_scroll(strat, 252.0, 8.0, 6u64, 95.0)
+        assert s.carousel.active_index == want_idx
+        assert std.f32.abs(s.carousel.scroll_offset - 95.0) < 0.5
+
+        // Step layout and confirm active dot pill & slot geometry match `s.carousel.active_index`!
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_harness)
+        let active_dot_id = car_id.child("nav").child("dots").child("${s.carousel.active_index}")
+        let .Some(active_dot_r) = rect_of(w.slab.shown, active_dot_id) else { assert false; return }
+        assert active_dot_r.w > 15.0
+
+        // Slot geometry matches `resolve_carousel_slots(strat, 252.0, 8.0, 6, 95.0)`
+        let expected_slots = material.carousel.resolve_carousel_slots(strat, 252.0, 8.0, 6u64, 95.0)
+        assert expected_slots.len >= 2u64
+        for si in 0u64..expected_slots.len {
+            let sl = expected_slots.items[si]
+            let sl_id = material.carousel.carousel_item_id(car_id, sl.index.to_u64())
+            let .Some(sl_r) = rect_of(w.slab.shown, sl_id) else { assert false; return }
+            assert std.f32.abs(sl_r.w - sl.width) < 1.5
+        }
+    }
+}
