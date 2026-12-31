@@ -1061,14 +1061,12 @@ priv fn attach_menu_press_and_reveal<Msg>(
     reveal_top: f32,
     reveal_bottom: f32,
     view_h: f32,
-    max_scroll: f32,
 ) {
     let mask = ui.InputMask.of(.Down)
         .with(.Up)
         .with(.Cancel)
         .with(.Focus)
         .with(.Blur)
-        .with(.Wheel)
     v.on_input_masked(mask) { move e =>
         match e.kind {
             .Down { button: .Left, .. } => .Send(on_action(.Press(.Down {
@@ -1090,13 +1088,6 @@ priv fn attach_menu_press_and_reveal<Msg>(
             .Cancel => .Send(on_action(.Press(.Release { id, time_ns: e.time_ns })))
             .Focus => .Send(on_action(.Activate(.Reveal { top: reveal_top, bottom: reveal_bottom, view_h })))
             .Blur => .Send(on_action(.Press(.Blur { id })))
-            .Wheel { dx: _, dy, precise: _ } => {
-                if dy != 0.0 {
-                    .Send(on_action(.Activate(.Scroll { dy, max_scroll })))
-                } else {
-                    .Pass
-                }
-            }
             _ => .Pass
         }
     }
@@ -1120,7 +1111,6 @@ priv fn draw_item_stateless<Msg>(
     reveal_top: f32,
     reveal_bottom: f32,
     view_h: f32,
-    max_scroll: f32,
     on_event: fn(MenuEvent) -> Msg,
 ) needs { material.Theme } {
     match item {
@@ -1201,17 +1191,9 @@ priv fn draw_item_stateless<Msg>(
             v.describe_label(label)
             v.describe(flags, trailing_text)
             if needs_scroll {
-                let mask = ui.InputMask.of(.Focus).with(.Wheel)
-                v.on_input_masked(mask) { move e =>
+                v.on_input_masked(ui.InputMask.of(.Focus)) { move e =>
                     match e.kind {
                         .Focus => .Send(on_event(.Reveal { top: reveal_top, bottom: reveal_bottom, view_h }))
-                        .Wheel { dx: _, dy, precise: _ } => {
-                            if dy != 0.0 {
-                                .Send(on_event(.Scroll { dy, max_scroll }))
-                            } else {
-                                .Pass
-                            }
-                        }
                         _ => .Pass
                     }
                 }
@@ -1238,7 +1220,6 @@ priv fn draw_item_pressable<Msg>(
     reveal_top: f32,
     reveal_bottom: f32,
     view_h: f32,
-    max_scroll: f32,
     press: material.surface.Press,
     on_action: fn(move material.surface.PressAction<MenuEvent>) -> Msg,
 ) needs { material.Theme } {
@@ -1336,7 +1317,7 @@ priv fn draw_item_pressable<Msg>(
             v.describe(flags, trailing_text)
             if needs_scroll {
                 attach_menu_press_and_reveal(
-                    mut v, id, on_action, ev, reveal_top, reveal_bottom, view_h, max_scroll,
+                    mut v, id, on_action, ev, reveal_top, reveal_bottom, view_h,
                 )
             } else {
                 material.surface.attach_press(mut v, id, on_action, ev)
@@ -1467,7 +1448,7 @@ priv fn emit_panel_stateless<Msg>(
             let rev_bot = std.num.min<f32>(cur_y + entry_h + rm.container_pad_y, natural_h)
             draw_item_stateless(
                 mut v, i, n, items[i], is_hl, spec, rm, shapes, panel_w, scheme, ty, rtl,
-                true, extra_gap, rev_top, rev_bot, max_h, max_scroll, on_event,
+                true, extra_gap, rev_top, rev_bot, max_h, on_event,
             )
             cur_y += entry_h + extra_gap
         }
@@ -1488,7 +1469,7 @@ priv fn emit_panel_stateless<Msg>(
         let is_hl = state.highlighted is .Some(h) && h.to_u64() == i
         draw_item_stateless(
             mut v, i, n, items[i], is_hl, spec, rm, shapes, panel_w, scheme, ty, rtl,
-            false, 0.0, 0.0, 0.0, 0.0, 0.0, on_event,
+            false, 0.0, 0.0, 0.0, 0.0, on_event,
         )
     }
 }
@@ -1616,7 +1597,7 @@ priv fn emit_panel_pressable<Msg>(
             let rev_bot = std.num.min<f32>(cur_y + entry_h + rm.container_pad_y, natural_h)
             draw_item_pressable(
                 mut v, i, n, items[i], is_hl, spec, rm, shapes, panel_w, scheme, ty, rtl,
-                true, extra_gap, rev_top, rev_bot, max_h, max_scroll, press, on_action,
+                true, extra_gap, rev_top, rev_bot, max_h, press, on_action,
             )
             cur_y += entry_h + extra_gap
         }
@@ -1637,7 +1618,7 @@ priv fn emit_panel_pressable<Msg>(
         let is_hl = state.highlighted is .Some(h) && h.to_u64() == i
         draw_item_pressable(
             mut v, i, n, items[i], is_hl, spec, rm, shapes, panel_w, scheme, ty, rtl,
-            false, 0.0, 0.0, 0.0, 0.0, 0.0, press, on_action,
+            false, 0.0, 0.0, 0.0, 0.0, press, on_action,
         )
     }
 }

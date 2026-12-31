@@ -96,4 +96,4 @@ Idiomatic Material 3 Expressive (M3E) implementation in Blood on top of `pkg/ui`
 - [x] **GitHub Actions CI & GitHub Pages Deployment**
 - [x] **Interactive M3E Component Gallery (Theme/Seed Picker, Motion Toggle, Contrast Toggle)**
 - [x] **Headless Unit, Focus, Accessibility & Zero-Alloc Test Suite**
-- [x] **Multi-target Verification** — Wasm (`ui.web`) and Linux x86_64 verified locally and in CI; macOS arm64 and Windows x86_64 CI jobs configured in `.github/workflows/ci.yml` (verified on push); Android Vulkan and iOS Metal designed for portability via `caps: []` and `pkg/ui`'s portable primitive subset (mobile SDK builds not executed on hosted runners)
+- [x] **Multi-target Verification** — Wasm (`ui.web`), Linux x86_64, macOS arm64, and Windows x86_64 verified on GitHub Actions CI (`.github/workflows/ci.yml`); Android Vulkan and iOS Metal designed for portability via `caps: []` and `pkg/ui`'s portable primitive subset (mobile SDK builds not executed on hosted runners)

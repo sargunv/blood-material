@@ -18,7 +18,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      BLOOD_VERSION: "0.0.26"
+      BLOOD_VERSION: "0.0.28"
     steps:
       - uses: actions/checkout@v4
 

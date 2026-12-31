@@ -1044,6 +1044,32 @@ test "A11yNode accessible name uses label rather than placeholder, falling back 
     assert found_lo && role_lo == tf_role && name_lo == "Tag"
 }
 
+test "char_count, is_over_limit, and clamp_to_limit count UAX #29 grapheme clusters safely" {
+    // Plain ASCII
+    assert material.text_field.char_count("") == 0u64
+    assert material.text_field.char_count("hello") == 5u64
+    assert !material.text_field.is_over_limit("hello", 5u32)
+    assert material.text_field.is_over_limit("hello", 4u32)
+    assert material.text_field.clamp_to_limit("hello", 3u32) == "hel"
+    assert material.text_field.clamp_to_limit("hello", 0u32) == "hello"
+
+    // Combining acute accent ("e\u{0301}") is 1 grapheme cluster (2 scalars, 3 UTF-8 bytes)
+    let decomposed = "cafe\u{0301}"
+    assert material.text_field.char_count(decomposed) == 4u64
+    assert !material.text_field.is_over_limit(decomposed, 4u32)
+    assert material.text_field.is_over_limit(decomposed, 3u32)
+    assert material.text_field.clamp_to_limit(decomposed, 4u32) == decomposed
+    assert material.text_field.clamp_to_limit(decomposed, 3u32) == "caf"
+
+    // ZWJ emoji family ("👨‍👩‍👧‍👦") is 1 grapheme cluster (7 scalars, 25 UTF-8 bytes)
+    let fam = "A👨‍👩‍👧‍👦B"
+    assert material.text_field.char_count(fam) == 3u64
+    assert !material.text_field.is_over_limit(fam, 3u32)
+    assert material.text_field.is_over_limit(fam, 2u32)
+    assert material.text_field.clamp_to_limit(fam, 2u32) == "A👨‍👩‍👧‍👦"
+    assert material.text_field.clamp_to_limit(fam, 1u32) == "A"
+}
+
 test "warm-frame draw of Filled, Outlined, Rich, Disabled, and press_text_field allocates zero heap memory" {
     for mode in [Mode.FilledBasic, Mode.OutlinedBasic, Mode.FilledRich, Mode.OutlinedRich, Mode.PressOutlined, Mode.DisabledBoth] {
         let s = Harness { mode, dark: true, focused: true }

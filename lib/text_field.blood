@@ -201,20 +201,33 @@ priv fn clean_nonneg(v: f32) -> f32 {
     if !std.f32.is_finite(v) || !(v > 0.0) { 0.0 } else { v }
 }
 
-/// Counts Unicode scalar values in `s` with zero heap allocations.
+/// Counts UAX #29 extended grapheme clusters in `s` via `ui.doc.LengthLimit` with zero heap allocations.
 @budget(max_heap_allocs: 0)
 pub fn char_count(s: str) -> u64 {
-    let n: u64 = 0u64
-    for _c in s.chars() {
-        n += 1u64
-    }
-    n
+    let lim = ui.doc.LengthLimit { unit: .Graphemes, max: std.u64.MAX }
+    lim.measure(s)
 }
 
-/// Returns `true` when `max_chars > 0` and `char_count(s) > max_chars`.
+/// Returns `true` when `max_chars > 0` and `s` exceeds `max_chars` extended grapheme clusters.
 @budget(max_heap_allocs: 0)
 pub fn is_over_limit(s: str, max_chars: u32) -> bool {
-    max_chars > 0u32 && char_count(s) > max_chars.to_u64()
+    if max_chars == 0u32 { return false }
+    let lim = ui.doc.LengthLimit { unit: .Graphemes, max: max_chars.to_u64() }
+    !lim.fits(s)
+}
+
+/// Returns the largest grapheme-boundary prefix of `s` within `max_chars` extended grapheme
+/// clusters (`max_chars == 0` returns `s` unchanged) without splitting combining marks or ZWJ emoji.
+pub fn clamp_to_limit(s: str, max_chars: u32) -> str {
+    if max_chars == 0u32 { return s.clone() }
+    let lim = ui.doc.LengthLimit { unit: .Graphemes, max: max_chars.to_u64() }
+    let end = lim.fit_prefix(s)
+    if end >= s.len() {
+        s.clone()
+    } else {
+        let bytes: [u8] = s
+        std.text.from_utf8_slice(bytes[0u64..end]) ?? ""
+    }
 }
 
 /// Formats `count / max_chars` (e.g. `"12 / 32"`) into a `<= 23`-byte inline `str`

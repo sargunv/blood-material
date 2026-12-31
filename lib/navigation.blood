@@ -1953,7 +1953,7 @@ priv fn emit_rail_items_scrollable_stateless<Msg: std.Storable>(
                 }
             }
         } else if is_interior_disabled(destinations, i) {
-            // `pkg/ui` (`routes.blood:365`) registers any non-`.Scroll` `on_input_masked` node in
+            // `pkg/ui` (`routes.blood:382`) registers any non-`.Scroll` `on_input_masked` node in
             // `r.staged.tabs`. Restricting `wheel_catch` strictly to interior disabled rows
             // (`first_en < i < last_en`) guarantees both neighbors leap over `i` via `.StepFocus`,
             // while boundary disabled rows (`i < first_en` or `i > last_en`) emit pure `ui.DISABLED`
@@ -2150,7 +2150,7 @@ priv fn emit_rail_items_scrollable_press<Msg: std.Storable, A: std.Clone + std.S
                 rev_top, rev_bot, est_avail_h, max_scroll, jump,
             )
         } else if is_interior_disabled(destinations, i) {
-            // `pkg/ui` (`routes.blood:365`) registers any non-`.Scroll` `on_input_masked` node in
+            // `pkg/ui` (`routes.blood:382`) registers any non-`.Scroll` `on_input_masked` node in
             // `r.staged.tabs`. Restricting `wheel_catch` strictly to interior disabled rows
             // (`first_en < i < last_en`) guarantees both neighbors leap over `i` via `.StepFocus`,
             // while boundary disabled rows (`i < first_en` or `i > last_en`) emit pure `ui.DISABLED`
